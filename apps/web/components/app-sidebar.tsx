@@ -18,9 +18,9 @@ import { TerminalSquareIcon, BotIcon, BookOpenIcon, Settings2Icon, LifeBuoyIcon,
 
 const data = {
   user: {
-    name: "shadcn",
+    name: "Grikxx",
     email: "m@example.com",
-    avatar: "/avatars/shadcn.jpg",
+    avatar: "/pfp.jpg",
   },
   navMain: [
     {
