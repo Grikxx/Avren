@@ -1,6 +1,14 @@
+import Cards from "./components/ui/cards";
+import RadialCarousel from "./components/ui/carousel";
 
 export default function Page() {
   return (
-   <>Lorem ipsum dolor sit amet consectetur adipisicing elit. Sint, sapiente. Delectus amet harum porro molestiae assumenda ex dignissimos? Voluptas ducimus a incidunt placeat sit quibusdam consequatur voluptate recusandae! Inventore hic natus voluptate, quos ducimus necessitatibus officia vitae impedit. Quas aliquid sunt, praesentium maxime inventore nam?</>
+  <div className="">
+      <div className=""><Cards /></div>
+      <div className="xl:flex justify-evenly">
+      <div className="xl:w-1/2"><RadialCarousel itemHeight={200} itemWidth={200} radius={240} theta={35}/></div>
+      <div className="xl:w-1/2"><RadialCarousel itemHeight={200} itemWidth={200} radius={240} theta={35}/></div>
+      </div>
+  </div>
   )
 }

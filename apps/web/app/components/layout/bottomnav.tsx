@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 
 const navItems = [
   { label: "Home", icon: Home, href: "/" },
-  { label: "Experience", icon: LineChart, href: "/experience" },
+  { label: "Chat", icon: LineChart, href: "/chat" },
   { label: "Projects", icon: FolderOpenDot, href: "/projects" },
   { label: "About Me", icon: User, href: "/aboutme" },
   { label: "Blog", icon: BookCheck, href: "/blog" },
@@ -61,7 +61,7 @@ export function BottomNav({
         className={cn(
           "bg-card dark:bg-card border border-border/40 dark:border-border/40 rounded-full flex items-center p-[5.5px] shadow-xl space-x-1 min-w-[320px] max-w-[95vw] h-[52px]",
           stickyBottom && "fixed inset-x-0 bottom-4 mx-auto z-20 w-fit",
-          show ? "block" : "hidden",
+          
           className,
         )}
       >
@@ -117,8 +117,9 @@ export function BottomNav({
                       isActive ? "text-primary dark:text-primary" : "opacity-0",
                     )}
                     title={item.label}
+                    
                   >
-                    {item.label}
+                    {item.label} 
                   </span>
                 </motion.div>
               </Link>

@@ -21,18 +21,18 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-    <div className="[--header-height:calc(--spacing(14))]">
-      <SidebarProvider className="flex flex-col">
-        <SiteHeader />
-        <div className="flex flex-1">
-          <AppSidebar />
-          <SidebarInset>
-              {children}
-          </SidebarInset>
+        <div className="[--header-height:calc(--spacing(14))]">
+          <SidebarProvider className="flex flex-col">
+            <SiteHeader />
+            <div className="flex flex-1 overflow-hidden"> 
+              <AppSidebar />
+              <SidebarInset className="min-w-0"> 
+                  <div className="min-w-0 flex-1">{children}</div>
+              </SidebarInset>
+            </div>
+          </SidebarProvider>
         </div>
-      </SidebarProvider>
-    </div>
-    <BottomNav />
+        <BottomNav />
       </body>
     </html>
   );
