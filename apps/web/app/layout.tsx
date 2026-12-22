@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Avren — Music",
+  title: "Avren",
   description: "Discover music, collect songs and share them with friends.",
   manifest: "/app.webmanifest",
   icons: { icon: "/avren.svg" },

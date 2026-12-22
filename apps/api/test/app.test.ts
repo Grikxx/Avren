@@ -190,6 +190,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   await call("youtube", a, {}, 404);
   await call("search", "", { kind: "video", query: "test" }, 400);
   await call("related", "", { id: "file:local" }, 400);
+  await call("discover", "", { id: "file:local" }, 400);
   await call("lyrics/youtube", "", { id: "file:local" }, 400);
   await call("audio/invalid-id", "", undefined, 400);
   const badRange = await fetch(base + "audio/fHI8X4OXluQ", {
@@ -272,6 +273,45 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     state,
   });
   assert.equal((await there("command")).track.id, state.track?.id);
+  assert.deepEqual((await call("contacts", a)).data, []);
+  await call("friends/search?name=chris", "", undefined, 401);
+  await call("friends/search?name=ch", a, undefined, 400);
+  assert.deepEqual((await call("friends/search?name=CHRIS", a)).data, {
+    name: "chris",
+  });
+  await call("friends", a, { action: "request", username: "alice" }, 404);
+  await call("messages?with=chris", a, undefined, 403);
+  await call("messages", c, { recipient: "alice", text: "no" }, 403);
+  const request = { action: "request", username: "chris" };
+  await call("friends", a, request);
+  await call("friends", a, { ...request, action: "accept" }, 409);
+  await call("friends", c, { action: "request", username: "alice" }, 409);
+  await call("messages", a, { recipient: "chris", text: "no" }, 403);
+  assert.deepEqual((await call("friends", c)).data.received, ["alice"]);
+  await call("friends", c, { action: "decline", username: "alice" });
+  await call("friends", a, request);
+  await call("friends", a, { action: "cancel", username: "chris" });
+  await call("friends", a, request);
+  const host = { device: second, type: "start" };
+  const invite = { device: second, type: "invite", username: "chris" };
+  const joinJam = { device: "device-other", type: "join", username: "alice" };
+  await call("jam", b, host);
+  await call("jam", b, invite, 403);
+  await call("friends", c, { action: "accept", username: "ALICE" });
+  assert.deepEqual((await call("contacts", b)).data, ["chris"]);
+  await call("jam", c, joinJam, 403);
+  await call("jam", b, invite);
+  await call("jam", c, { ...joinJam, device: second }, 409);
+  await call("jam", c, joinJam);
+  const beat = await other("beat");
+  assert.equal(beat.track.id, state.track?.id);
+  assert.equal(beat.volume, undefined);
+  await call("jam", c, {
+    device: "device-other",
+    type: "control",
+    change: { volume: 100, playing: false },
+  });
+  assert.deepEqual(await there("command"), { playing: false });
   await call("messages", a, {
     recipient: "chris",
     text: "🎧",
@@ -280,6 +320,32 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   });
   assert.equal((await other("message")).sticker, "fire");
   assert.equal((await call("messages?with=alice", c)).data[0].text, "🎧");
+  const music = { kind: "album", title: "Our album", tracks };
+  const {
+    data: { attachment },
+  } = await call("messages", a, { text: "", recipient: "chris", music });
+  await call("shares/" + attachment.id, "", undefined, 404);
+  assert.deepEqual((await call("shares/" + attachment.id, c)).data, music);
+  const { data: link } = await call("shares", c, music);
+  assert.deepEqual((await call("shares/" + link.id)).data, music);
+  await call(
+    "shares",
+    c,
+    { ...music, tracks: [{ ...tracks[0], id: "file:local" }] },
+    400,
+  );
+  await query("UPDATE shares SET expires=0 WHERE id=?", link.id);
+  await call("shares/" + link.id, "", undefined, 404);
+  await call("friends", a, { action: "remove", username: "chris" });
+  await call("shares/" + attachment.id, c, undefined, 403);
+  await call("messages?with=alice", c, undefined, 403);
+  await call(
+    "jam",
+    c,
+    { device: "device-other", type: "control", change: { playing: true } },
+    409,
+  );
+  await call("jam", b, { device: second, type: "leave" });
   await query("UPDATE users SET admin=1 WHERE id=?", alice.user.id);
   await call("admin", a, { id: chris.user.id, disabled: true });
   await call("contacts", c, undefined, 401);

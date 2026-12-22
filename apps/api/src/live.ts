@@ -11,6 +11,7 @@ interface Stream {
 interface Room {
   streams: Map<string, Stream>;
   active: string;
+  sampledAt: number;
   playback: z.infer<typeof playback> | null;
 }
 // One live room per account, hosted by one API process. Persistent data lives in SQL.
@@ -30,7 +31,7 @@ function publish(user: string, room: Room) {
       label: s.label,
     })),
     active: room.active,
-    playback: room.playback,
+    playback: projected(room),
   });
 }
 export function revoke(user: string, session?: string) {
@@ -54,6 +55,7 @@ export function connect(
   const room: Room = rooms.get(user) ?? {
     streams: new Map(),
     active: "",
+    sampledAt: 0,
     playback: null,
   };
   const previous = room.streams.get(id);
@@ -72,6 +74,7 @@ export function connect(
   const client = { id, label, session, response };
   room.streams.set(id, client);
   previous?.response.end();
+  statusFor(user);
   publish(user, room);
   const ping = setInterval(() => response.write(": connected\n\n"), 12000);
   const expiration = setTimeout(
@@ -83,6 +86,7 @@ export function connect(
     clearTimeout(expiration);
     if (room.streams.get(id) !== client) return;
     room.streams.delete(id);
+    disconnected(user, id);
     if (!room.streams.size) rooms.delete(user);
     else {
       if (room.active === id) {
@@ -116,11 +120,14 @@ export function control(user: string, session: string, body: unknown) {
     throw new HttpError(409, "Reconnect this device to control playback.");
   if (input.type === "release") {
     if (input.device !== room.active) return;
+    disconnected(user, input.device);
     room.active = "";
     room.playback = null;
   } else if (input.type === "progress") {
     if (room.active !== input.device || !room.playback) return;
     room.playback = { ...room.playback, ...input.state };
+    room.sampledAt = Date.now();
+    relay(user, input.state);
     for (const stream of room.streams.values()) {
       if (stream.id !== room.active) push(stream, "progress", input.state);
     }
@@ -129,11 +136,16 @@ export function control(user: string, session: string, body: unknown) {
     if (room.active && room.active !== input.device) return;
     room.active = input.device;
     room.playback = input.state;
+    room.sampledAt = Date.now();
+    relay(user, input.state);
   } else if (input.type === "transfer") {
+    if (participating.has(user))
+      throw new HttpError(409, "Leave the Jam before moving playback.");
     const target = room.streams.get(input.target);
     if (!target) throw new HttpError(409, "That device is offline.");
     room.active = target.id;
-    room.playback = room.playback ?? input.state;
+    room.playback = projected(room) ?? input.state;
+    room.sampledAt = Date.now();
     publish(user, room);
     push(target, "command", room.playback);
     return;
@@ -144,4 +156,201 @@ export function control(user: string, session: string, body: unknown) {
     return;
   }
   publish(user, room);
+}
+
+type Playback = z.infer<typeof playback>;
+function projected(room: Room) {
+  const state = room.playback;
+  if (!state?.playing || state.buffering) return state;
+  const elapsed = Math.min(8, (Date.now() - room.sampledAt) / 1000);
+  return {
+    ...state,
+    position: Math.min(
+      state.track.duration || 864000,
+      state.position + elapsed * state.speed,
+    ),
+  };
+}
+
+// Only the host clock drives transitions. Each guest listens on a single
+// authenticated device. The other devices remain ordinary remote controls.
+type Listener = { id: string; name: string };
+type Participant = Listener & { device: string };
+type Jam = {
+  host: Participant;
+  guests: Map<string, Participant>;
+  invited: Map<string, Listener>;
+};
+const participating = new Map<string, Jam>();
+const invitations = new Map<string, Set<Jam>>();
+
+function statusFor(user: string) {
+  const session = participating.get(user);
+  const host = session?.host.id === user;
+  const guests = session
+    ? Array.from(session.guests.values(), (g) => g.name)
+    : [];
+  broadcast(user, "jam", {
+    invitations: Array.from(invitations.get(user) ?? [], (j) => j.host.name),
+    session: session
+      ? {
+          host: session.host.name,
+          device: host ? session.host.device : session.guests.get(user)?.device,
+          guests,
+          invited: host
+            ? Array.from(session.invited.values(), (l) => l.name)
+            : [],
+        }
+      : null,
+  });
+}
+function announce(session: Jam) {
+  statusFor(session.host.id);
+  for (const id of session.guests.keys()) statusFor(id);
+}
+function beat(guest: Participant, state: Partial<Playback>) {
+  const stream = rooms.get(guest.id)?.streams.get(guest.device);
+  if (!stream) return;
+  const shared = { ...state };
+  delete shared.volume;
+  delete shared.sleep;
+  delete shared.counted;
+  delete shared.suggestions;
+  push(stream, "beat", shared);
+}
+function relay(user: string, state: Partial<Playback>) {
+  const session = participating.get(user);
+  if (session?.host.id === user)
+    for (const guest of session.guests.values()) beat(guest, state);
+}
+function uninvite(session: Jam, id: string) {
+  session.invited.delete(id);
+  const pending = invitations.get(id);
+  pending?.delete(session);
+  if (!pending?.size) invitations.delete(id);
+  statusFor(id);
+}
+function leave(session: Jam, user: string) {
+  participating.delete(user);
+  if (session.host.id === user) {
+    for (const id of session.invited.keys()) uninvite(session, id);
+    for (const id of session.guests.keys()) {
+      participating.delete(id);
+      statusFor(id);
+    }
+  } else {
+    session.guests.delete(user);
+    announce(session);
+  }
+  statusFor(user);
+}
+function disconnected(user: string, id: string) {
+  const session = participating.get(user);
+  if (
+    session &&
+    ((session.host.device === id && session.host.id === user) ||
+      session.guests.get(user)?.device === id)
+  )
+    leave(session, user);
+}
+export function separate(a: string, b: string) {
+  for (const [host, other] of [
+    [a, b],
+    [b, a],
+  ]) {
+    const session = participating.get(host);
+    if (session?.host.id !== host) continue;
+    if (session.invited.has(other)) {
+      uninvite(session, other);
+      announce(session);
+    }
+    if (session.guests.has(other)) leave(session, other);
+  }
+}
+const jamInput = z.object({
+  device,
+  type: z.enum(["start", "invite", "join", "leave", "decline", "control"]),
+  change: playback
+    .omit({
+      volume: true,
+      sleep: true,
+      buffering: true,
+      counted: true,
+      suggestions: true,
+    })
+    .partial()
+    .optional(),
+});
+export function jam(
+  me: Listener & { token: string },
+  body: unknown,
+  peer?: Listener,
+) {
+  const { device: id, type, change } = jamInput.parse(body);
+  const room = rooms.get(me.id);
+  if (!room || room.streams.get(id)?.session !== me.token)
+    throw new HttpError(409, "Reconnect to Avren to use Jam.");
+  const current = participating.get(me.id);
+  const person = { id: me.id, name: me.name, device: id };
+  if (type === "start") {
+    if (current || room.active !== id || !room.playback)
+      throw new HttpError(409, "Play an online song on this device first.");
+    participating.set(me.id, {
+      host: person,
+      guests: new Map(),
+      invited: new Map(),
+    });
+    statusFor(me.id);
+    return;
+  }
+  if (type === "join" || type === "decline") {
+    const session = peer && participating.get(peer.id);
+    if (!session || session.host.id !== peer?.id || !session.invited.has(me.id))
+      throw new HttpError(403, "That Jam invitation is no longer available.");
+    if (type === "decline") {
+      uninvite(session, me.id);
+      announce(session);
+      return;
+    }
+    if (current || (room.active && room.active !== id))
+      throw new HttpError(409, "Leave your Jam or move playback here first.");
+    const hostRoom = rooms.get(session.host.id);
+    const state = hostRoom && projected(hostRoom);
+    if (!state) throw new HttpError(409, "The host is offline.");
+    uninvite(session, me.id);
+    session.guests.set(me.id, person);
+    participating.set(me.id, session);
+    announce(session);
+    beat(person, state);
+    return;
+  }
+  if (!current) throw new HttpError(409, "Start or join a Jam first.");
+  if (type === "leave") return leave(current, me.id);
+  if (type === "invite" && peer && current.host.id === me.id) {
+    if (current.guests.has(peer.id) || current.invited.has(peer.id))
+      throw new HttpError(409, "Already invited.");
+    if (current.guests.size + current.invited.size >= 15)
+      throw new HttpError(409, "This Jam is full.");
+    current.invited.set(peer.id, peer);
+    const pending = invitations.get(peer.id) ?? new Set();
+    invitations.set(peer.id, pending.add(current));
+    statusFor(peer.id);
+    statusFor(me.id);
+    return;
+  }
+  if (
+    type === "control" &&
+    change &&
+    current.guests.get(me.id)?.device === id
+  ) {
+    const host = rooms.get(current.host.id)?.streams.get(current.host.device);
+    if (!host) throw new HttpError(409, "The host is offline.");
+    push(
+      host,
+      "command",
+      change.track ? { ...change, counted: false, suggestions: false } : change,
+    );
+    return;
+  }
+  throw new HttpError(403, "This Jam action isn’t available.");
 }

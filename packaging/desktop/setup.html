@@ -1,9 +1,69 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'"><title>Connect to Avren</title>
-<style>
-body{margin:0;background:#101012;color:white;font:15px system-ui;display:grid;place-items:center;height:100vh}
-form{width:min(380px,84vw)}img{width:55px}p{line-height:1.5;color:#babac5}
-input,button{display:block;box-sizing:border-box;border:0;font:inherit;color:inherit;width:100%;margin:12px 0;border-radius:12px;background:#25252b;padding:14px}
-button{background:#df2145;font-weight:600;cursor:pointer}
-</style></head><body><form><img src="icon.png" alt=""><h1>Connect to Avren</h1><p>Enter the trusted HTTPS address you use in your browser. For local development use http://localhost:3000.</p>
-<input aria-label="Server address" type="url" placeholder="https://music.example.com" required><button>Connect</button><p>Press Ctrl + Shift + S to change servers.</p></form><script src="setup.js"></script></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'unsafe-inline'"
+    />
+    <title>Connect to Avren</title>
+    <style>
+      body {
+        margin: 0;
+        background: #101012;
+        color: white;
+        font: 15px system-ui;
+        display: grid;
+        place-items: center;
+        height: 100vh;
+      }
+      form {
+        width: min(380px, 84vw);
+      }
+      img {
+        width: 55px;
+      }
+      p {
+        line-height: 1.5;
+        color: #babac5;
+      }
+      input,
+      button {
+        display: block;
+        box-sizing: border-box;
+        border: 0;
+        font: inherit;
+        color: inherit;
+        width: 100%;
+        margin: 12px 0;
+        border-radius: 12px;
+        background: #25252b;
+        padding: 14px;
+      }
+      button {
+        background: #df2145;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <form>
+      <img src="icon.png" alt="" />
+      <h1>Connect to Avren</h1>
+      <p>
+        Use the same trusted HTTPS server as your other devices for music,
+        sign-in and sync. Each server has its own local storage.
+      </p>
+      <input
+        aria-label="Server address"
+        type="url"
+        placeholder="https://music.example.com"
+        required
+      /><button>Connect</button
+      ><button id="back" type="button">Back to player</button>
+      <p>Press Ctrl + Shift + S to change servers.</p>
+    </form>
+    <script src="setup.js"></script>
+  </body>
+</html>

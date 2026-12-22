@@ -82,7 +82,8 @@ export function Timeline() {
         min={0}
         max={track.duration || 1}
         disabled={!track.duration}
-        value={Math.floor(position)}
+        step="0.01"
+        value={position}
         onChange={(e) => {
           if (e.target.matches(":active")) setScrub(+e.target.value);
           else music.apply({ position: +e.target.value });
@@ -124,9 +125,11 @@ export function NowPlaying() {
         <small>
           {music.buffering
             ? "Loading audio…"
-            : music.remote
-              ? "Playing on another device"
-              : "Now playing"}
+            : music.jam.session
+              ? "Avren Jam · @" + music.jam.session.host
+              : music.remote
+                ? "Playing on another device"
+                : "Now playing"}
         </small>
         <h1>{track.title}</h1>
         <p>{track.artist}</p>

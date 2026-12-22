@@ -5,6 +5,7 @@ import {
   AudioLines,
   ChartNoAxesColumn,
   Disc3,
+  Download,
   Ellipsis,
   Heart,
   Import,
@@ -22,6 +23,8 @@ import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
 import { usePages, useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
+import { DownloadButton } from "./downloads";
+import { ShareButton } from "./social";
 import { SongList } from "./browse";
 
 function byPin(a: Playlist, b: Playlist) {
@@ -37,6 +40,7 @@ export function Collection() {
     select,
     importPlaylist,
     importStatus,
+    downloads,
   } = useStudio();
   const [folder, choose] = useState("");
   const [q, filter] = useState("");
@@ -81,6 +85,16 @@ export function Collection() {
           Import playlist
         </button>
       </div>
+      {downloads.progress && (
+        <button
+          className="action"
+          role="status"
+          onClick={() => navigate("downloads")}
+        >
+          <Download />
+          {downloads.progress}
+        </button>
+      )}
       {importStatus && (
         <button className="action" onClick={() => importPlaylist()}>
           <Import /> {importStatus}
@@ -99,6 +113,9 @@ export function Collection() {
           </button>
           <button onClick={() => open("stats")}>
             <ChartNoAxesColumn /> Stats
+          </button>
+          <button onClick={() => navigate("downloads")}>
+            <Download /> Downloads
           </button>
           <button onClick={() => navigate("local")}>
             <AudioLines /> Local files
@@ -263,6 +280,15 @@ function Release() {
                 Save album
               </button>
             )}
+            <DownloadButton tracks={list} />
+            <ShareButton
+              item={{
+                kind: artist ? "artist" : "album",
+                title: release.name,
+                tracks: list,
+                source,
+              }}
+            />
             {!!list.length && (
               <button className="text-btn" onClick={() => music.addMany(list)}>
                 Add to queue
@@ -381,6 +407,23 @@ function TrackCollection({
                 <Ellipsis />
               </button>
             )}
+            <DownloadButton tracks={entry.tracks} />
+            <ShareButton
+              item={{
+                kind:
+                  entry.source?.startsWith("MPRE") ||
+                  entry.source?.startsWith("spotify:album:")
+                    ? "album"
+                    : "playlist",
+                title: entry.name,
+                tracks: entry.tracks,
+                source:
+                  entry.source?.startsWith("MPRE") ||
+                  entry.source?.startsWith("spotify:album:")
+                    ? entry.source
+                    : undefined,
+              }}
+            />
             {entry.source && (
               <button
                 className="text-btn"

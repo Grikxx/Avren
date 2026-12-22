@@ -7,7 +7,28 @@ export type Account = {
   notice: string;
   registration: boolean;
 };
+export type SharedMusic = {
+  kind: "playlist" | "album" | "artist" | "queue" | "mix";
+  title: string;
+  tracks: Track[];
+  source?: string;
+};
+export type Friends = { friends: string[]; received: string[]; sent: string[] };
+export type Jam = {
+  invitations: string[];
+  session: {
+    host: string;
+    device: string;
+    guests: string[];
+    invited: string[];
+  } | null;
+};
 export type Message = {
+  attachment?: Pick<SharedMusic, "kind" | "title"> & {
+    id: string;
+    count: number;
+    coverUrl: string;
+  };
   id: number;
   author: string;
   recipient: string;

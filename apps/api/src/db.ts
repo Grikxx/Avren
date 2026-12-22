@@ -37,6 +37,18 @@ export async function initialize() {
       id INTEGER PRIMARY KEY CHECK(id=1), registration INTEGER DEFAULT 1, notice TEXT DEFAULT ''
     );
     INSERT OR IGNORE INTO settings(id) VALUES(1);
+    CREATE TABLE IF NOT EXISTS friendships(
+      sender TEXT NOT NULL REFERENCES users(id), recipient TEXT NOT NULL REFERENCES users(id),
+      accepted INTEGER NOT NULL DEFAULT 0, CHECK(sender <> recipient),
+      PRIMARY KEY(sender,recipient)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS friend_pair ON friendships(min(sender,recipient),max(sender,recipient));
+    CREATE INDEX IF NOT EXISTS requests ON friendships(recipient);
+    CREATE TABLE IF NOT EXISTS shares(
+      id TEXT PRIMARY KEY, author TEXT NOT NULL REFERENCES users(id),
+      recipient TEXT REFERENCES users(id), expires INTEGER, music TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS share_expiration ON shares(expires);
     CREATE TABLE IF NOT EXISTS messages(
       id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, recipient TEXT NOT NULL,
       sent INTEGER NOT NULL, text TEXT NOT NULL, track TEXT, sticker TEXT
@@ -44,6 +56,10 @@ export async function initialize() {
     CREATE INDEX IF NOT EXISTS conversation ON messages(author,recipient,id);
     CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,id);
   `);
+  const messages = await query("PRAGMA table_info(messages)");
+  if (!messages.rows.some((row) => row.name === "attachment"))
+    await query("ALTER TABLE messages ADD COLUMN attachment TEXT");
+  await query("DELETE FROM shares WHERE expires <= ?", Date.now());
   // Remove the retired credential field from databases created by the early preview.
   const columns = await query("PRAGMA table_info(users)");
   if (columns.rows.some((row) => row.name === "api_key")) {
@@ -153,6 +169,7 @@ export const library = z.object({
     .max(32),
 });
 export const playback = z.object({
+  buffering: z.boolean().optional(),
   counted: z.boolean().optional(),
   order: z.array(videoId).optional(),
   loop: z

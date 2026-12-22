@@ -41,7 +41,8 @@ const pages = [
   { id: "chat", label: "Chat", Icon: MessageCircle },
 ];
 export function Navigation() {
-  const { page, navigate, open, user, library, select, unread } = useStudio();
+  const { page, navigate, open, user, library, select, unread, music } =
+    useStudio();
   const links = pages.map(({ id, label, Icon }) => (
     <button
       key={id}
@@ -50,7 +51,9 @@ export function Navigation() {
       aria-current={page === id ? "page" : undefined}
     >
       <Icon /> {label}
-      {id === "chat" && unread && <i className="dot" />}
+      {id === "chat" && (unread || !!music.jam.invitations.length) && (
+        <i className="dot" />
+      )}
     </button>
   ));
   return (
@@ -133,6 +136,7 @@ export function TopBar() {
     searchBox,
     logSearch,
     music,
+    offlineOwner,
   } = useStudio();
   return (
     <header className="topbar">
@@ -199,7 +203,7 @@ export function TopBar() {
           {theme === "Midnight" ? <Sun /> : <Moon />}
         </button>
         <button
-          className={music.remote ? "accent" : ""}
+          className={music.remote || music.jam.session ? "accent" : ""}
           title="Devices"
           onClick={() => open("devices")}
         >
@@ -215,7 +219,7 @@ export function TopBar() {
           ) : (
             <UserRound size={17} />
           )}
-          <span>{user ? user.name : "Sign in"}</span>
+          <span>{user ? user.name : offlineOwner ? "Offline" : "Sign in"}</span>
         </button>
         <button
           className="mobile-settings"

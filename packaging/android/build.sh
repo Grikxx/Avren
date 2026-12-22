@@ -5,6 +5,8 @@ tools="${BUILD_TOOLS:-${ANDROID_HOME:-}/build-tools/35.0.0}"
 android="${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}"
 out=../../release/android
 work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+test -s ../../apps/web/out/index.html || { echo 'Run npm run build before packaging.'; exit 1; }
 mkdir -p "$out" "$work/classes" "$work/res/drawable-nodpi" "$work/dex"
 cp ../desktop/icon.png "$work/res/drawable-nodpi/"
 cp -R res/xml "$work/res/"
@@ -13,7 +15,11 @@ cp -R res/xml "$work/res/"
 javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$android" --output "$work/dex" "$work/classes.jar"
-jar uf "$work/base.apk" -C "$work/dex" classes.dex
+# aapt skips asset directories beginning with an underscore, including _next.
+mkdir -p "$work/assets"
+cp -R ../../apps/web/out/. "$work/assets/"
+rm -f "$work/assets/sw.js"
+jar uf "$work/base.apk" -C "$work/dex" classes.dex -C "$work" assets
 "$tools/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
 if [[ -z "${AVREN_KEYSTORE:-}" ]]; then
   export AVREN_KEYSTORE="$out/dev.keystore" AVREN_STORE_PASS=android

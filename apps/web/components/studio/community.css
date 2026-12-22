@@ -171,3 +171,88 @@ main:has(.chat) .page {
     padding: 9px;
   }
 }
+
+.contacts .jam-button,
+.panel .jam-button,
+.jam-live,
+.friend-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.contacts .jam-button,
+.panel .jam-button,
+.jam-live {
+  margin: 12px 0;
+  font-size: 14px;
+  background: var(--lift);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-weight: 600;
+}
+.contacts .jam-button,
+.jam-live {
+  width: 100%;
+}
+.jam-button.active,
+.jam-live svg {
+  color: var(--accent);
+}
+.contacts h4 {
+  margin: 18px 0 8px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.friend-line {
+  margin: 12px 0;
+  font-size: 14px;
+  flex-wrap: wrap;
+}
+.friend-line b,
+.peer b {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.friend-status {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 13px;
+}
+.friend-search {
+  padding: 0 2px 14px;
+}
+.contacts .action {
+  margin: 4px 0;
+}
+.contacts p {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 12px 0;
+}
+.shared-music {
+  max-width: 100%;
+  width: 246px;
+}
+.shared-music small {
+  text-align: left;
+  text-transform: capitalize;
+}
+.attached {
+  overflow-wrap: anywhere;
+}
+.peer,
+.conversation,
+.compose,
+.compose input {
+  min-width: 0;
+}
+.peer .text-btn {
+  white-space: nowrap;
+}
+@media (min-width: 741px) {
+  .chat {
+    grid-template-columns: minmax(225px, 28%) minmax(0, 1fr);
+  }
+}

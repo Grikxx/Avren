@@ -56,10 +56,10 @@ const foot = (page) => page.locator("footer");
 const dialog = (page) => page.locator("dialog");
 const bar = (page) => foot(page).locator(".timeline time").first();
 
-async function client(browser, url, width = 1280) {
+async function client(browser, url, width = 1280, serviceWorkers = "block") {
   const page = await browser.newPage({
     viewport: { width, height: 840 },
-    serviceWorkers: "block",
+    serviceWorkers,
   });
   page.setDefaultTimeout(10000);
   await page.addInitScript(() => {
@@ -125,6 +125,19 @@ async function client(browser, url, width = 1280) {
     }),
   );
   await page.route("**/api/search", (r) => r.fulfill({ json: songs }));
+  await page.route("**/api/quality/**", (r) =>
+    r.fulfill({
+      json: {
+        flac: false,
+        rates: {
+          saver: { rate: 48, ext: "m4a" },
+          normal: { rate: 70, ext: "webm" },
+          high: { rate: 128, ext: "m4a" },
+          best: { rate: 150, ext: "webm" },
+        },
+      },
+    }),
+  );
   await page.route("**/api/audio/**", (r) => {
     const url = r.request().url();
     if (url.endsWith(songs[0].id))
@@ -588,6 +601,89 @@ async function suggestions(page, log) {
   assert.equal(await play.getAttribute("aria-checked"), "false");
 }
 
+async function collections(page, log) {
+  const artistId = "UC" + "C".repeat(22);
+  const albumId = "MPREb_4U7yfKKFZLv";
+  const playlistId = "PLBCF2DAC6FFB574DE";
+  const entries = [
+    { kind: "artist", title: "Azure", id: artistId },
+    { kind: "album", title: "Tides", id: albumId },
+    { kind: "playlist", title: "Coast", id: playlistId },
+  ].map((row) => ({ ...row, coverUrl: songs[0].coverUrl, subtitle: "Echo" }));
+  await page.route("**/api/discover", (r) => {
+    assert.deepEqual(Object.keys(r.request().postDataJSON()), ["id"]);
+    return r.fulfill({ json: entries });
+  });
+  await page.route("**/api/artist", (r) => {
+    assert.equal(r.request().postDataJSON().id, artistId);
+    return r.fulfill({ json: { name: "Azure", tracks: songs, albums: [] } });
+  });
+  await page.route("**/api/playlist", (r) => {
+    const { source } = r.request().postDataJSON();
+    assert([albumId, playlistId].includes(source));
+    return r.fulfill({
+      json: {
+        name: source === albumId ? "Tides" : "Coast",
+        source,
+        tracks: songs,
+        missing: [],
+        truncated: false,
+      },
+    });
+  });
+  await button(page, "Suggestions").click();
+  const categories = page.getByRole("group", {
+    name: "Recommendation categories",
+  });
+  const options = page.locator("main .mix-pick");
+  const fetches = () => log.filter((url) => url.endsWith("/discover")).length;
+  assert.equal(fetches(), 0);
+  for (const { kind, title } of entries) {
+    await button(
+      categories,
+      kind[0].toUpperCase() + kind.slice(1) + "s",
+    ).click();
+    await options.getByText(title, { exact: true }).waitFor();
+    assert.equal(await options.count(), 1);
+    assert.equal(
+      await page
+        .locator("main")
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+      0,
+    );
+  }
+  assert.equal(fetches(), 3, "All categories share the three seed lookups");
+  assert(!log.some((url) => url.includes("/audio/")));
+  await options.click();
+  await dialog(page).getByText("3 songs ready").waitFor();
+  assert.equal(await page.getByLabel("Playlist name").inputValue(), "Coast");
+  await button(page, "Save playlist").click();
+  await page.getByRole("heading", { name: "Coast", exact: true }).waitFor();
+  await button(page, "Suggestions").click();
+  await button(categories, "Playlists").click();
+  await page
+    .getByText("No new playlists available.", { exact: false })
+    .waitFor();
+  await button(categories, "Albums").click();
+  await options.click();
+  await page.getByRole("heading", { name: "Tides", exact: true }).waitFor();
+  await button(page, "Save album").click();
+  await title(page, "Playlist options").waitFor();
+  await button(page, "Suggestions").click();
+  await button(categories, "Artists").click();
+  await options.click();
+  await page.getByRole("heading", { name: "Azure", exact: true }).waitFor();
+  await button(page, "Follow").click();
+  await button(page, "Unfollow").waitFor();
+  await button(page, "Suggestions").click();
+  await button(categories, "Artists").click();
+  await page.getByText("No new artists available.", { exact: false }).waitFor();
+  await button(categories, "Albums").click();
+  await page.getByText("No new albums available.", { exact: false }).waitFor();
+  await button(categories, "Songs").click();
+  await page.locator("main .track-row").first().waitFor();
+}
+
 async function lyricsFallback(page, log) {
   await button(page, "Settings").click();
   await page.getByRole("switch", { name: "Pause history" }).click();
@@ -616,10 +712,10 @@ async function lyricsFallback(page, log) {
   await title(foot(page), "Pause").click();
 }
 
-async function signIn(p, register) {
+async function signIn(p, register, name = "listener") {
   await button(p, "Sign in").click();
   if (register) await button(p, "Create an account").click();
-  await p.getByLabel("Username").fill("listener");
+  await p.getByLabel("Username").fill(name);
   await p.getByLabel("Password").fill("test listener pass");
   await dialog(p).locator(".primary").click();
   await title(p, "Account settings").waitFor();
@@ -638,6 +734,20 @@ async function devices(browser, url) {
   await a.locator("main .track-info").nth(1).click();
   await bar(a).getByText("0:01").waitFor();
   await foot(b).getByText("Second", { exact: true }).waitFor();
+  const positions = await foot(b)
+    .getByLabel("Seek")
+    .evaluate(async (el) => {
+      const values = [];
+      for (let i = 0; i < 5; i++) {
+        values.push(Number(el.value));
+        await new Promise((resolve) => setTimeout(resolve, 190));
+      }
+      return values;
+    });
+  assert(
+    positions[4] - positions[0] > 0.4 && new Set(positions).size >= 4,
+    "Remote position advances between server reports",
+  );
   await title(foot(b), "Pause").click();
   await title(foot(a), "Play").waitFor();
   await title(b, "Devices").click();
@@ -685,6 +795,170 @@ async function devices(browser, url) {
   await title(foot(b), "Pause").click();
 }
 
+async function friendsAndJam(browser, url) {
+  const { page: host } = await client(browser, url);
+  const { page: guest } = await client(browser, url);
+  await signIn(host, true, "host_avren");
+  await signIn(guest, true, "guest_avren");
+  await guest.setViewportSize({ width: 390, height: 844 });
+  await button(host, "Chat").click();
+  await button(guest, "Chat").click();
+  await button(host, "Add friend").click();
+  assert.equal(await host.locator(".contacts .avatar").count(), 0);
+  await host.getByLabel("Friend username").fill("guest_avren");
+  await button(host, "Find friend").click();
+  await button(host, "Send request").click();
+  await title(guest, "Accept host_avren").click();
+  await guest.locator(".contacts .avatar").click();
+  await host.locator(".contacts .avatar").click();
+  await host.getByLabel("Message", { exact: true }).fill("Hi!");
+  await title(host, "Send").click();
+  await guest.getByText("Hi!", { exact: true }).waitFor();
+  await button(host, "Search").click();
+  await host.getByLabel("Search music").fill("Echo");
+  await host.locator("main .track-info").nth(1).click();
+  await bar(host).getByText("0:01").waitFor();
+  await title(foot(host), "Queue").click();
+  await button(host, "Jam with friends").click();
+  await button(host, "Start a Jam").click();
+  await dialog(host).getByText("Invite", { exact: true }).click();
+  await title(guest, "All chats").click();
+  await guest.locator(".jam-button:visible").click();
+  await button(guest, "Join Jam").click();
+  await button(guest, "Leave Jam").waitFor();
+  await close(guest);
+  await close(host);
+  await guest.waitForFunction(() =>
+    window.audios.some((a) => !a.paused && a.currentTime > 0.4),
+  );
+  const time = (page) =>
+    page.evaluate(() => window.audios.find((a) => !a.paused)?.currentTime);
+  assert(
+    Math.abs((await time(host)) - (await time(guest))) < 0.8,
+    "Two audible players aligned",
+  );
+  await title(foot(guest), "Pause").click();
+  await title(foot(host), "Play").waitFor();
+  await title(foot(guest), "Play").waitFor();
+  await title(foot(guest), "Next").click();
+  for (const page of [host, guest]) {
+    await foot(page).getByText("Third", { exact: true }).waitFor();
+    await page.waitForFunction(() =>
+      window.audios.some((a) => !a.paused && a.currentTime > 0.3),
+    );
+  }
+  await title(foot(host), "Pause").click();
+  await title(foot(guest), "Play").waitFor();
+  await title(foot(host), "Queue").click();
+  await title(host, "Share queue").click();
+  await button(host, "Create link").click();
+  const link = await host.getByLabel("Share link").inputValue();
+  const outside = await client(browser, url);
+  await outside.page.goto(link);
+  await button(outside.page, "Save to library").waitFor();
+  await button(host, "Send to a friend").click();
+  await host.locator(".contacts .avatar").click();
+  await title(host, "Send").click();
+  await guest.locator(".contacts .avatar").click();
+  await guest.locator(".shared-music").click();
+  await button(guest, "Save to library").click();
+  await title(guest, "Playlist options").waitFor();
+  assert.equal(await guest.locator("main .track-row").count(), 3);
+  await button(host, "In a Jam").click();
+  await button(host, "End Jam").click();
+  await button(host, "Start a Jam").waitFor();
+  await close(host);
+  await button(guest, "Chat").click();
+  await button(guest, "Jam with friends").waitFor();
+  await guest.locator(".contacts .avatar").click();
+  guest.once("dialog", (d) => d.accept());
+  await button(guest, "Remove friend").click();
+  await guest.getByText("Search by username.", { exact: false }).waitFor();
+  await host.getByText("Search by username.", { exact: false }).waitFor();
+  await guest.close();
+  await host.close();
+  await outside.page.close();
+}
+
+async function automaticQuality(browser, url) {
+  const { page, log } = await client(browser, url);
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "connection", {
+      value: { effectiveType: "3g", saveData: false },
+    }),
+  );
+  const long = tone(45);
+  await page.route("**/api/audio/**", (r) =>
+    r.fulfill({ contentType: "audio/wav", body: long }),
+  );
+  await button(page, "Search").click();
+  await page.getByLabel("Search music").fill("Echo");
+  await page.locator("main .track-info").nth(1).click();
+  await page.waitForFunction(() =>
+    window.audios.some(
+      (a) => !a.paused && a.src.startsWith("blob:") && a.currentTime > 1.1,
+    ),
+  );
+  assert.equal(
+    await page.evaluate(() => window.audios.filter((a) => !a.paused).length),
+    1,
+  );
+  const paths = log.filter((path) => path.includes("/api/audio/"));
+  assert(paths[0].endsWith("?format=normal"));
+  assert(paths[1].endsWith(songs[1].id));
+  await page.close();
+}
+
+async function downloads(browser, url) {
+  const { page, log } = await client(browser, url, 1280, "allow");
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await signIn(page, true, "offline_avren");
+  await button(page, "Settings").click();
+  await button(page, "Sound settings").click();
+  await page.getByLabel("Streaming quality").selectOption("normal");
+  await page.getByLabel("Download quality").selectOption("best");
+  await close(page);
+  await button(page, "Search").click();
+  await page.getByLabel("Search music").fill("Echo");
+  await page.locator("main .track-info").nth(1).click();
+  await bar(page).getByText("0:01").waitFor();
+  assert(log.some((path) => path.endsWith(songs[1].id + "?format=normal")));
+  assert(
+    log.some((path) => path.endsWith(songs[2].id + "?format=normal")),
+    "Preloaded next track",
+  );
+  await title(foot(page), "Pause").click();
+  await title(page, "Options for Second").first().click();
+  await title(page, "Download song").click();
+  await page.getByText("Saved to Downloads").waitFor();
+  assert(log.some((path) => path.endsWith(songs[1].id + "?format=best")));
+  await button(page, "Library").click();
+  await button(page, "Downloads").click();
+  await page.locator(".download-row").getByText("Second").waitFor();
+  await page.locator("button").filter({ hasText: "Cache ·" }).click();
+  await page.locator(".download-row").getByText("Third").waitFor();
+  await button(page, "Clear cache").click();
+  await page.getByText("No cached audio yet.").waitFor();
+  await page.context().setOffline(true);
+  log.length = 0;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(".download-row").getByText("Second").waitFor();
+  await button(page, "Play all").click();
+  await page.waitForFunction(() =>
+    window.audios.some(
+      (a) => a.src.startsWith("blob:") && !a.paused && a.currentTime > 0.4,
+    ),
+  );
+  assert(!log.some((url) => url.includes("/api/audio/")));
+  await title(foot(page), "Pause").click();
+  await page.context().setOffline(false);
+  await title(page, "Account settings").waitFor();
+  await title(page, "Account settings").click();
+  await button(page, "Sign out").click();
+  await page.getByText("Choose Download song", { exact: false }).waitFor();
+  await page.close();
+}
+
 async function run() {
   await initialize();
   const server = app.listen(0, "127.0.0.1");
@@ -696,6 +970,18 @@ async function run() {
       headless: true,
       executablePath: process.env.CHROME_BIN,
     });
+    await friendsAndJam(browser, url);
+    console.log(
+      "Username requests, Chat, two-player Jam, controls, private sharing and external links passed.",
+    );
+    await automaticQuality(browser, url);
+    console.log(
+      "Automatic quality switched up from the initial stream on a simulated 3G connection.",
+    );
+    await downloads(browser, url);
+    console.log(
+      "Quality settings, preloading, cache clearing, offline reload, playback and account isolation passed.",
+    );
     const desktop = await client(browser, url);
     await playlist(desktop.page);
     await playback(desktop.page, desktop.log);
@@ -704,6 +990,11 @@ async function run() {
     );
     const mix = await client(browser, url);
     await suggestions(mix.page, mix.log);
+    const picks = await client(browser, url, 390);
+    await collections(picks.page, picks.log);
+    console.log(
+      "Recommended artists, albums and playlists opened, followed and saved on mobile.",
+    );
     const fallback = await client(browser, url);
     await lyricsFallback(fallback.page, fallback.log);
     console.log(

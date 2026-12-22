@@ -5,6 +5,7 @@ import { time, type Track } from "@/lib/catalog";
 import { describeFile, curves, type Curve } from "@/lib/media-library";
 import { useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
+import { QualityControls } from "./downloads";
 import { useStudio } from "@/lib/studio";
 
 export function LocalFiles() {
@@ -62,7 +63,7 @@ export function LocalFiles() {
     <>
       <h1>On this device</h1>
       <p className="local-note">
-        Audio files stay in this browser and play separately from YouTube.
+        Your original audio files stay on this device, including FLAC.
       </p>
       <input
         ref={input}
@@ -255,6 +256,7 @@ export function SoundPanel() {
   return (
     <>
       <h2>Sound settings</h2>
+      <QualityControls />
       {motion && music.state.track.id && !music.remote && (
         <canvas className="scope" width={400} height={80} ref={canvas} />
       )}
@@ -333,7 +335,7 @@ export function SoundPanel() {
         [
           ["preload", "Preload next song"],
           ["normalize", "Level song volume"],
-          ["saver", "Data saver for new streams"],
+          ["cache", "Cache upcoming and replayed songs"],
           ["headroom", "Reduce gain for boosted EQ bands"],
           ["orbit", "8D stereo movement"],
           ["echo", "Echo"],

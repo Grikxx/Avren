@@ -1,20 +1,47 @@
 {
-  "name":"avren-desktop",
-  "productName":"Avren",
-  "description":"Avren music player",
-  "author":"Avren",
-  "license":"UNLICENSED",
-  "version":"0.1.0",
-  "private":true,
-  "main":"main.cjs",
-  "scripts":{"build":"electron-builder --linux AppImage --win portable --x64 --publish never"},
-  "devDependencies":{"electron":"45.8.2","electron-builder":"26.18.0"},
-  "build":{
-    "appId":"app.avren.music",
-    "artifactName":"Avren-${version}-${arch}.${ext}",
-    "files":["main.cjs","setup.html","setup.js","icon.png"],
-    "directories":{"output":"../../release/desktop"},
-    "linux":{"category":"AudioVideo","icon":"icon.png"},
-    "win":{"signAndEditExecutable":false}
+  "name": "avren-desktop",
+  "productName": "Avren",
+  "description": "Avren music player",
+  "author": "Avren",
+  "license": "UNLICENSED",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "build": "electron-builder --linux AppImage --win portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.avren.music",
+    "artifactName": "Avren-${version}-${arch}.${ext}",
+    "files": [
+      "main.cjs",
+      "setup.html",
+      "setup.js",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "../../apps/web/out",
+        "to": "player",
+        "filter": [
+          "**/*",
+          "!sw.js"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "../../release/desktop"
+    },
+    "linux": {
+      "category": "AudioVideo",
+      "icon": "icon.png"
+    },
+    "win": {
+      "signAndEditExecutable": false
+    }
   }
 }

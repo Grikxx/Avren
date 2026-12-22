@@ -114,3 +114,43 @@ export function restore(
     return;
   }
 }
+
+// Use a monotonic clock so devices need no shared wall clock. Small network
+// variations are absorbed over the next second. Explicit seeks snap immediately.
+export type Playhead = {
+  state: Playback;
+  received: number;
+  correction: number;
+};
+export function atTime(anchor: Playhead, now: number) {
+  const { state, received, correction } = anchor;
+  if (!state.playing || state.buffering) return state.position;
+  const elapsed = Math.max(0, Math.min(8, (now - received) / 1000));
+  return Math.min(
+    state.track.duration || 864000,
+    Math.max(
+      0,
+      state.position +
+        elapsed * state.speed +
+        correction * Math.max(0, 1 - elapsed),
+    ),
+  );
+}
+export function reconcile(
+  state: Playback,
+  now: number,
+  previous?: Playhead,
+): Playhead {
+  const drift =
+    previous &&
+    previous.state.track.id === state.track.id &&
+    previous.state.playing &&
+    !previous.state.buffering
+      ? atTime(previous, now) - state.position
+      : 0;
+  return {
+    state,
+    received: now,
+    correction: Math.abs(drift) < 0.55 ? drift : 0,
+  };
+}

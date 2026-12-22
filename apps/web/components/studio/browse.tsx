@@ -36,6 +36,7 @@ import {
 } from "@/lib/recommend";
 import { useStudio } from "@/lib/studio";
 import { api, message } from "@/lib/api";
+import { ShareButton } from "./social";
 import { MixBrowser } from "./mix-browser";
 
 export function Like({ track }: { track: Track }) {
@@ -69,6 +70,8 @@ export function Row({
     <div className={"track-row " + (playing ? "playing" : "")}>
       <button
         className="track-info"
+        onPointerEnter={() => music.warm(track)}
+        onPointerLeave={() => music.warm()}
         onClick={() =>
           active
             ? music.toggle()
@@ -140,6 +143,8 @@ function Shelf({ items }: { items: Track[] }) {
           <article key={t.id} className="cover">
             <button
               onClick={() => (same ? music.toggle() : music.play(t, items))}
+              onPointerEnter={() => music.warm(t)}
+              onPointerLeave={() => music.warm()}
               title={t.title + " · " + t.artist}
             >
               <span className="art">
@@ -427,7 +432,7 @@ export function Suggestions() {
             : "Song picks";
   return (
     <>
-      <section className={"hero " + (artist?.photo ?? "mix-art")}>
+      <section className={"hero mix-hero " + (artist?.photo ?? "mix-art")}>
         <img
           className="hero-img"
           src={
@@ -469,6 +474,9 @@ export function Suggestions() {
       >
         <div className="section-title">
           <h2>{heading}</h2>
+          {!pending && (
+            <ShareButton item={{ kind: "mix", title: heading, tracks: list }} />
+          )}
           {!on && mix && (
             <button disabled={pending} onClick={() => refresh((r) => r + 1)}>
               <RefreshCw /> Refresh
@@ -524,6 +532,7 @@ const categories = ["song", "artist", "album", "playlist"] as const;
 type Category = (typeof categories)[number];
 export function Results() {
   const {
+    music: { warm },
     query,
     incognito,
     cache,
@@ -581,6 +590,14 @@ export function Results() {
       abort.abort();
     };
   }, [query, q, source, id, kind, playable, cache, incognito]);
+  // Resolve the likely search hit before a tap. Audio bytes wait for play.
+  const first =
+    playable && q.length >= 2 && !source ? (results[0] ?? songs[0]) : undefined;
+  useEffect(() => {
+    if (!first) return;
+    warm(first, 120);
+    return () => warm();
+  }, [first, warm]);
   if (!q)
     return (
       <div className="empty">

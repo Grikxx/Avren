@@ -6,12 +6,15 @@ import { Collection } from "./collection";
 import { Home, Suggestions, Results } from "./browse";
 import { Panels } from "./panels";
 import { StudioProvider, useStudio } from "@/lib/studio";
+import { Downloads } from "./downloads";
+import { SharedPage } from "./social";
 import { Chat, Admin } from "./community";
 import "./community.css";
 import { LocalFiles } from "./sound";
 
 function Screen() {
-  const { motion, theme, content, page, toast, music, owner } = useStudio();
+  const { motion, theme, content, page, toast, music, owner, panel } =
+    useStudio();
   return (
     <div
       className={
@@ -35,7 +38,11 @@ function Screen() {
             ) : page === "search" ? (
               <Results />
             ) : page === "chat" ? (
-              <Chat />
+              <Chat key={owner} />
+            ) : page.startsWith("share-") ? (
+              <SharedPage key={owner} />
+            ) : page === "downloads" ? (
+              <Downloads key={owner} />
             ) : page === "local" ? (
               <LocalFiles key={owner} />
             ) : page === "admin" ? (
@@ -47,7 +54,7 @@ function Screen() {
         </main>
       </div>
       <Player />
-      {toast && !music.problem && (
+      {toast && panel !== "jam" && !music.problem && (
         <div role="status" className="toast">
           {toast}
         </div>

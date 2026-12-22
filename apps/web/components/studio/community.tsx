@@ -15,6 +15,7 @@ import {
 import { api, message, type Message } from "@/lib/api";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
+import { FriendTools, JamButton, useFriends } from "./social";
 import { Row } from "./browse";
 
 const stickers = [
@@ -38,9 +39,10 @@ function merge(previous: Message[], items: Message[]) {
     .slice(-100);
 }
 export function Chat() {
-  const { user, open, notify, sharing, setSharing, incoming, music } =
+  const { user, open, notify, sharing, setSharing, incoming, music, navigate } =
     useStudio();
-  const [contacts, setContacts] = useState<string[]>([]);
+  const friends = useFriends();
+  const contacts = friends.people.friends;
   const [peer, choose] = useState("");
   const [filter, search] = useState("");
   const [text, edit] = useState("");
@@ -50,15 +52,11 @@ export function Chat() {
   const end = useRef<HTMLDivElement>(null);
   const listener = user?.name;
   useEffect(() => {
-    if (!listener) return;
-    const refresh = () =>
-      api<string[]>("contacts")
-        .then(setContacts)
-        .catch((e) => notify(message(e)));
-    void refresh();
-    const interval = setInterval(refresh, 20000);
-    return () => clearInterval(interval);
-  }, [listener, notify]);
+    if (peer && !contacts.includes(peer)) {
+      choose("");
+      edit("");
+    }
+  }, [peer, contacts]);
   useEffect(() => {
     setMessages([]);
     if (!peer) return;
@@ -87,7 +85,7 @@ export function Chat() {
     if (!incoming) return;
     const other =
       incoming.author === listener ? incoming.recipient : incoming.author;
-    setContacts((old) => [other, ...old.filter((i) => i !== other)]);
+
     if (other === peer) setMessages((old) => merge(old, [incoming]));
   }, [incoming, peer, listener]);
   useEffect(() => {
@@ -100,7 +98,8 @@ export function Chat() {
       const row = await api<Message>("messages", {
         recipient: peer,
         text,
-        track: sharing || undefined,
+        track: sharing && "id" in sharing ? sharing : undefined,
+        music: sharing && "kind" in sharing ? sharing : undefined,
         sticker,
       });
       setMessages((old) => merge(old, [row]));
@@ -127,14 +126,18 @@ export function Chat() {
   return (
     <section className={"chat " + (peer ? "thread-open" : "")}>
       <div className="contacts">
-        <h2>{sharing ? "Send a song" : "Listeners"}</h2>
-        <input
-          className="field"
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-          placeholder="Find a listener"
-          aria-label="Find a listener"
-        />
+        <h2>{sharing ? "Send music" : "Friends"}</h2>
+        <JamButton />
+        <FriendTools {...friends} />
+        {contacts.length > 4 && (
+          <input
+            className="field"
+            value={filter}
+            onChange={(e) => search(e.target.value)}
+            placeholder="Filter friends"
+            aria-label="Filter friends"
+          />
+        )}
         {contacts
           .filter((i) => i.toLowerCase().includes(filter.toLowerCase()))
           .map((name) => (
@@ -153,7 +156,7 @@ export function Chat() {
             </button>
           ))}
         {!contacts.length && (
-          <p>Other listeners will appear here when they join Avren.</p>
+          <p>Search by username. You can chat once your friend accepts.</p>
         )}
       </div>
       {!peer ? (
@@ -162,7 +165,7 @@ export function Chat() {
           <p>
             {sharing
               ? "Choose who to send " + sharing.title + " to."
-              : "Choose a listener to start chatting."}
+              : "Choose a friend to start chatting."}
           </p>
         </div>
       ) : (
@@ -172,7 +175,21 @@ export function Chat() {
               <ArrowLeft />
             </button>
             <b>{peer}</b>
+            <button
+              className="text-btn friend-status"
+              onClick={() => {
+                if (confirm("Remove @" + peer + " from friends?"))
+                  void friends.change("remove", peer);
+              }}
+            >
+              Remove friend
+            </button>
           </div>
+          {music.jam.invitations.includes(peer) && (
+            <button className="action accent" onClick={() => open("jam")}>
+              @{peer} invited you to a Jam · View invite
+            </button>
+          )}
           <div className="thread" aria-live="polite">
             {messages.map((m) => (
               <div
@@ -181,6 +198,24 @@ export function Chat() {
               >
                 {m.sticker && <Decal id={m.sticker} />}
                 {m.track && <Row track={m.track} list={[m.track]} />}
+                {m.attachment && (
+                  <button
+                    className="track-info shared-music"
+                    onClick={() => navigate("share-" + m.attachment!.id)}
+                  >
+                    <img
+                      className="now-art"
+                      src={m.attachment.coverUrl}
+                      alt=""
+                    />
+                    <span className="labels">
+                      <b>{m.attachment.title}</b>
+                      <small>
+                        {m.attachment.kind} · {m.attachment.count} songs
+                      </small>
+                    </span>
+                  </button>
+                )}
                 {m.text && <div>{m.text}</div>}
                 <small>
                   {new Date(m.sent).toLocaleTimeString([], {

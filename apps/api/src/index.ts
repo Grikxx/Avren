@@ -18,13 +18,22 @@ import {
   HttpError,
   name,
   library,
-  track,
   videoId,
 } from "./db";
 import { spotify, matchSongs } from "./spotify";
 import { lyrics } from "./lyrics";
-import { streamAudio } from "./audio";
-import { broadcast, connect, control, revoke } from "./live";
+import { qualities, streamAudio } from "./audio";
+import { broadcast, connect, control, revoke, jam } from "./live";
+import {
+  changeFriend,
+  friend,
+  friends,
+  linkShare,
+  messages,
+  readShare,
+  searchFriend,
+  sendMessage,
+} from "./social";
 import {
   artistPage,
   discover,
@@ -100,7 +109,7 @@ api.use((req, res, next) => {
   next();
 });
 api.use(
-  ["/library", "/validate-library", "/control"],
+  ["/library", "/validate-library", "/control", "/messages", "/shares", "/jam"],
   express.json({ limit: "24mb" }),
 );
 api.use(express.json({ limit: "768kb" }));
@@ -198,7 +207,11 @@ api.post(["/register", "/login"], loginLimit, async (req, res) => {
   );
   res.cookie(cookie, token, { ...flags, maxAge }).json(await account(id));
 });
+api.get("/quality/:id", limit(32), qualities);
 api.get("/audio/:id", limit(80), streamAudio);
+api.get("/shares/:id", limit(45), async (req, res) =>
+  res.json(await readShare(req.params.id, (await session(req))?.id)),
+);
 api.post("/validate-library", limit(10), (req, res) =>
   res.json(library.parse(req.body)),
 );
@@ -287,66 +300,32 @@ api.post("/control", (req, res) => {
   res.json({ ok: true });
 });
 
-api.get("/contacts", async (_req, res) => {
-  const me = member(res).name;
-  const rows = await query(
-    `SELECT name, (SELECT MAX(id) FROM messages
-    WHERE (recipient=users.name AND author=?) OR (author=users.name AND recipient=?)) AS last
-    FROM users WHERE disabled=0 AND name<>? ORDER BY last DESC,name LIMIT 200`,
-    me,
-    me,
-    me,
-  );
-  res.json(rows.rows.map((row) => row.name));
-});
-function toMessage(row: Record<string, unknown>) {
-  return {
-    ...row,
-    track: row.track ? JSON.parse(String(row.track)) : undefined,
-  };
-}
-api.get("/messages", async (req, res) => {
-  const peer = name.parse(req.query.with);
-  const me = member(res).name;
-  const rows = await query(
-    "SELECT * FROM messages WHERE (author=? AND recipient=?) OR (recipient=? AND author=?) ORDER BY id DESC LIMIT 100",
-    me,
-    peer,
-    me,
-    peer,
-  );
-  res.json(rows.rows.reverse().map(toMessage));
-});
-const outgoing = z.object({
-  recipient: name,
-  text: z.string().trim().max(2000),
-  track: track.optional(),
-  sticker: z.enum(["vinyl", "fire", "encore", "love"]).optional(),
-});
-api.post("/messages", limit(45), async (req, res) => {
+api.get("/contacts", async (_req, res) =>
+  res.json((await friends(member(res))).friends),
+);
+api.get("/friends", async (_req, res) => res.json(await friends(member(res))));
+api.get("/friends/search", limit(20), async (req, res) =>
+  res.json(await searchFriend(member(res).id, req.query.name)),
+);
+api.post("/friends", limit(30), async (req, res) =>
+  res.json(await changeFriend(member(res), req.body)),
+);
+api.get("/messages", async (req, res) =>
+  res.json(await messages(member(res), req.query.with)),
+);
+api.post("/messages", limit(45), async (req, res) =>
+  res.json(await sendMessage(member(res), req.body)),
+);
+api.post("/shares", limit(15), async (req, res) =>
+  res.json(await linkShare(member(res).id, req.body)),
+);
+api.post("/jam", limit(120), async (req, res) => {
   const me = member(res);
-  const data = outgoing.parse(req.body);
-  if (!data.text && !data.track && !data.sticker)
-    throw new HttpError(400, "Write a message or attach a song.");
-  const peer = await one(
-    "SELECT name,id FROM users WHERE name=? AND disabled=0",
-    data.recipient,
-  );
-  if (!peer || peer.id === me.id)
-    throw new HttpError(404, "Choose another listener.");
-  const row = await one(
-    "INSERT INTO messages (author,recipient,sent,text,track,sticker) VALUES(?,?,?,?,?,?) RETURNING *",
-    me.name,
-    peer.name,
-    Date.now(),
-    data.text,
-    data.track ? JSON.stringify(data.track) : null,
-    data.sticker ?? null,
-  );
-  const dataOut = toMessage(row);
-  broadcast(me.id, "message", dataOut);
-  broadcast(String(peer.id), "message", dataOut);
-  res.json(dataOut);
+  const peer = ["invite", "join", "decline"].includes(req.body?.type)
+    ? await friend(me.id, req.body.username)
+    : undefined;
+  jam(me, req.body, peer);
+  res.json({ ok: true });
 });
 api.use("/admin", (_req, res, next) => {
   if (!member(res).admin)

@@ -8,15 +8,23 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, type Account, type Message, message } from "./api";
+import {
+  api,
+  type Account,
+  type Message,
+  type SharedMusic,
+  message,
+} from "./api";
 import {
   emptyLibrary,
   playlistId,
+  videoId,
   type Library,
   type Listen,
   type Track,
 } from "./catalog";
 import { readRecord, writeRecord } from "./storage";
+import { useDownloads } from "./use-downloads";
 import { usePlayer } from "./use-player";
 
 export const themes = ["Midnight", "Paper", "Forest"] as const;
@@ -24,6 +32,8 @@ type Theme = (typeof themes)[number];
 export type Panel =
   | ""
   | "manage"
+  | "share"
+  | "jam"
   | "hidden"
   | "account"
   | "settings"
@@ -43,6 +53,7 @@ function useStudioState(start: string) {
   const [page, setPage] = useState(start);
   const [panel, open] = useState<Panel>("");
   const [selected, select] = useState<Track | null>(null);
+  const [disconnected, setDisconnected] = useState(false);
   const [offlineOwner, setOfflineOwner] = useState("");
   const [ready, setReady] = useState(false);
   const [incognito, pauseHistory] = useState(false);
@@ -97,7 +108,9 @@ function useStudioState(start: string) {
   });
   const [incoming, setIncoming] = useState<Message | null>(null);
   const [unread, setUnread] = useState(false);
-  const [sharing, setSharing] = useState<Track | null>(null);
+  const [sharing, setSharing] = useState<Track | SharedMusic | null>(null);
+  const [shareItem, setShareItem] = useState<SharedMusic | null>(null);
+  const [friendRevision, refreshFriends] = useState(0);
   const toastId = useRef<ReturnType<typeof setTimeout>>(undefined);
   const searchBox = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -113,6 +126,7 @@ function useStudioState(start: string) {
     music.expand(false);
     if (view !== "search") setQuery("");
     if (view === "chat") setUnread(false);
+    else setSharing(null);
     if (view !== page) window.location.hash = view;
     setPage(view);
     content.current?.scrollTo(0, 0);
@@ -125,6 +139,7 @@ function useStudioState(start: string) {
   async function load(data: Account, offline = false) {
     const request = ++loadId.current;
     const key = "avren-local-owner";
+    setDisconnected(offline);
     if (offline) setOfflineOwner(localStorage.getItem(key) || "");
     else {
       setOfflineOwner("");
@@ -134,14 +149,23 @@ function useStudioState(start: string) {
     if (!data.user) {
       try {
         data.library =
-          JSON.parse((await readRecord("avren-guest")) || "null") ||
-          emptyLibrary;
+          JSON.parse(
+            (await readRecord(
+              offline && localStorage.getItem(key)
+                ? "avren-library-" + localStorage.getItem(key)
+                : "avren-guest",
+            )) || "null",
+          ) || emptyLibrary;
       } catch {
         data.library = emptyLibrary;
       }
     }
     if (request !== loadId.current) return;
     cache([]);
+    setIncoming(null);
+    setUnread(false);
+    setSharing(null);
+    setShareItem(null);
     const id =
       data.user?.id || (offline && localStorage.getItem(key)) || "guest";
     pauseHistory(localStorage.getItem("avren-private-" + id) === "true");
@@ -164,16 +188,26 @@ function useStudioState(start: string) {
     if (page === "search") searchBox.current?.focus();
   }, [page]);
   useEffect(() => {
-    if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator)
+    if (
+      process.env.NODE_ENV === "production" &&
+      "serviceWorker" in navigator &&
+      !navigator.userAgent.includes("AvrenLocal/")
+    )
       void navigator.serviceWorker
         .register("/sw.js")
         .catch(() => notify("Offline mode unavailable"));
     const sync = () => {
       const path = location.hash.slice(1) || start;
       if (path.startsWith("import?")) {
-        const source = playlistId(
-          new URLSearchParams(path.slice(7)).get("link") || "",
-        );
+        const link = new URLSearchParams(path.slice(7)).get("link") || "";
+        const source = playlistId(link);
+        if (!source && videoId(link)) {
+          setQuery(link);
+          setPage("search");
+          open("");
+          history.replaceState(null, "", "#search");
+          return;
+        }
         if (source) {
           setPage("library");
           setSource(source);
@@ -204,13 +238,30 @@ function useStudioState(start: string) {
     const stored = localStorage.getItem("avren-theme") as Theme;
     if (themes.includes(stored)) setTheme(stored);
     sync();
+    const fallbackArt = (event: Event) => {
+      if (
+        event.target instanceof HTMLImageElement &&
+        event.target.src.startsWith("https://") &&
+        event.target.src.includes("ytimg.com/")
+      )
+        event.target.src = "/art/records.jpg";
+    };
+    window.addEventListener("error", fallbackArt, true);
     window.addEventListener("hashchange", sync);
     window.addEventListener("keydown", shortcut);
     const abort = new AbortController();
-    api<Account>("me", undefined, abort.signal)
-      .then(load)
+    const version = loadId.current;
+    api<Account>(
+      "me",
+      undefined,
+      AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]),
+    )
+      .then((data) => {
+        if (!abort.signal.aborted && loadId.current === version)
+          void load(data);
+      })
       .catch(() => {
-        if (!abort.signal.aborted)
+        if (!abort.signal.aborted && loadId.current === version)
           load(
             {
               user: null,
@@ -223,11 +274,50 @@ function useStudioState(start: string) {
       });
     return () => {
       abort.abort();
+      window.removeEventListener("error", fallbackArt, true);
       window.removeEventListener("hashchange", sync);
       window.removeEventListener("keydown", shortcut);
     };
   }, [start, notify]);
+  useEffect(() => {
+    if (user)
+      void writeRecord(
+        "avren-library-" + user.id,
+        JSON.stringify(library),
+      ).catch(() => {});
+  }, [user, library]);
+  useEffect(() => {
+    if (!disconnected || location.hostname === "offline.avren.invalid") return;
+    const abort = new AbortController();
+    const connect = async () => {
+      const version = loadId.current;
+      try {
+        const data = await api<Account>(
+          "me",
+          undefined,
+          AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
+        );
+        if (!abort.signal.aborted && loadId.current === version)
+          await load(data);
+      } catch {
+        /* Keep local playback available. */
+      }
+    };
+    const timer = setInterval(() => {
+      if (navigator.onLine) void connect();
+    }, 20000);
+    window.addEventListener("online", connect);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+      window.removeEventListener("online", connect);
+    };
+  }, [disconnected]);
   async function update(next: Library) {
+    if (offlineOwner) {
+      notify("Reconnect to edit your synced library.");
+      return false;
+    }
     if (next.playlists.length > 32) {
       notify("The library fits 32 playlists.");
       return false;
@@ -284,8 +374,13 @@ function useStudioState(start: string) {
       }
     | undefined
   >(undefined);
+  useEffect(() => {
+    // A warm deck can begin before React has rendered the previous completion.
+    if (!user && pending.current?.listens === library.listens)
+      pending.current = undefined;
+  }, [user, library.listens]);
   function record(t: Track, value?: Listen["feedback"]) {
-    if (incognito) return;
+    if (incognito || offlineOwner) return;
     const generation = loadId.current;
     const previous =
       pending.current?.generation === generation ? pending.current : undefined;
@@ -309,11 +404,20 @@ function useStudioState(start: string) {
       generation === loadId.current && update({ ...library, listens, history });
     const saved = (previous?.saved ?? Promise.resolve(true)).then(save);
     pending.current = { generation, history, listens, saved };
-    void saved.then(() => {
-      if (pending.current?.saved === saved) pending.current = undefined;
+    void saved.then((success) => {
+      if ((user || !success) && pending.current?.saved === saved)
+        pending.current = undefined;
     });
   }
   function receive(event: string, data: unknown) {
+    if (event === "friends" || event === "connected") {
+      refreshFriends((n) => n + 1);
+      const sender = (data as { request?: string })?.request;
+      if (sender && page !== "chat") {
+        setUnread(true);
+        notify("@" + sender + " sent you a friend request");
+      }
+    }
     if (event === "message") {
       const msg = data as Message;
       setIncoming(msg);
@@ -328,11 +432,14 @@ function useStudioState(start: string) {
         })
         .catch(() => notify("Connection lost"));
   }
+  const downloads = useDownloads(owner, ready, notify);
   const music = usePlayer({
     userId: user?.id,
+    username: user?.name,
     fileOwner: owner,
     ready,
     incognito,
+    frequent: (id) => library.listens?.some((t) => t.id === id) ?? false,
     remember: record,
     feedback: record,
     notify,
@@ -343,7 +450,11 @@ function useStudioState(start: string) {
     select(t);
     open(kind);
   }
-  function share(t: Track) {
+  function shareOptions(item: SharedMusic) {
+    setShareItem(item);
+    open("share");
+  }
+  function share(t: Track | SharedMusic) {
     setSharing(t);
     navigate("chat");
     if (!user) open("account");
@@ -385,9 +496,13 @@ function useStudioState(start: string) {
     update,
     like,
     music,
+    downloads,
     menu,
     share,
     sharing,
+    shareItem,
+    shareOptions,
+    friendRevision,
     setSharing,
     searchBox,
     content,

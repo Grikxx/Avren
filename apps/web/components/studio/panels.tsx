@@ -18,15 +18,46 @@ import { ManagePlaylist } from "./collection";
 import { Lyrics } from "./lyrics";
 import { Artists, Backups, Queue, Stats } from "./extras";
 import "./extras.css";
+import { DownloadButton } from "./downloads";
+import { ExternalShare, JamButton, JamPanel, SharePanel } from "./social";
 import { SoundPanel } from "./sound";
 import { PlaylistImport } from "./playlist-import";
 import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
 
+function ServerLink() {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.userAgent.includes("AvrenLocal/")
+  )
+    return null;
+  return (
+    <a className="action" href="/__avren/connect">
+      <MonitorSpeaker />
+      {location.hostname === "offline.avren.invalid"
+        ? "Connect server"
+        : "Change server"}
+    </a>
+  );
+}
 function Auth() {
   const { load, open, account } = useStudio();
   const [newUser, register] = useState(false);
   const [error, fail] = useState("");
   const [pending, wait] = useState(false);
+  if (
+    typeof location !== "undefined" &&
+    location.hostname === "offline.avren.invalid"
+  )
+    return (
+      <div className="stack">
+        <h2>Connect to Avren</h2>
+        <p>
+          Choose your server to sign in, search online and listen with friends.
+          Local files are ready now.
+        </p>
+        <ServerLink />
+      </div>
+    );
   return (
     <form
       className="stack"
@@ -50,6 +81,7 @@ function Auth() {
     >
       <h2>{newUser ? "Create account" : "Sign in to Avren"}</h2>
       <p>Keep your library, messages and playback together across devices.</p>
+      <ServerLink />
       <label>
         Username
         <input
@@ -150,6 +182,7 @@ function Settings() {
         Import and export
       </button>
       <h4>{user ? "@" + user.name : "Account"}</h4>
+      <ServerLink />
       {!user && (
         <button className="primary" onClick={() => open("account")}>
           Sign in
@@ -332,6 +365,7 @@ function Choices() {
         <ListPlus />
         Add to queue
       </button>
+      <DownloadButton tracks={[t]} song />
       <button className="action" onClick={() => open("add")}>
         <Plus />
         Add to playlist
@@ -387,6 +421,7 @@ function Choices() {
           <Library />
           Copy song link
         </button>
+        <ExternalShare title={t.title} url={"https://youtu.be/" + t.id} />
         <button className="action" onClick={() => share(t)}>
           <MessageCircle />
           Send in messages
@@ -429,6 +464,7 @@ function Devices() {
   return (
     <>
       <h2>Playback devices</h2>
+      <JamButton />
       <p>
         Control music on the device playing it, or move playback to another open
         Avren window.
@@ -487,7 +523,11 @@ export function Panels() {
           </>
         )}
         <PlaylistImport />
-        {panel === "manage" ? (
+        {panel === "jam" ? (
+          <JamPanel />
+        ) : panel === "share" ? (
+          <SharePanel />
+        ) : panel === "manage" ? (
           <ManagePlaylist />
         ) : panel === "hidden" ? (
           <>

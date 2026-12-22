@@ -259,6 +259,31 @@ async function relatedCollections(id: string) {
       seen.add(id);
     }
   }
+  // Mix playlists dedicated to the artist with broader collections containing
+  // this recording. The latter often have generic names and little context.
+  const artist = rows.find((row) => row.kind === "album")?.subtitle;
+  if (artist && artist.length > 1) {
+    const lists = await search(artist, "playlist").catch(() => []);
+    let added = 0;
+    for (const item of lists) {
+      const id = collectionId("playlist", item.id);
+      if (
+        !id ||
+        seen.has(id) ||
+        !item.title.toLowerCase().includes(artist.toLowerCase())
+      )
+        continue;
+      rows.unshift({
+        kind: "playlist",
+        id,
+        title: item.title.slice(0, 150),
+        subtitle: item.artist.slice(0, 100),
+        coverUrl: item.coverUrl,
+      });
+      seen.add(id);
+      if (++added === 2) break;
+    }
+  }
   return rows.slice(0, 60);
 }
 

@@ -1,9 +1,12 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import { type Track } from "./catalog";
 import { readRecord, writeRecord } from "./storage";
 import {
   adjacent,
+  atTime,
+  reconcile,
+  type Playhead,
   playOrder,
   restore,
   shuffled,
@@ -17,10 +20,12 @@ import {
   defaults,
   type Sound,
 } from "./local-audio";
-import { api, message, type Device } from "./api";
+import { automatic, type AudioInfo } from "./audio-cache";
+import { api, message, type Device, type Jam } from "./api";
 
 export type Playback = {
   order?: string[];
+  buffering?: boolean;
   counted?: boolean;
   loop?: [number, number] | null;
   sleep: number;
@@ -39,6 +44,7 @@ export type Live = {
   active: string;
   playback: Playback | null;
 };
+const noJam: Jam = { session: null, invitations: [] };
 const empty: Live = { devices: [], active: "", playback: null };
 const initial: Playback = {
   track: {
@@ -69,21 +75,24 @@ function deviceName(id: string) {
         : /Mac/.test(ua)
           ? "Mac"
           : "Linux";
-  const client = ua.includes("Electron")
-    ? "Avren"
-    : ua.includes("Firefox")
-      ? "Firefox"
-      : ua.includes("Chrome")
-        ? "Chrome"
-        : "Browser";
+  const client =
+    ua.includes("Electron") || ua.includes("AvrenLocal/")
+      ? "Avren"
+      : ua.includes("Firefox")
+        ? "Firefox"
+        : ua.includes("Chrome")
+          ? "Chrome"
+          : "Browser";
   return type + " · " + client + " " + id.slice(0, 4);
 }
 
 type Options = {
   userId?: string;
+  username?: string;
   fileOwner: string;
   ready: boolean;
   incognito: boolean;
+  frequent: (id: string) => boolean;
   remember: (track: Track) => void;
   feedback: (track: Track, value: "skipped" | "completed") => void;
   notify: (s: string) => void;
@@ -93,10 +102,12 @@ type Options = {
 
 export function usePlayer({
   userId,
+  username,
   fileOwner,
   ready,
   incognito,
   remember,
+  frequent,
   feedback,
   notify,
   findMusic,
@@ -104,6 +115,10 @@ export function usePlayer({
 }: Options) {
   const [state, render] = useState(initial);
   const [live, updateLive] = useState(empty);
+  const [jam, setJam] = useState(noJam);
+  const together = useRef(noJam);
+  const remoteClock = useRef<Playhead | undefined>(undefined);
+  const hostClock = useRef<Playhead | undefined>(undefined);
   const [device, setDevice] = useState("");
   const [buffering, setBuffering] = useState(false);
   const [expanded, expand] = useState(false);
@@ -160,8 +175,86 @@ export function usePlayer({
     }
   }
 
+  const cacheReplay = useRef("");
+  const warmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const warmed = useRef(new Map<string, number>());
+  const warm = useCallback(
+    (track?: Track, delay = 240) => {
+      clearTimeout(warmTimer.current);
+      if (
+        !track ||
+        !ready ||
+        remote ||
+        incognito ||
+        !sound.preload ||
+        ["flac", "saver"].includes(sound.quality) ||
+        automatic() !== "auto" ||
+        isLocal(track) ||
+        !navigator.onLine
+      )
+        return;
+      const id = track.id;
+      warmTimer.current = setTimeout(() => {
+        const now = Date.now();
+        for (const [song, time] of warmed.current)
+          if (now - time > 15 * 60000) warmed.current.delete(song);
+        if (
+          warmed.current.has(id) ||
+          [...warmed.current.values()].filter((t) => now - t < 60000).length >=
+            12
+        )
+          return;
+        warmed.current.set(id, now);
+        void api<AudioInfo>("quality/" + id + "?warm=1").catch(() => {});
+      }, delay);
+    },
+    [incognito, ready, remote, sound.preload, sound.quality],
+  );
+  useEffect(() => {
+    engine.current?.privacy(incognito);
+    cacheReplay.current = "";
+    return () => clearTimeout(warmTimer.current);
+  }, [incognito, fileOwner, warm]);
+  useEffect(() => {
+    if (
+      !playing ||
+      !track.id ||
+      !sound.preload ||
+      remote ||
+      state.loop ||
+      track.id.startsWith("file:")
+    )
+      return;
+    const next = adjacent(current.current, 1, true);
+    if (next && next.id !== track.id) warm(next, 1200);
+    return () => clearTimeout(warmTimer.current);
+  }, [
+    track.id,
+    playing,
+    queue,
+    remote,
+    state.order,
+    state.shuffle,
+    state.repeat,
+    state.loop,
+    sound.preload,
+    warm,
+  ]);
   function settings(value: Sound) {
     engine.current?.settings(value);
+    if (
+      engine.current &&
+      sound.quality !== value.quality &&
+      !isRemote() &&
+      !isLocal(current.current.track) &&
+      current.current.track.id
+    ) {
+      const state = current.current;
+      setProblem("");
+      void engine.current
+        .command(state, { position: state.position }, fileOwner, true)
+        .catch(() => callbacks.current.failure("Unable to play this quality."));
+    }
     setSound(value);
     localStorage.setItem("avren-sound", JSON.stringify(value));
   }
@@ -169,17 +262,40 @@ export function usePlayer({
     const value = localStorage.getItem("avren-sound");
     if (value)
       try {
-        setSound({ ...defaults, ...JSON.parse(value) });
+        const saved = JSON.parse(value);
+        setSound({
+          ...defaults,
+          ...saved,
+          quality: saved.quality ?? (saved.saver ? "saver" : "auto"),
+        });
       } catch {
         /* Use default settings */
       }
     return () => engine.current?.destroy();
   }, []);
-  function send(payload: object) {
+  function guest() {
+    const session = together.current.session;
+    return (
+      !!session &&
+      session.host !== username &&
+      session.device === localId.current
+    );
+  }
+  function jamAction(
+    type: "start" | "invite" | "join" | "leave" | "decline",
+    username?: string,
+  ) {
+    if (type === "join") void player().context.resume();
+    // A restored queue is local until its first playback command.
+    if (type === "start" && !room.current.active && current.current.track.id)
+      execute({ playing: true });
+    send({ type, username }, "jam");
+  }
+  function send(payload: object, path = "control") {
     const body = { ...payload, device: localId.current };
     sending.current = sending.current.then(async () => {
       try {
-        await api("control", body);
+        await api(path, body);
       } catch (e) {
         notify(message(e));
       }
@@ -213,9 +329,84 @@ export function usePlayer({
       reported.current = next;
     }
   }
+  function player() {
+    if (!engine.current) {
+      engine.current = new AudioEngine(
+        (pos, duration) => callbacks.current.sample(pos, duration),
+        () => {
+          if (!callbacks.current.guest()) callbacks.current.step(1, true);
+        },
+        () =>
+          callbacks.current.failure(
+            isLocal(current.current.track)
+              ? "Unsupported or unavailable audio file."
+              : "Audio unavailable for this song. Try another track.",
+          ),
+        (busy) => callbacks.current.waiting(busy),
+      );
+      engine.current.settings(sound);
+      engine.current.privacy(incognito);
+    }
+    return engine.current;
+  }
+  function waiting(busy: boolean) {
+    if (isRemote()) return;
+    setBuffering(busy);
+    const state = current.current;
+    if (state.track.id && state.playing && !!state.buffering !== busy) {
+      commit({ ...state, buffering: busy });
+      const host = hostClock.current;
+      if (!busy && guest() && host && host.state.track.id === state.track.id) {
+        const target = atTime(host, performance.now());
+        if (Math.abs(target - (engine.current?.audio.currentTime ?? 0)) > 0.4)
+          execute({ position: target });
+      }
+    }
+  }
+  function follow(change: Partial<Playback>) {
+    if (!guest()) return;
+    const old = current.current;
+    const song = change.track?.id !== old.track.id;
+    const state = {
+      ...old,
+      ...change,
+      volume: old.volume,
+      suggestions: false,
+      sleep: 0,
+      counted: song ? false : old.counted,
+      playing: !!change.playing && !change.buffering,
+      buffering: false,
+    };
+    hostClock.current = reconcile(state, performance.now());
+    const delta = Math.abs(
+      (engine.current?.audio.currentTime ?? old.position) - state.position,
+    );
+    const seek =
+      song || (!state.playing ? delta > 0.08 : !old.buffering && delta > 0.48);
+    if (
+      !song &&
+      !seek &&
+      state.playing === old.playing &&
+      old.speed === state.speed &&
+      !change.queue &&
+      old.shuffle === state.shuffle &&
+      old.repeat === state.repeat &&
+      JSON.stringify(old.loop) === JSON.stringify(state.loop)
+    )
+      return;
+    const update: Partial<Playback> = { ...state };
+    if (!seek) delete update.position;
+    execute(update);
+  }
   function execute(change: Partial<Playback>) {
+    clearTimeout(warmTimer.current);
     const before = current.current;
     const next = { ...before, ...change };
+    next.buffering =
+      next.playing &&
+      (before.track.id !== next.track.id ||
+        !engine.current?.audio.hasAttribute("src") ||
+        !!before.buffering);
     if (change.playing || change.track) setProblem("");
     if (!next.track.id && next.playing) return findMusic();
     if (
@@ -227,30 +418,21 @@ export function usePlayer({
       send({ type: "release" });
     commit(next);
     if (!next.track.id || (!next.playing && !engine.current)) return;
-    if (!engine.current) {
-      engine.current = new AudioEngine(
-        (pos, duration) => callbacks.current.sample(pos, duration),
-        () => callbacks.current.step(1, true),
-        () =>
+    void player()
+      .command(next, change, fileOwner)
+      .catch((e) => {
+        if (
+          e.name !== "AbortError" &&
+          current.current.track.id === next.track.id
+        )
           callbacks.current.failure(
-            isLocal(current.current.track)
-              ? "Unsupported or unavailable audio file."
-              : "Audio unavailable for this song. Try another track.",
-          ),
-        setBuffering,
-      );
-      engine.current.settings(sound);
-    }
-    void engine.current.command(next, change, fileOwner).catch((e) => {
-      if (e.name !== "AbortError" && current.current.track.id === next.track.id)
-        callbacks.current.failure(
-          e.name === "NotAllowedError"
-            ? "Press play on this device to allow audio."
-            : isLocal(next.track)
-              ? "Check this file’s format or add it again."
-              : "Audio unavailable for this song. Try another track.",
-        );
-    });
+            e.name === "NotAllowedError"
+              ? "Press play on this device to allow audio."
+              : isLocal(next.track)
+                ? "Check this file’s format or add it again."
+                : "Audio unavailable for this song. Try another track.",
+          );
+      });
   }
   function apply(change: Partial<Playback>) {
     if (change.shuffle && !change.order)
@@ -260,6 +442,16 @@ export function usePlayer({
       };
     if (isRemote() && change.track && isLocal(change.track))
       return notify("Move playback here before opening a local file.");
+    if (together.current.session && change.track && isLocal(change.track))
+      return notify("Leave the Jam before playing local files.");
+    if (guest()) {
+      if (change.volume !== undefined)
+        return execute({ volume: change.volume });
+      if (change.sleep !== undefined)
+        return notify("Leave the Jam to set a sleep timer.");
+      send({ type: "control", change }, "jam");
+      return;
+    }
     if (isRemote()) send({ type: "control", change });
     else execute(change);
   }
@@ -291,7 +483,13 @@ export function usePlayer({
     if (!s.track.id) return findMusic();
     if (dir < 0 && s.position > 4) return apply({ position: 0, loop: null });
     const song = adjacent(s, dir, ended);
-    if (s.counted && !isLocal(s.track) && !incognito) {
+    if (
+      !isRemote() &&
+      !guest() &&
+      s.counted &&
+      !isLocal(s.track) &&
+      !incognito
+    ) {
       if (ended) feedback(s.track, "completed");
       else if (
         dir > 0 &&
@@ -358,7 +556,7 @@ export function usePlayer({
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
     const old = current.current;
-    if (old.playing && old.loop && value >= old.loop[1]) {
+    if (!guest() && old.playing && old.loop && value >= old.loop[1]) {
       execute({ position: old.loop[0] });
       return;
     }
@@ -378,20 +576,36 @@ export function usePlayer({
       !isLocal(old.track) &&
       !old.counted
     ) {
+      cacheReplay.current = frequent(next.track.id) ? next.track.id : "";
       next.counted = true;
       remember(next.track);
     }
     commit(
       next,
-      Date.now() - lastReport.current >= 3500 || next.counted !== old.counted,
+      Date.now() - lastReport.current >= 2000 || next.counted !== old.counted,
     );
-    if (old.playing && duration - value <= 40)
-      engine.current?.prepare(old.loop ? undefined : adjacent(next, 1, true));
+    if (
+      old.playing &&
+      !incognito &&
+      value >= Math.min(12, duration * 0.4) &&
+      cacheReplay.current === old.track.id
+    )
+      engine.current?.remember(old.track);
+    if (old.playing && !guest()) engine.current?.upgrade(old.track);
+    if (old.playing && duration - value <= 50)
+      engine.current?.prepare(
+        old.loop ? undefined : adjacent(next, 1, true),
+        guest(),
+      );
   }
   function failure(msg: string) {
     if (isRemote()) return;
     setBuffering(false);
-    setProblem(msg);
+    setProblem(
+      sound.quality === "flac" && !isLocal(current.current.track)
+        ? "Original FLAC unavailable. Choose another quality in Sound settings."
+        : msg,
+    );
     commit({ ...current.current, playing: false });
   }
 
@@ -404,17 +618,17 @@ export function usePlayer({
       artwork: [{ src: track.coverUrl }],
     });
     session.setActionHandler("play", () =>
-      callbacks.current.execute({ playing: true }),
+      callbacks.current.apply({ playing: true }),
     );
     session.setActionHandler("pause", () =>
-      callbacks.current.execute({ playing: false }),
+      callbacks.current.apply({ playing: false }),
     );
     session.setActionHandler("nexttrack", () => callbacks.current.step(1));
     session.setActionHandler("previoustrack", () => callbacks.current.step(-1));
     try {
       session.setActionHandler("seekto", ({ seekTime }) => {
         if (seekTime !== undefined)
-          callbacks.current.execute({ position: seekTime });
+          callbacks.current.apply({ position: seekTime });
       });
     } catch {
       /* Optional Media Session action. */
@@ -447,6 +661,10 @@ export function usePlayer({
   }, [track.id, track.duration, remote, playing, position, state.speed]);
   const callbacks = useRef({
     save,
+    apply,
+    guest,
+    waiting,
+    follow,
     execute,
     step,
     sample,
@@ -457,6 +675,10 @@ export function usePlayer({
   useEffect(() => {
     callbacks.current = {
       save,
+      apply,
+      guest,
+      waiting,
+      follow,
       execute,
       step,
       sample,
@@ -468,6 +690,12 @@ export function usePlayer({
   useEffect(() => {
     if (!ready) return;
     owner.current = fileOwner;
+    setJam(noJam);
+    together.current = noJam;
+    remoteClock.current = hostClock.current = undefined;
+    updateLive(empty);
+    reported.current = null;
+    setBuffering(false);
     if (engine.current) engine.current.stop();
     current.current = initial;
     render(initial);
@@ -521,6 +749,25 @@ export function usePlayer({
     const stream = new EventSource(
       "/api/live?" + new URLSearchParams({ device: id, label: deviceName(id) }),
     );
+    const mirror = (value: Playback) => {
+      remoteClock.current = reconcile(
+        value,
+        performance.now(),
+        remoteClock.current,
+      );
+      callbacks.current.commit(
+        { ...value, position: atTime(remoteClock.current, performance.now()) },
+        false,
+      );
+    };
+    const tick = setInterval(() => {
+      const clock = remoteClock.current;
+      if (!isRemote() || !clock?.state.playing || clock.state.buffering) return;
+      const position = atTime(clock, performance.now());
+      if (current.current.position !== position)
+        callbacks.current.commit({ ...clock.state, position }, false);
+    }, 150);
+    stream.onopen = () => callbacks.current.receive("connected", null);
     stream.addEventListener("live", (event) => {
       const value: Live = JSON.parse(event.data);
       const hadRemote = isRemote();
@@ -529,10 +776,12 @@ export function usePlayer({
       if (isRemote() && value.playback) {
         if (!hadRemote) {
           engine.current?.stop();
+          setBuffering(false);
+          remoteClock.current = undefined;
           setProblem("");
           reported.current = null;
         }
-        callbacks.current.commit(value.playback, false);
+        mirror(value.playback);
       } else if (!value.active && hadRemote) {
         callbacks.current.commit({ ...current.current, playing: false }, false);
       } else if (!value.active && current.current.playing)
@@ -544,16 +793,39 @@ export function usePlayer({
       const playback = { ...old.playback, ...JSON.parse(event.data) };
       room.current = { ...old, playback };
       updateLive(room.current);
-      callbacks.current.commit(playback, false);
+      mirror(playback);
     });
-    stream.addEventListener("command", (event) =>
-      callbacks.current.execute(JSON.parse(event.data)),
+    function receiveJam(next: Jam) {
+      const wasGuest = callbacks.current.guest();
+      const invite = next.invitations.find(
+        (n) => !together.current.invitations.includes(n),
+      );
+      together.current = next;
+      setJam(next);
+      if (invite)
+        notify("@" + invite + " invited you to a Jam. Open Chat to join.");
+      if (wasGuest && !next.session) {
+        hostClock.current = undefined;
+        callbacks.current.execute({ playing: false });
+      }
+    }
+    stream.addEventListener("jam", (event) =>
+      receiveJam(JSON.parse(event.data)),
     );
+    stream.addEventListener("beat", (event) =>
+      callbacks.current.follow(JSON.parse(event.data)),
+    );
+    stream.addEventListener("command", (event) => {
+      const change = JSON.parse(event.data);
+      if (callbacks.current.guest()) callbacks.current.apply(change);
+      else callbacks.current.execute(change);
+    });
     stream.addEventListener("revoked", () => {
       stream.close();
+      localStorage.removeItem("avren-local-owner");
       location.reload();
     });
-    for (const type of ["library", "message"]) {
+    for (const type of ["library", "message", "friends"]) {
       stream.addEventListener(type, (event) =>
         callbacks.current.receive(
           type,
@@ -562,6 +834,7 @@ export function usePlayer({
       );
     }
     stream.onerror = () => {
+      receiveJam(noJam);
       if (stream.readyState === EventSource.CLOSED)
         callbacks.current.receive("expired", null);
       if (isRemote())
@@ -571,9 +844,10 @@ export function usePlayer({
     };
     return () => {
       stream.close();
+      clearInterval(tick);
       room.current = empty;
     };
-  }, [userId]);
+  }, [userId, notify]);
 
   useEffect(() => {
     if (remote || state.sleep <= 0) return;
@@ -615,6 +889,9 @@ export function usePlayer({
   });
   return {
     engine,
+    jam,
+    jamAction,
+    warm,
     sound,
     settings,
     state,

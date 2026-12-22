@@ -1,3 +1,12 @@
+import {
+  audioURL,
+  automatic,
+  cachedAudio,
+  dataSaver,
+  fetchAudio,
+  retain,
+  type Quality,
+} from "./audio-cache";
 import type { Track } from "./catalog";
 import type { Playback } from "./use-player";
 
@@ -25,7 +34,9 @@ export const defaults = {
   compression: false,
   skip: false,
   lock: true,
-  saver: false,
+  quality: "auto" as Quality,
+  downloadQuality: "best" as Quality,
+  cache: true,
   preload: true,
   crossfade: 0,
   normalize: false,
@@ -40,6 +51,11 @@ class Deck {
   readonly fade: GainNode;
   id = "";
   private url = "";
+  private abort = new AbortController();
+  format: Quality = "auto";
+  cached = false;
+  pending = false;
+  private stored = false;
   private loadId = 0;
   private energy = 0;
   private readings = 0;
@@ -57,6 +73,9 @@ class Deck {
   }
   reset() {
     this.loadId++;
+    this.abort.abort();
+    this.abort = new AbortController();
+    this.cached = this.stored = this.pending = false;
     this.id = "";
     this.audio.pause();
     if (this.audio.hasAttribute("src")) {
@@ -71,22 +90,89 @@ class Deck {
     this.fade.gain.cancelScheduledValues(0);
     this.fade.gain.value = 1;
   }
-  async load(t: Track, owner: string, format: string, preload: boolean) {
+  async load(
+    t: Track,
+    owner: string,
+    quality: Quality,
+    preload: boolean,
+    cache: boolean,
+    forceStream = false,
+  ) {
     this.reset();
     const token = this.loadId;
+    const { signal } = this.abort;
     this.id = t.id;
+    this.pending = true;
     this.audio.preload = preload ? "auto" : "none";
-    if (isLocal(t)) {
-      const item = await files(owner, "get", t.id);
-      if (this.loadId !== token) return;
-      if (!item) throw new Error("Missing file");
-      this.url = URL.createObjectURL(item.file);
-      this.audio.src = this.url;
-    } else
-      this.audio.src =
-        "/api/audio/" +
-        encodeURIComponent(t.id) +
-        (format ? "?format=" + format : "");
+    this.format = quality === "auto" && !preload ? automatic() : quality;
+    try {
+      if (isLocal(t)) {
+        const item = await files(owner, "get", t.id);
+        if (signal.aborted) return;
+        if (!item) throw new Error("Missing file");
+        this.audio.src = this.url = URL.createObjectURL(item.file);
+        return;
+      }
+      const copy = await cachedAudio(
+        owner,
+        t.id,
+        quality,
+        cache && !preload,
+        !navigator.onLine,
+      ).catch(() => undefined);
+      if (signal.aborted) return;
+      if (
+        copy &&
+        (!forceStream || quality === "auto" || copy.info.quality === quality)
+      ) {
+        this.cached = true;
+        this.format = copy.info.quality;
+        this.audio.src = this.url = URL.createObjectURL(copy.file);
+        return;
+      }
+      if (
+        preload &&
+        cache &&
+        quality !== "saver" &&
+        quality !== "flac" &&
+        !dataSaver()
+      ) {
+        // A single full fetch supplies the warm deck and future replays.
+        const { file, rate } = await fetchAudio(
+          t.id,
+          this.format,
+          signal,
+          true,
+        );
+        if (signal.aborted) return;
+        this.cached = true;
+        this.audio.src = this.url = URL.createObjectURL(file);
+        void retain(owner, t, this.format, file, rate, false).catch(() => {});
+      } else this.audio.src = audioURL(t.id, this.format);
+    } finally {
+      if (this.loadId === token) this.pending = false;
+    }
+  }
+  remember(owner: string, track: Track) {
+    if (
+      this.cached ||
+      this.stored ||
+      !this.audio.src ||
+      this.pending ||
+      dataSaver() ||
+      this.format === "saver" ||
+      this.format === "flac"
+    )
+      return;
+    this.stored = true;
+    const quality = this.format;
+    const { signal } = this.abort;
+    void fetchAudio(track.id, quality, signal, true)
+      .then(({ file, rate }) => {
+        if (!signal.aborted)
+          return retain(owner, track, quality, file, rate, false);
+      })
+      .catch(() => {});
   }
   measure(normalize: boolean, skip: boolean) {
     if (!normalize && !skip) return false;
@@ -141,6 +227,24 @@ export class AudioEngine {
   private quiet = 0;
   private speed = 1;
   private sound = defaults;
+  private privateMode = false;
+  private upgraded = false;
+  privacy(value: boolean) {
+    if (value && !this.fading) this.spare.reset();
+    this.privateMode = value;
+  }
+  remember(track: Track) {
+    if (
+      this.sound.cache &&
+      !this.privateMode &&
+      track.id === this.active.id &&
+      !isLocal(track)
+    )
+      this.active.remember(this.owner, track);
+  }
+  private get cache() {
+    return this.sound.cache && !this.privateMode;
+  }
   private fading = false;
   private transition = 0;
   private wanted = false;
@@ -219,17 +323,24 @@ export class AudioEngine {
     if (!deck.id) return;
     this.generation++;
     this.endFade();
-    if (this.wanted && !deck.id.startsWith("file:") && !this.alt) {
+    if (
+      this.wanted &&
+      !deck.id.startsWith("file:") &&
+      !this.alt &&
+      this.sound.quality !== "flac"
+    ) {
       // Reload from a new byte range. A different container can recover decode errors.
       const id = deck.id;
       const position = deck.audio.currentTime || this.lastPosition;
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
       this.alt = true;
       this.waiting(true);
+      deck.format =
+        webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
       deck.audio.src =
         "/api/audio/" +
         encodeURIComponent(id) +
-        (webm ? "?format=webm" : "?format=auto");
+        (deck.format === "best" ? "?format=webm" : "?format=m4a");
       if (position > 0) deck.audio.currentTime = position;
       deck.audio.playbackRate = this.speed;
       const token = this.generation;
@@ -267,13 +378,94 @@ export class AudioEngine {
         deck.level.gain.setTargetAtTime(1, this.context.currentTime, 0.05);
     }
     if (!sound.crossfade) this.endFade();
-    if (!this.fading && (!sound.preload || this.sound.saver !== sound.saver))
+    if (
+      !this.fading &&
+      (!sound.preload ||
+        this.sound.quality !== sound.quality ||
+        this.sound.cache !== sound.cache)
+    )
       this.spare.reset();
     this.sound = sound;
     this.audio.playbackRate = this.speed;
   }
-  prepare(next: Track | undefined) {
-    if (this.fading || !this.wanted || !this.sound.preload || this.audio.paused)
+  // On a slower connection Automatic can start on a small stream, then
+  // switch once the higher rate is buffered. The original keeps playing if
+  // preparing or seeking the replacement fails.
+  upgrade(track: Track) {
+    if (
+      this.upgraded ||
+      this.fading ||
+      this.sound.quality !== "auto" ||
+      this.active.cached ||
+      this.active.format !== "normal" ||
+      !this.sound.preload ||
+      !this.wanted ||
+      isLocal(track) ||
+      this.audio.currentTime < 1 ||
+      this.audio.duration - this.audio.currentTime < 35 ||
+      dataSaver()
+    )
+      return;
+    this.upgraded = true;
+    const next = this.spare;
+    const original = this.active;
+    void next
+      .load(track, this.owner, "auto", true, this.cache, true)
+      .then(() => {
+        const target = next.audio;
+        if (next.id !== track.id || original !== this.active || !this.wanted)
+          return;
+        const switchOver = async () => {
+          if (
+            next.id !== track.id ||
+            original !== this.active ||
+            !this.wanted ||
+            this.audio.paused
+          )
+            return;
+          target.currentTime = original.audio.currentTime;
+          target.volume = 0;
+          target.playbackRate = this.speed;
+          await target.play();
+          if (
+            next.id !== track.id ||
+            original !== this.active ||
+            !this.wanted ||
+            this.audio.paused
+          ) {
+            if (next === this.spare) next.reset();
+            return;
+          }
+          if (Math.abs(target.currentTime - original.audio.currentTime) > 0.12)
+            target.currentTime = original.audio.currentTime;
+          target.volume = original.audio.volume;
+          this.active = next;
+          this.spare = original;
+          original.reset();
+        };
+        if (target.readyState >= 3) void switchOver().catch(() => {});
+        else
+          target.addEventListener(
+            "canplay",
+            () => void switchOver().catch(() => {}),
+            { once: true },
+          );
+      })
+      .catch(() => {});
+  }
+  prepare(next: Track | undefined, following = false) {
+    if (
+      this.fading ||
+      !this.wanted ||
+      !this.sound.preload ||
+      this.audio.paused ||
+      (next && !isLocal(next) && dataSaver())
+    )
+      return;
+    if (
+      this.spare.id === this.active.id &&
+      this.audio.duration - this.audio.currentTime > 24
+    )
       return;
     if (!next || next.id === this.active.id) {
       if (this.spare.id) this.spare.reset();
@@ -283,19 +475,24 @@ export class AudioEngine {
       (this.audio.duration - this.audio.currentTime) / this.audio.playbackRate;
     if (
       !Number.isFinite(remaining) ||
-      remaining > Math.max(12, this.sound.crossfade + 7)
+      remaining >
+        Math.max(
+          dataSaver() || this.sound.quality === "saver" ? 5 : 24,
+          this.sound.crossfade + 7,
+        )
     )
       return;
     const spare = this.spare;
     if (spare.id !== next.id) {
       void spare
-        .load(next, this.owner, this.sound.saver ? "saver" : "", true)
+        .load(next, this.owner, this.sound.quality, true, this.cache)
         .catch(() => {
           /* Retry when played. */
         });
       return;
     }
     if (
+      following ||
       !this.sound.crossfade ||
       spare.audio.readyState < 3 ||
       remaining <= 0 ||
@@ -308,13 +505,19 @@ export class AudioEngine {
     this.onEnd();
     this.transition = 0;
   }
-  async command(state: Playback, change: Partial<Playback>, owner: string) {
+  async command(
+    state: Playback,
+    change: Partial<Playback>,
+    owner: string,
+    force = false,
+  ) {
     const task = ++this.generation;
     this.wanted = state.playing;
     this.owner = owner;
     if (state.playing) void this.context.resume();
     const id = state.track.id;
-    const changed = id !== this.active.id || !this.audio.hasAttribute("src");
+    const changed =
+      force || id !== this.active.id || !this.audio.hasAttribute("src");
     if (
       changed ||
       !state.playing ||
@@ -323,10 +526,12 @@ export class AudioEngine {
     )
       this.endFade();
     if (changed) {
+      this.upgraded = false;
       this.quiet = 0;
       this.alt = false;
       this.waiting(state.playing);
       if (
+        !force &&
         id === this.spare.id &&
         this.spare.audio.readyState >= 2 &&
         !this.spare.audio.error
@@ -342,8 +547,10 @@ export class AudioEngine {
         await this.active.load(
           state.track,
           owner,
-          this.sound.saver ? "saver" : "",
+          this.sound.quality,
           false,
+          this.cache,
+          force,
         );
         if (task !== this.generation) return;
       }

@@ -28,6 +28,11 @@ import {
   taste,
 } from "../../web/lib/recommend";
 import { topSongs } from "../../web/lib/listening";
+import {
+  collectionSources,
+  rankCollections,
+  type CollectionPick,
+} from "../../web/lib/discover";
 import type { Playback } from "../../web/lib/use-player";
 
 process.env.NODE_ENV = "test";
@@ -568,6 +573,91 @@ test("a recurring pairing outweighs one shared compilation and Discover avoids u
   );
 });
 
+test("related collections accept only supported artist, release and public playlist IDs", async () => {
+  const { collectionId } = await import("../src/youtube");
+  const channel = "UC" + "A".repeat(22);
+  assert.equal(collectionId("artist", channel), channel);
+  assert.equal(collectionId("album", "MPREb_4U7yfKKFZLv"), "MPREb_4U7yfKKFZLv");
+  assert.equal(
+    collectionId("playlist", "VLPLBCF2DAC6FFB574DE"),
+    "PLBCF2DAC6FFB574DE",
+  );
+  assert.equal(collectionId("playlist", "RDAMVM12345678901"), undefined);
+  assert.equal(collectionId("playlist", "https://example.com"), undefined);
+  assert.equal(collectionId("video", lead.id), undefined);
+  assert.equal(collectionId("artist", "MPREb_4U7yfKKFZLv"), undefined);
+});
+
+test("artists, albums and playlists combine recommendations from multiple sources and omit saved picks", () => {
+  const library = {
+    ...emptyLibrary,
+    likes: [lead],
+    artists: ["Echo"],
+    playlists: [
+      {
+        id: "list-1234567890123",
+        name: "Existing",
+        source: "saved",
+        tracks: [],
+      },
+    ],
+  };
+  const profile = taste(library);
+  const sources = collectionSources([lead, lead], tracks);
+  assert.equal(sources.length, 3);
+  assert.equal(new Set(sources.map((t) => t.artist)).size, 3);
+  const entry = (
+    kind: CollectionPick["kind"],
+    title: string,
+    id = title,
+  ): CollectionPick => ({
+    kind,
+    title,
+    id,
+    subtitle: "Lake",
+    coverUrl: lead.coverUrl,
+  });
+  const groups = sources.map((source, i) => ({
+    source,
+    items: [
+      entry("artist", "Echo"),
+      entry("artist", "Artist " + i),
+      entry("artist", "Shared"),
+      entry("artist", "Shared"),
+      entry("album", "Saved album", "saved"),
+      entry("album", "Album " + i),
+      entry("playlist", "Saved playlist", "saved"),
+      entry("playlist", "Mix"),
+      entry("playlist", "Mix", "copy"),
+    ],
+  }));
+  const ranked = (kind: CollectionPick["kind"]) =>
+    rankCollections(kind, library, profile, groups, [], 23);
+  assert.equal(ranked("artist")[0]?.title, "Shared");
+  assert.equal(ranked("artist").length, 4);
+  assert(!ranked("artist").some((t) => t.title === "Echo"));
+  assert.equal(ranked("album").length, 3);
+  assert.deepEqual(
+    ranked("playlist").map((t) => t.title),
+    ["Mix"],
+  );
+  const song = {
+    ...lead,
+    artistId: "channel",
+    artist: "Ocean",
+    albumId: "record",
+    album: "Waves",
+  };
+  assert.equal(
+    rankCollections("artist", library, profile, [], [song], 10)[0]?.title,
+    "Ocean",
+  );
+  assert.equal(
+    rankCollections("album", library, profile, [], [song], 10)[0]?.title,
+    "Waves",
+  );
+});
+
 test("audio follows trusted redirects with the requested range and rejects mixed media", async () => {
   const { openAudio } = await import("../src/audio");
   const signal = new AbortController().signal;
@@ -771,4 +861,56 @@ test("all YouTube continuations, playlist schema and player restore retain the l
       async (p) => p + 1,
     ),
   );
+});
+
+test("remote clock follows speed and drift, pauses for stalls and respects seeks", async () => {
+  const { reconcile, atTime } = await import("../../web/lib/playback");
+  const anchor = reconcile({ ...start, speed: 1.5 }, 100);
+  assert.equal(atTime(anchor, 1100), 24.5);
+  assert.equal(atTime(reconcile({ ...start, playing: false }, 100), 2000), 23);
+  assert.equal(atTime(reconcile({ ...start, buffering: true }, 100), 2000), 23);
+  const corrected = reconcile({ ...start, position: 24.3 }, 1100, anchor);
+  assert.equal(atTime(corrected, 1100), 24.5);
+  assert.equal(atTime(corrected, 2100), 25.3);
+  assert.equal(
+    atTime(reconcile({ ...start, position: 9 }, 1200, anchor), 1200),
+    9,
+  );
+  assert.equal(atTime(reconcile({ ...start, position: 201 }, 100), 5000), 202);
+});
+test("quality selects real audio variants and preserves the cache budget", async () => {
+  const { selectSource } = await import("../src/audio");
+  const { evictable, cacheLimit } = await import("../../web/lib/audio-cache");
+  const source = (rate: number, ext: "webm" | "m4a") => ({
+    rate,
+    ext,
+    url: new URL("https://media.invalid"),
+  });
+  const list = [
+    source(130, "m4a"),
+    source(156, "webm"),
+    source(49, "m4a"),
+    source(70, "webm"),
+  ];
+  assert.deepEqual(
+    ["saver", "normal", "high", "best"].map((q) => selectSource(list, q).rate),
+    [49, 70, 130, 156],
+  );
+  assert.throws(() => selectSource([], "high"));
+  const rows = tracks
+    .slice(0, 3)
+    .map((track, i) => ({
+      track,
+      quality: "high" as const,
+      pinned: i === 0,
+      used: 10,
+      rate: 130,
+      hits: i === 1 ? 4 : 1,
+      size: cacheLimit / 2,
+    }));
+  assert.deepEqual(evictable(rows, 200, 100), [tracks[2]!.id]);
+  assert.deepEqual(evictable(rows, cacheLimit, 100), [
+    tracks[2]!.id,
+    tracks[1]!.id,
+  ]);
 });

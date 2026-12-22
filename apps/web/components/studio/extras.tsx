@@ -13,6 +13,7 @@ import {
   Timer,
   X,
 } from "lucide-react";
+import { JamButton, ShareButton } from "./social";
 import { usePages } from "./list-tools";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
@@ -65,6 +66,14 @@ export function Queue() {
       <Transport />
       <Timeline />
       <div className="compact">
+        {!isLocal(track) && (
+          <>
+            <JamButton />
+            <ShareButton
+              item={{ kind: "queue", title: "Play queue", tracks: queue }}
+            />
+          </>
+        )}
         <select
           aria-label="Playback speed"
           value={speed}

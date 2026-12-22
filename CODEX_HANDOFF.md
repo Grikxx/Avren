@@ -2,6 +2,12 @@
 
 Continue work in this checkout. Read this file, [the run instructions](README.md) and the current diff before editing. The user wants working features in the app. Implement and test the next items below, then update the evidence here. There are changes from several people and sessions. Preserve unrelated files and uncommitted work. On this machine use `rtk` before shell commands as directed in `/home/grikxx/.codex/RTK.md`. Follow `apps/web/AGENTS.md` when changing Next.js code.
 
+## Friends, Jam, audio quality and local packages
+
+See [Music in Avren](MUSIC.md) for app setup and the current controls. This pass adds original implementations in `apps/api/src/{social,live,audio}.ts`, `apps/web/lib/{audio-cache,use-downloads,use-player,local-audio,playback}.ts` and the studio components. The database migrates existing messages and stores friend requests, friendships and share snapshots. Accepted friends can chat, send music and join invite-only live sessions. External links are a separate user action and expire after seven days.
+
+The apps now ship the local static export. Keep `npm run build` before both packaging commands. Only API calls and external artwork need network access. Test accounts and the Linux desktop profile are disposable. `scripts/check-player.cjs` exercises two listeners, shared queue controls, private and external sharing, streaming quality, downloads, offline reload and the same-account playback clock. `scripts/check-desktop.cjs` starts an API-only host and checks FLAC playback after stopping the server. The production build, 30 API and unit tests, type checks, lint, browser suite and Linux checks passed. The AppImage launched with a disposable profile, signed in against an API-only server and played a downloaded FLAC after the server stopped. The APK signature and the Windows embedded archive verified. All three packages include the exported player. Physical Android and Windows playback still need testing.
+
 ## Product decisions from the user
 
 - **Audio only on every platform.** No embedded YouTube player, hidden video, video search tab, autoplaying video, or mixed video/audio fallback. On failure offer retry, skip and local files. Retain audio artwork, controls, lyrics and effects.
@@ -12,7 +18,7 @@ Continue work in this checkout. Read this file, [the run instructions](README.md
 
 ## Start here
 
-1. Run `rtk git status --short`. Check `http://localhost:3000/` and `http://127.0.0.1:5002/hi` before starting another server. The last session left `rtk npm run dev` running. If stopped, start it from the root. For a new checkout run `rtk npm run setup` first. Fix startup first if broken.
+1. Run `rtk git status --short`. Check `http://localhost:3000/` and `http://127.0.0.1:5002/hi` before starting another server. If stopped, start it from the root. For a new checkout run `rtk npm run setup` first. Fix startup first if broken.
 2. Look at `apps/web/app/page.tsx` and `apps/web/components/studio/studio.tsx`. The old mock components and `lib/music-context.tsx` are outside the active player. Keep changes in the mounted application.
 3. Maintain a feature checklist with upstream commit, source path, Avren implementation, platforms tested, missing cases and intentional exclusions. Compare actual code before claiming a port. Existing implementations are TypeScript adaptations. No upstream Kotlin files were copied. Review the exact licenses, notices and distribution terms before reusing any source.
 4. See [Music in Avren](MUSIC.md) for usage, provider configuration, remaining limits and test commands. The checklist below records the implementation for this session. Future work includes large import resume after closing a dialog, native background services, casting, Android Auto, widgets, scrobbling, lyric translation and additional sources. Keep the audio-only and personal Home decisions above.
@@ -40,14 +46,14 @@ The shared web UI also adds release views, pinned and folder-filtered playlists,
 | Music library | `apps/api/src/youtube.ts`, `apps/web/components/studio/{browse,playlist-import,collection,panels}.tsx` | Anonymous YouTube Music metadata, song links, album and public or unlisted playlist import with preview, duplicate removal and refresh, likes, follows, history, backups and private listening. |
 | Personalization | `apps/web/lib/{studio.tsx,recommend.ts,catalog.ts}` | Weighted naive Bayes ranking from likes, history, playlists, followed artists and candidate metadata. Limited catalog tags. Theme and motion preferences are local. |
 | Accounts and live updates | `apps/api/src/{db,index,live,admin}.ts`, `community.tsx` | SQLite or Turso, session cookies, per-account SSE device rooms and commands, library updates, chat, account suspension, registration and notice. One API process handles live rooms. |
-| Packages | `packaging/android`, `packaging/desktop`, `scripts/` | WebView and Electron clients connect to the same server. The web build and service worker come from that server. |
+| Packages | `packaging/android`, `packaging/desktop`, `scripts/` | The Android WebView and Electron clients load the bundled export and use the selected server for API requests. Browsers use the service worker. |
 
 ## Verification and open risks
 
 - Run `rtk npm run check-types`, `rtk npm run lint`, `rtk npm test`, `rtk npm run build` and `rtk git diff --check`. Tests use a disposable database. Never run account automation against the user's database in `apps/api/.avren` or any configured remote database.
 - For separate production smoke tests use `rtk env TURSO_DATABASE_URL= TURSO_AUTH_TOKEN= AVREN_DATA_DIR="$(rtk mktemp -d)" HOST=127.0.0.1 PORT=5111 npm start` after building. Stop only that test server when done.
 - With Chrome search for a song, play it, check that time advances and the audio response is HTTP 206 with an audio MIME type. Check the DOM for zero video and iframe elements. Expand and collapse the artwork on desktop and phone. Test seek, unavailable tracks, playback while navigating and local playback after offline reload.
-- Log the same test account into two browser contexts. Play on one, pause and skip from the other, transfer and seek, check history and like sync. A third account must be isolated from controls and able to receive a direct song message. Verify settings after refresh and import a playlist from a link.
+- Log the same test account into two browser contexts. Play on one, pause and skip from the other, transfer and seek, check history and like sync. A third account must be isolated from controls. Check that it cannot chat before friendship acceptance and can receive a song afterwards. Verify settings after refresh and import a playlist from a link.
 - This session passed type checks, lint, API tests, production build and Chrome checks for live audio with no video elements, 15-song album save, 10-entry playlist persistence, local WAV playback, offline library reload, synced likes, remote pause and skip, chat and appearance. Transfer was tested via server events. Recheck actual audible handoff in browsers and on hardware. Run the maintained isolated browser checks in `scripts/check-player.cjs` after the production build.
 - Unofficial upstream access can fail by song, network or region. Keep explicit errors, bounded requests and audio-only format checks. Do not log signed media URLs, add credentials or bypass access restrictions. Review provider permissions, bandwidth, rate limits and artwork rights before public hosting. No public deployment was made.
 - Linux desktop launch and APK signature were checked. Windows and physical Android playback remain untested. The Android build uses a development signing key and the Windows executable is unsigned. No release signing credentials belong in Git.
