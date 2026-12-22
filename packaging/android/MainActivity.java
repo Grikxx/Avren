@@ -12,6 +12,24 @@ import java.net.URI;
 public class MainActivity extends Activity {
   private WebView player;
   private String server;
+  private String shared = "";
+
+  private void readShare(Intent intent){
+    if(intent==null || !Intent.ACTION_SEND.equals(intent.getAction()))return;
+    String text=intent.getStringExtra(Intent.EXTRA_TEXT);
+    if(text==null || text.length()>4096)return;
+    java.util.regex.Matcher url=java.util.regex.Pattern.compile("https://(?:open\\.spotify\\.com|(?:music\\.|www\\.|m\\.)?youtube\\.com|youtu\\.be)/[^\\s]+").matcher(text);
+    if(url.find())shared="#import?link="+Uri.encode(url.group());
+  }
+
+  @Override protected void onNewIntent(Intent intent){
+    super.onNewIntent(intent);
+    readShare(intent);
+    if(player!=null && !shared.isEmpty()){
+      player.loadUrl(server+"/"+shared);
+      shared="";
+    }
+  }
   private ValueCallback<Uri[]> pendingFile;
 
   @Override protected void onActivityResult(int request,int result,Intent data){
@@ -34,6 +52,7 @@ public class MainActivity extends Activity {
 
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
+    if(state==null)readShare(getIntent());
     server = getPreferences(MODE_PRIVATE).getString("server", null);
     if (server == null) configure(); else connect();
   }
@@ -74,9 +93,12 @@ public class MainActivity extends Activity {
     player.setWebChromeClient(new WebChromeClient(){
       @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams options){
         if(pendingFile!=null)return false;
-        boolean audio=java.util.Arrays.asList(options.getAcceptTypes()).contains("audio/*");
+        java.util.List<String> types=java.util.Arrays.asList(options.getAcceptTypes());
+        boolean audio=types.contains("audio/*");
+        boolean text=types.contains("text/plain")||types.contains(".lrc")||types.contains(".csv")||types.contains("text/csv");
         Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(audio?"audio/*":"application/json").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,audio);
+            .setType(audio?"audio/*":text?"*/*":"application/json").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,audio);
+        if(text)picker.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"text/plain","text/csv","application/json","application/octet-stream","application/x-lrc"});
         try{startActivityForResult(picker,12);pendingFile=callback;return true;}
         catch(android.content.ActivityNotFoundException e){return false;}
       }
@@ -100,7 +122,8 @@ public class MainActivity extends Activity {
       return insets.consumeSystemWindowInsets();
     });
     setContentView(player);
-    player.loadUrl(server+"/");
+    player.loadUrl(server+"/"+shared);
+    shared="";
   }
   @Override public void onBackPressed(){
     if(player!=null && player.canGoBack())player.goBack();

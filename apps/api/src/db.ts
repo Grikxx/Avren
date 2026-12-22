@@ -88,6 +88,15 @@ export const name = z
 export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 export const track = z.object({
   id: videoId,
+  album: z.string().max(200).optional(),
+  albumId: z
+    .string()
+    .regex(/^MPRE[\w-]{6,86}$/)
+    .optional(),
+  artistId: z
+    .string()
+    .regex(/^UC[\w-]{22}$/)
+    .optional(),
   title: z.string().trim().min(1).max(200),
   artist: z.string().trim().min(1).max(120),
   coverUrl: z
@@ -98,6 +107,7 @@ export const track = z.object({
   duration: z.number().min(0).max(864000),
 });
 export const library = z.object({
+  hidden: z.array(track).max(500).optional(),
   artists: z.array(z.string().max(120)).max(100).optional(),
   listens: z
     .array(
@@ -114,20 +124,30 @@ export const library = z.object({
       z.object({
         id: z.string().regex(/^list-\d{10,16}$/),
         name: z.string().trim().min(1).max(50),
+        folder: z.string().trim().max(40).optional(),
+        pinned: z.boolean().optional(),
         source: z
           .string()
-          .regex(/^[\w-]{10,90}$/)
+          .regex(
+            /^(?:[\w-]{10,90}|spotify:(?:playlist|album):[A-Za-z0-9]{22})$/,
+          )
           .optional(),
-        tracks: z.array(track).max(500),
+        tracks: z.array(track),
       }),
     )
     .max(32),
 });
 export const playback = z.object({
+  counted: z.boolean().optional(),
+  order: z.array(videoId).optional(),
+  loop: z
+    .tuple([z.number().nonnegative(), z.number().nonnegative()])
+    .nullable()
+    .optional(),
   speed: z.number().min(0.25).max(2),
   sleep: z.number().min(-1).max(9999999999999),
   track,
-  queue: z.array(track).min(1).max(500),
+  queue: z.array(track).min(1),
   position: z.number().min(0).max(864000),
   volume: z.number().min(0).max(100),
   playing: z.boolean(),

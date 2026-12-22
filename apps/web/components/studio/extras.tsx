@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   AudioLines,
+  GripVertical,
   ArrowDown,
   ArrowUp,
   ChartNoAxesColumn,
@@ -12,30 +13,42 @@ import {
   Timer,
   X,
 } from "lucide-react";
+import { usePages } from "./list-tools";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
-import { time } from "@/lib/catalog";
+import { ranked, topSongs, localDay } from "@/lib/listening";
+import { lengthLabel, time } from "@/lib/catalog";
 import { Timeline, Transport } from "./player";
 import { api, message } from "@/lib/api";
 
 export function Queue() {
   const { music, library, update, notify, open, menu } = useStudio();
   const { queue, track, speed, sleep, playing } = music.state;
+  const { first, rows, pager } = usePages(queue);
   const [minutes, set] = useState(30);
+  const [selection, choose] = useState<string[] | null>(null);
+  const [target, drop] = useState(-1);
+  const [marker, mark] = useState<{ id: string; position: number }>();
+  const start = marker?.id === track.id ? marker.position : undefined;
+  const picked = queue.filter((t) => selection?.includes(t.id));
+  const movable = picked.filter((t) => t.id !== track.id);
+  const { position, loop } = music.state;
   function move(index: number, dir: number) {
+    if (!dir || index + dir < 0 || index + dir >= queue.length) return;
     const next = [...queue];
     next.splice(index + dir, 0, ...next.splice(index, 1));
-    music.apply({ queue: next });
+    music.apply({ queue: next, shuffle: false });
   }
-  function save() {
+  async function save() {
     const name = prompt("Playlist name", "My queue")?.trim();
     if (!name) return;
     const p = {
       id: "list-" + Date.now(),
       name: name.slice(0, 50),
-      tracks: queue,
+      tracks: selection ? picked : queue,
     };
-    update({ ...library, playlists: [p, ...library.playlists] });
+    if (!(await update({ ...library, playlists: [p, ...library.playlists] })))
+      return;
     notify("Queue saved");
     open("");
   }
@@ -110,229 +123,342 @@ export function Queue() {
           )}
         </div>
       </details>
-      <div className="compact">
-        {!isLocal(track) && <button onClick={save}>Save as playlist</button>}
-        <button
-          onClick={() => music.apply({ queue: [track], suggestions: false })}
-        >
-          Clear others
-        </button>
-      </div>
-      {queue.map((song, i) => (
-        <div className="queue-row" key={song.id}>
+      <details>
+        <summary>
+          {loop
+            ? "Loop " + time(loop[0]) + " – " + time(loop[1])
+            : "Repeat a section"}
+        </summary>
+        <div className="compact">
           <button
-            className={"track-info " + (track.id === song.id ? "accent" : "")}
+            onClick={() => {
+              mark({ position, id: track.id });
+              music.apply({ loop: null });
+            }}
+          >
+            Set A {start !== undefined && time(start)}
+          </button>
+          <button
+            disabled={start === undefined || position < start + 0.5}
             onClick={() =>
-              track.id === song.id
-                ? music.toggle()
-                : music.play(song, queue, music.state.suggestions)
+              music.apply({ loop: [start!, position], position: start })
             }
           >
-            {track.id === song.id && playing ? <Pause /> : <Play />}
-            <span className="labels">
-              <b>{song.title}</b>
-              <small>{song.artist}</small>
-            </span>
+            Set B
           </button>
-          <button title="Move up" disabled={!i} onClick={() => move(i, -1)}>
-            <ArrowUp />
-          </button>
-          <button
-            title="Move down"
-            disabled={i === queue.length - 1}
-            onClick={() => move(i, 1)}
-          >
-            <ArrowDown />
-          </button>
-          <button
-            title="Remove from queue"
-            disabled={track.id === song.id}
-            onClick={() =>
-              music.apply({ queue: queue.filter((t) => t !== song) })
-            }
-          >
-            <X />
-          </button>
+          {loop && (
+            <button
+              onClick={() => {
+                mark(undefined);
+                music.apply({ loop: null });
+              }}
+            >
+              Off
+            </button>
+          )}
         </div>
-      ))}
-    </>
-  );
-}
-
-type Line = { at: number; text: string };
-function lines(text: string): Line[] {
-  return text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const m = line.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s?(.*)$/);
-      return m
-        ? { at: Number(m[1]) * 60 + Number(m[2]), text: m[3] ?? "" }
-        : { at: -1, text: line };
-    });
-}
-export function Lyrics() {
-  const { music, user, motion, open } = useStudio();
-  const { track, position } = music.state;
-  const key = "lyrics-" + (user?.id ?? "guest") + "-" + track.id;
-  const [text, write] = useState("");
-  const [edit, change] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const active = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const data = localStorage.getItem(key) || "";
-    write(data);
-    setOffset(Number(localStorage.getItem(key + "-offset") || 0));
-    change(!data);
-  }, [key]);
-  const rows = lines(text);
-  const index = rows.reduce(
-    (a, l, i) => (l.at >= 0 && l.at <= position + offset ? i : a),
-    -1,
-  );
-  useEffect(() => {
-    active.current?.scrollIntoView({
-      block: "center",
-      behavior: motion ? "smooth" : "instant",
-    });
-  }, [index, edit, motion]);
-  return (
-    <>
-      <h2>Lyrics</h2>
-      <b>{track.title}</b>
-      {edit ? (
-        <>
-          <p>Paste your lyrics or timed LRC text. This stays on this device.</p>
-          <textarea
-            className="field"
-            rows={9}
-            maxLength={40000}
-            value={text}
-            onChange={(e) => write(e.target.value)}
-            placeholder="[00:04.50] First line"
-          />
-          <div className="compact">
+      </details>
+      <div className="compact">
+        <button onClick={() => choose(selection ? null : [])}>
+          {selection ? "Done" : "Select"}
+        </button>
+        {!isLocal(track) && (
+          <button disabled={!!selection && !picked.length} onClick={save}>
+            Save as playlist
+          </button>
+        )}
+        {selection ? (
+          <>
+            <button
+              disabled={!movable.length}
+              onClick={() => {
+                music.addMany(movable, true);
+                choose(null);
+              }}
+            >
+              Play next
+            </button>
+            <button
+              disabled={!movable.length}
+              onClick={() => {
+                music.apply({
+                  queue: queue.filter((t) => !movable.includes(t)),
+                });
+                choose(null);
+              }}
+            >
+              Remove {movable.length}
+            </button>
             <button
               onClick={() =>
-                write(text + (text ? "\n" : "") + "[" + time(position) + "] ")
+                choose(
+                  picked.length === queue.length ? [] : queue.map((t) => t.id),
+                )
               }
             >
-              Stamp {time(position)}
+              Toggle all
             </button>
-            <button
-              onClick={() => {
-                localStorage.setItem(key, text);
-                change(false);
-              }}
-            >
-              Save
-            </button>
-            <button
-              onClick={() => {
-                localStorage.removeItem(key);
-                write("");
-              }}
-            >
-              Clear
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="lyric-lines">
-            {rows.map((l, i) => (
-              <button
-                key={i}
-                ref={i === index ? active : null}
-                disabled={l.at < 0}
-                className={i === index ? "accent" : ""}
-                onClick={() =>
-                  music.apply({ position: Math.max(0, l.at - offset) })
-                }
-              >
-                {l.text}
-              </button>
-            ))}
-          </div>
-          <div className="compact">
-            <button onClick={() => change(true)}>Edit</button>
-            <label>
-              Offset (s){" "}
+          </>
+        ) : (
+          <button
+            onClick={() =>
+              music.apply({ queue: [track], suggestions: false, order: [] })
+            }
+          >
+            Clear others
+          </button>
+        )}
+      </div>
+      <small>
+        {queue.length} songs ·{" "}
+        {lengthLabel(queue.reduce((sum, t) => sum + t.duration, 0))}
+        {music.state.shuffle ? " · Shuffled" : ""}
+      </small>
+      {pager}
+      {rows.map((song, index) => {
+        const i = first + index;
+        return (
+          <div
+            className={"queue-row " + (target === i ? "drop-here" : "")}
+            key={song.id}
+            data-index={i}
+          >
+            {selection ? (
               <input
-                type="number"
-                step=".5"
-                value={offset}
-                onChange={(e) => {
-                  setOffset(+e.target.value);
-                  localStorage.setItem(key + "-offset", e.target.value);
-                }}
+                type="checkbox"
+                aria-label={"Select " + song.title}
+                checked={selection.includes(song.id)}
+                onChange={(e) =>
+                  choose(
+                    e.target.checked
+                      ? [...selection, song.id]
+                      : selection.filter((id) => id !== song.id),
+                  )
+                }
               />
-            </label>
+            ) : (
+              <button
+                className="grip"
+                title={"Drag to move " + song.title}
+                aria-label={"Reorder " + song.title + " with arrow keys"}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    move(i, e.key === "ArrowUp" ? -1 : 1);
+                  }
+                }}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  drop(i);
+                }}
+                onPointerMove={(e) => {
+                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  const row = document
+                    .elementFromPoint(e.clientX, e.clientY)
+                    ?.closest<HTMLElement>("[data-index]");
+                  if (row) {
+                    drop(Number(row.dataset.index));
+                    row.scrollIntoView({ block: "nearest" });
+                  }
+                }}
+                onPointerCancel={() => drop(-1)}
+                onPointerUp={() => {
+                  if (target !== -1) move(i, target - i);
+                  drop(-1);
+                }}
+              >
+                <GripVertical />
+              </button>
+            )}
+            <button
+              className={"track-info " + (track.id === song.id ? "accent" : "")}
+              onClick={() =>
+                track.id === song.id
+                  ? music.toggle()
+                  : music.play(song, queue, music.state.suggestions)
+              }
+            >
+              {track.id === song.id && playing ? <Pause /> : <Play />}
+              <span className="labels">
+                <b>{song.title}</b>
+                <small>{song.artist}</small>
+              </span>
+            </button>
+            {!selection && (
+              <>
+                <button
+                  title="Move up"
+                  disabled={!i}
+                  onClick={() => move(i, -1)}
+                >
+                  <ArrowUp />
+                </button>
+                <button
+                  title="Move down"
+                  disabled={i === queue.length - 1}
+                  onClick={() => move(i, 1)}
+                >
+                  <ArrowDown />
+                </button>
+                <button
+                  title="Remove from queue"
+                  disabled={track.id === song.id}
+                  onClick={() =>
+                    music.apply({ queue: queue.filter((t) => t !== song) })
+                  }
+                >
+                  <X />
+                </button>
+              </>
+            )}
           </div>
-        </>
-      )}
-      <button className="text-btn" onClick={() => open("queue")}>
-        Back to queue
-      </button>
+        );
+      })}
     </>
   );
 }
 
 export function Stats() {
-  const { library, music, open } = useStudio();
+  const { library, music, open, update, navigate } = useStudio();
   const [days, range] = useState(30);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [view, choose] = useState("Artists");
   const cutoff = Date.now() - days * 86400000;
-  const events = library.listens?.filter((e) => e.at > cutoff) ?? [];
-  function ranked(values: string[]) {
-    const counts = new Map<string, number>();
-    for (const item of values) counts.set(item, (counts.get(item) || 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }
-  const artists = ranked(events.map((e) => e.artist));
-  const songs = ranked(events.map((e) => e.id));
-  const list = songs.flatMap(([id]) =>
-    library.history.filter((t) => t.id === id),
+  const events = (library.listens ?? []).filter((e) =>
+    days > 0
+      ? e.at >= cutoff
+      : (!from || localDay(e.at) >= from) && (!to || localDay(e.at) <= to),
   );
+  const artists = ranked(events.map((e) => e.artist));
+  const songs = topSongs(events, library);
+  const list = songs.map((row) => row.track);
+  const dates = ranked(events.map((e) => localDay(e.at)));
+  const hours = ranked(
+    events.map(
+      (e) => String(new Date(e.at).getHours()).padStart(2, "0") + ":00",
+    ),
+  );
+  const data =
+    view === "Songs"
+      ? songs.map(({ track, count }): [string, number] => [
+          track.title + " · " + track.artist,
+          count,
+        ])
+      : view === "Days"
+        ? dates
+        : view === "Hours"
+          ? hours
+          : artists;
+  const label = days
+    ? days + " days"
+    : from || to
+      ? [from || "Start", to || "Today"].join(" – ")
+      : "All plays";
   return (
     <>
       <h2>
         <ChartNoAxesColumn /> Listening stats
       </h2>
       <div className="compact">
-        {[7, 30, 365].map((d) => (
-          <button
-            className={d === days ? "accent" : ""}
-            key={d}
-            onClick={() => range(d)}
-          >
-            {d} days
+        {[7, 30, 365, 0].map((d) => (
+          <button aria-pressed={d === days} key={d} onClick={() => range(d)}>
+            {d ? d + " days" : "Custom"}
           </button>
         ))}
       </div>
+      {!days && (
+        <div className="compact stat-dates">
+          <input
+            aria-label="Start date"
+            type="date"
+            max={to}
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+          <input
+            aria-label="End date"
+            type="date"
+            min={from}
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </div>
+      )}
       <p>
         {events.length} plays · {artists.length} artists · {songs.length} songs
+        · {dates.length} active days
       </p>
-      {artists.slice(0, 6).map(([a, n]) => (
-        <div className="stat" key={a}>
+      <div className="compact">
+        {["Artists", "Songs", "Days", "Hours"].map((item) => (
+          <button
+            key={item}
+            aria-pressed={view === item}
+            onClick={() => choose(item)}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      {data.slice(0, 8).map(([a, n], i) => (
+        <div className="stat" key={i}>
           <div>
             {a}
             <b>{n}</b>
           </div>
-          <span style={{ width: (100 * n) / artists[0]![1] + "%" }} />
+          <span style={{ width: (100 * n) / data[0]![1] + "%" }} />
         </div>
       ))}
       {list[0] && (
-        <button
-          className="primary"
-          onClick={() => {
-            music.play(list[0]!, list);
-            open("");
-          }}
-        >
-          Replay top songs
-        </button>
+        <>
+          <button
+            className="primary"
+            onClick={() => {
+              music.play(list[0]!, list, false, false);
+              open("");
+            }}
+          >
+            Replay top songs
+          </button>
+          <div className="compact">
+            <button
+              onClick={async () => {
+                const id = "list-" + Date.now();
+                if (
+                  await update({
+                    ...library,
+                    playlists: [
+                      {
+                        id,
+                        name: "Replay · " + label,
+                        tracks: list.slice(0, 50),
+                      },
+                      ...library.playlists,
+                    ],
+                  })
+                )
+                  navigate(id);
+              }}
+            >
+              Save top {Math.min(50, list.length)}
+            </button>
+            <button
+              onClick={() =>
+                exportJSON("Avren-listening", {
+                  period: label,
+                  artists,
+                  songs,
+                  dates,
+                  hours,
+                })
+              }
+            >
+              Export stats
+            </button>
+          </div>
+        </>
       )}
-      <p>Based on your most recent 500 plays.</p>
+      <small>Based on your most recent 500 plays.</small>
     </>
   );
 }
@@ -346,8 +472,16 @@ export function Artists() {
         <div key={a} className="member">
           <button
             onClick={() => {
-              setQuery(a);
-              navigate("search");
+              const known = [
+                ...library.likes,
+                ...library.history,
+                ...library.playlists.flatMap((p) => p.tracks),
+              ].find((t) => t.artist === a && t.artistId);
+              if (known) navigate("artist-" + known.artistId);
+              else {
+                setQuery(a);
+                navigate("search");
+              }
             }}
           >
             {a}
@@ -392,7 +526,8 @@ export function Backups() {
       );
       if (!confirm("Replace your saved Avren library with this backup?"))
         return;
-      if (!(await update(payload))) return fail("Backup could not be saved.");
+      if (!(await update({ artists: [], listens: [], hidden: [], ...payload })))
+        return fail("Backup could not be saved.");
       open("");
       notify("Import complete");
     } catch (e) {
@@ -427,8 +562,8 @@ export function Backups() {
         accept=".json"
         onChange={async (e) => {
           const f = e.target.files?.[0];
-          if (f && f.size < 768 * 1024) setInput(await f.text());
-          else fail("Choose a backup under 768 KB.");
+          if (f && f.size < 24 * 1024 * 1024) setInput(await f.text());
+          else fail("Choose a backup under 24 MB.");
         }}
       />
       <textarea

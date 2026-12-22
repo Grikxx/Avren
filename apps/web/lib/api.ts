@@ -18,6 +18,16 @@ export type Message = {
 };
 export type Device = { id: string; label: string };
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryAfter: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T>(
   path: string,
   body?: unknown,
@@ -33,8 +43,10 @@ export async function api<T>(
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data)
-    throw new Error(
+    throw new ApiError(
       data?.error ?? "Avren is unavailable. Try again in a moment.",
+      response.status,
+      Number(response.headers.get("Retry-After")) || 0,
     );
   return data;
 }

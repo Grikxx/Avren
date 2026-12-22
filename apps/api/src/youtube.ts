@@ -67,7 +67,84 @@ function song(id: string, title: string, artist: string, duration = 0) {
     duration: Number.isFinite(duration) ? Math.max(0, Math.floor(duration)) : 0,
   };
 }
-type BasicSong = ReturnType<typeof song>;
+type BasicSong = ReturnType<typeof song> & {
+  album?: string;
+  artistId?: string;
+  albumId?: string;
+};
+type MusicItem = InstanceType<
+  typeof import("youtubei.js").YTNodes.MusicResponsiveListItem
+>;
+function musicSong(item: MusicItem, artist?: string): BasicSong {
+  const artistId = item.artists?.[0]?.channel_id;
+  const albumId = item.album?.id;
+  return {
+    ...song(
+      item.id ?? "",
+      item.title ?? "",
+      item.artists?.map((a) => a.name).join(", ") || artist || "",
+      item.duration?.seconds,
+    ),
+    artistId: artistId && /^UC[\w-]{22}$/.test(artistId) ? artistId : undefined,
+    album: item.album?.name?.slice(0, 200),
+    albumId: albumId && /^MPRE[\w-]{6,86}$/.test(albumId) ? albumId : undefined,
+  };
+}
+function artwork(url?: string) {
+  return url &&
+    /^https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|i\.ytimg\.com)\//.test(
+      url,
+    )
+    ? url
+    : "/art/records.jpg";
+}
+
+export async function artistPage(id: string) {
+  const { YTNodes } = await import("youtubei.js");
+  const result = await (await client()).music.getArtist(id);
+  const header = result.header;
+  const name = header?.title?.text;
+  if (!name) throw new HttpError(404, "Artist unavailable.");
+  const tracks: BasicSong[] = [];
+  const albums: {
+    id: string;
+    title: string;
+    coverUrl: string;
+    year?: string;
+  }[] = [];
+  for (const section of result.sections)
+    for (const item of section.contents) {
+      if (
+        item instanceof YTNodes.MusicResponsiveListItem &&
+        item.id &&
+        videoId.safeParse(item.id).success &&
+        item.title
+      ) {
+        tracks.push({ ...musicSong(item, name), artistId: id });
+      }
+      if (
+        item instanceof YTNodes.MusicTwoRowItem &&
+        item.id?.startsWith("MPRE") &&
+        item.title.text
+      ) {
+        albums.push({
+          id: item.id,
+          title: item.title.text,
+          coverUrl: artwork(item.thumbnail.at(-1)?.url),
+          year: item.year,
+        });
+      }
+    }
+  return {
+    name,
+    description:
+      header && "description" in header
+        ? header.description?.text?.slice(0, 600)
+        : "",
+    tracks: Array.from(new Map(tracks.map((t) => [t.id, t])).values()),
+    albums: Array.from(new Map(albums.map((t) => [t.id, t])).values()),
+  };
+}
 export async function search(query: string, kind: Kind = "song") {
   const yt = await client();
   const results = await yt.music.search(query, { type: kind });
@@ -93,7 +170,7 @@ export async function search(query: string, kind: Kind = "song") {
       "YouTube Music";
     if (kind === "song") {
       if (videoId.safeParse(item.id).success)
-        rows.push(song(item.id, title, artist, item.duration?.seconds));
+        rows.push(musicSong(item, artist));
     } else {
       const cover = item.thumbnails.at(-1)?.url ?? "";
       const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
@@ -101,12 +178,7 @@ export async function search(query: string, kind: Kind = "song") {
         title,
         artist,
         id,
-        coverUrl:
-          /^https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|i\.ytimg\.com)\//.test(
-            cover,
-          )
-            ? cover
-            : "/art/records.jpg",
+        coverUrl: artwork(cover),
       });
     }
   }
@@ -142,57 +214,131 @@ export function summarize(
   };
 }
 
-export async function playlist(source: string) {
+// A page can have fewer than 100 tracks and still point to another page.
+// Treat repeated pages as an upstream error instead of saving a partial playlist.
+export async function collectPages<P>(
+  initial: P,
+  read: (page: P) => BasicSong[],
+  more: (page: P) => boolean,
+  next: (page: P) => Promise<P>,
+  signal?: AbortSignal,
+) {
+  const items: BasicSong[] = [];
+  const seen = new Set<string>();
+  let current = initial;
+  while (true) {
+    signal?.throwIfAborted();
+    const rows = read(current);
+    const key = rows.map((t) => t.id).join(",");
+    if (seen.has(key) && more(current))
+      throw new HttpError(
+        502,
+        "Playlist pagination stopped. Please try again.",
+      );
+    seen.add(key);
+    items.push(...rows);
+    if (!more(current)) return items;
+    current = await next(current);
+  }
+}
+
+export async function playlist(source: string, signal?: AbortSignal) {
   const yt = await client();
   if (source.startsWith("MPRE")) {
     const album = await yt.music.getAlbum(source);
-    const songs = album.contents.map((t) =>
-      song(
-        t.id ?? "",
-        t.title ?? "",
-        t.artists?.map((a) => a.name).join(", ") ?? "",
-        t.duration?.seconds,
-      ),
-    );
+    const header = album.header;
+    const label =
+      header && "strapline_text_one" in header
+        ? header.strapline_text_one
+        : undefined;
+    const author = header && "author" in header ? header.author : undefined;
+    const run = label?.runs?.[0];
+    const channel =
+      run && "endpoint" in run
+        ? run.endpoint?.payload?.browseId
+        : author?.channel_id;
+    const songs = album.contents.map((t) => {
+      const entry = musicSong(t, label?.text || author?.name);
+      if (
+        !entry.artistId &&
+        !t.artists?.length &&
+        typeof channel === "string" &&
+        /^UC[\w-]{22}$/.test(channel)
+      )
+        entry.artistId = channel;
+      return {
+        ...entry,
+        album: header?.title?.text?.slice(0, 200),
+        albumId: source,
+      };
+    });
     return summarize(
       source,
       album.header?.title?.text ?? "Album",
-      songs.slice(0, 500),
-      songs.length > 500,
+      songs,
+      false,
     );
   }
   const { YTNodes } = await import("youtubei.js");
-  let page = await yt.getPlaylist(source);
-  const name = page.info.title ?? "YouTube playlist";
-  const songs: BasicSong[] = [];
-  for (let n = 0; n < 10; n++) {
-    for (const item of page.items) {
-      if (songs.length >= 500) return summarize(source, name, songs, true);
-      if (item instanceof YTNodes.LockupView) {
-        const author =
-          item.metadata?.metadata?.metadata_rows[0]?.metadata_parts?.[0]?.text
-            ?.text;
-        songs.push(
-          song(
-            item.content_id ?? "",
-            item.metadata?.title?.text ?? "",
-            author ?? "",
-            item.duration.seconds,
-          ),
-        );
-      } else if (item instanceof YTNodes.PlaylistVideo) {
-        songs.push(
-          song(
-            item.id,
-            item.is_playable === false ? "" : (item.title.text ?? ""),
-            item.author?.name ?? "",
-            item.duration.seconds,
-          ),
-        );
-      }
-    }
-    if (!page.has_continuation || songs.length >= 500 || n === 9) break;
-    page = await page.getContinuation();
+  let page;
+  try {
+    page = await yt.getPlaylist(source);
+    if (!page.items.length) throw new Error();
+  } catch {
+    // Some YouTube Music collections only expose a Music shelf.
+    const music = await yt.music.getPlaylist(source);
+    const name =
+      music.header && "title" in music.header
+        ? music.header.title?.text
+        : undefined;
+    const entries = await collectPages(
+      music,
+      (p) =>
+        p.items.flatMap((item) =>
+          item instanceof YTNodes.MusicResponsiveListItem
+            ? [musicSong(item)]
+            : [],
+        ),
+      (p) => p.has_continuation,
+      (p) => p.getContinuation(),
+      signal,
+    );
+    return summarize(source, name || "YouTube Music", entries, false);
   }
-  return summarize(source, name, songs, page.has_continuation);
+  const name = page.info.title ?? "YouTube playlist";
+  const entries = await collectPages(
+    page,
+    (p) => {
+      const songs: BasicSong[] = [];
+      for (const item of p.items) {
+        if (item instanceof YTNodes.LockupView) {
+          const author =
+            item.metadata?.metadata?.metadata_rows[0]?.metadata_parts?.[0]?.text
+              ?.text;
+          songs.push(
+            song(
+              item.content_id ?? "",
+              item.metadata?.title?.text ?? "",
+              author ?? "",
+              item.duration.seconds,
+            ),
+          );
+        } else if (item instanceof YTNodes.PlaylistVideo) {
+          songs.push(
+            song(
+              item.id,
+              item.is_playable === false ? "" : (item.title.text ?? ""),
+              item.author?.name ?? "",
+              item.duration.seconds,
+            ),
+          );
+        }
+      }
+      return songs;
+    },
+    (p) => p.has_continuation,
+    (p) => p.getContinuation(),
+    signal,
+  );
+  return summarize(source, name, entries, false);
 }

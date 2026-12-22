@@ -21,9 +21,18 @@ import {
   track,
   videoId,
 } from "./db";
+import { spotify, matchSongs } from "./spotify";
+import { lyrics } from "./lyrics";
 import { streamAudio } from "./audio";
 import { broadcast, connect, control, revoke } from "./live";
-import { byId, playlist, sourceId, search, category } from "./youtube";
+import {
+  artistPage,
+  byId,
+  playlist,
+  sourceId,
+  search,
+  category,
+} from "./youtube";
 
 export const app = express();
 const api = express.Router();
@@ -86,6 +95,10 @@ api.use((req, res, next) => {
   }
   next();
 });
+api.use(
+  ["/library", "/validate-library", "/control"],
+  express.json({ limit: "24mb" }),
+);
 api.use(express.json({ limit: "768kb" }));
 
 function sessionId(req: Request) {
@@ -185,6 +198,11 @@ api.get("/audio/:id", limit(80), streamAudio);
 api.post("/validate-library", limit(10), (req, res) =>
   res.json(library.parse(req.body)),
 );
+api.post("/lyrics", limit(12), async (req, res) => {
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  res.json(await lyrics(req.body, abort.signal));
+});
 api.post("/search", limit(45), async (req, res) => {
   const data = z
     .object({
@@ -196,8 +214,28 @@ api.post("/search", limit(45), async (req, res) => {
   if (data.id) return res.json(await byId(data.id));
   return res.json(await search(data.query, data.kind));
 });
+api.post("/artist", limit(20), async (req, res) => {
+  res.json(
+    await artistPage(
+      z
+        .string()
+        .regex(/^UC[\w-]{22}$/)
+        .parse(req.body.id),
+    ),
+  );
+});
 api.post("/playlist", limit(12), async (req, res) => {
-  res.json(await playlist(sourceId.parse(req.body.source)));
+  const source = z.string().parse(req.body.source);
+  const controller = new AbortController();
+  res.once("close", () => controller.abort());
+  if (source.startsWith("spotify:"))
+    return res.json(await spotify(source, controller.signal));
+  return res.json(await playlist(sourceId.parse(source), controller.signal));
+});
+api.post("/match", limit(40), async (req, res) => {
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  res.json(await matchSongs(req.body, abort.signal));
 });
 api.use(async (req, res, next) => {
   const user = await session(req);

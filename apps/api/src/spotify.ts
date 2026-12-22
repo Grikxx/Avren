@@ -1,0 +1,322 @@
+import { z } from "zod";
+import { HttpError } from "./db";
+import { search } from "./youtube";
+
+const spotifyId = z
+  .string()
+  .regex(/^spotify:(playlist|album):[a-zA-Z0-9]{22}$/);
+const unavailable = () =>
+  new HttpError(
+    404,
+    "Spotify didn’t share any songs. Check the link and make sure the playlist is public.",
+  );
+
+// Read only the public track credits. Never forward cookies, preview URLs or embed HTML.
+function embedData(html: string, source: string) {
+  const data =
+    /<script\b[^>]*\bid="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(
+      html,
+    )?.[1];
+  if (!data) throw unavailable();
+  let entity;
+  try {
+    entity = JSON.parse(data).props.pageProps.state.data.entity;
+  } catch {
+    throw unavailable();
+  }
+  if (!entity || entity.uri !== source) throw unavailable();
+  return entity;
+}
+
+export function spotifyCredits(html: string, source: string) {
+  const entity = embedData(html, source);
+  if (!Array.isArray(entity.trackList)) throw unavailable();
+  const missing: string[] = [];
+  const credits = entity.trackList.flatMap((raw: unknown) => {
+    const parsed = z
+      .object({
+        uri: z.string().startsWith("spotify:track:"),
+        title: z.string().trim().min(1),
+        subtitle: z.string().trim().min(1),
+        duration: z.number().nonnegative().nullish(),
+      })
+      .safeParse(raw);
+    if (!parsed.success) {
+      missing.push("Unavailable or non-music entry");
+      return [];
+    }
+    const t = parsed.data;
+    return [
+      {
+        title: t.title.slice(0, 150),
+        artist: t.subtitle.slice(0, 100),
+        duration: Math.round((t.duration ?? 0) / 1000),
+      },
+    ];
+  });
+  if (!credits.length) throw unavailable();
+  return {
+    name: String(entity.name || entity.title || "From Spotify").slice(0, 50),
+    source,
+    missing,
+    credits,
+    truncated: entity.trackList.length >= 100,
+  };
+}
+async function embed(type: string, id: string, signal: AbortSignal) {
+  const response = await fetch(
+    "https://open.spotify.com/embed/" + type + "/" + id,
+    {
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      headers: { "User-Agent": "Avren/0.1 (+https://github.com/Grikxx/Avren)" },
+    },
+  );
+  if (!response.ok || !response.body) throw unavailable();
+  let html = "";
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    html += chunk.value;
+    if (html.length > 3_000_000) {
+      await reader.cancel();
+      throw unavailable();
+    }
+  }
+  return html;
+}
+
+const credit = z.object({
+  title: z.string().trim().min(1).max(150),
+  artist: z.string().trim().min(1).max(100),
+  duration: z.number().nonnegative(),
+});
+type Credit = z.infer<typeof credit>;
+
+// A configured Spotify app can read all accessible public playlist pages.
+// Only the server sees the app credentials. Never send them to embed URLs.
+const trackItem = z.object({
+  name: z.string().trim().min(1),
+  type: z.literal("track").optional(),
+  artists: z.array(z.object({ name: z.string() })).min(1),
+  duration_ms: z.number().nonnegative().optional(),
+});
+const pageSchema = z.object({
+  total: z.int().nonnegative(),
+  offset: z.int().nonnegative(),
+  items: z.array(
+    z
+      .object({ item: z.unknown().optional(), track: z.unknown().optional() })
+      .nullable(),
+  ),
+});
+export async function spotifyPages(
+  id: string,
+  token: string,
+  signal: AbortSignal,
+  request = fetch,
+) {
+  const headers = { Authorization: "Bearer " + token };
+  const market = process.env.SPOTIFY_MARKET || "US";
+  async function read(suffix: string) {
+    const res = await request(
+      "https://api.spotify.com/v1/playlists/" +
+        id +
+        suffix +
+        "&market=" +
+        encodeURIComponent(market),
+      {
+        headers,
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+      },
+    );
+    if (!res.ok)
+      throw new HttpError(
+        res.status === 429 ? 429 : 502,
+        "Spotify couldn’t share the full playlist. Try a file or pasted tracks.",
+      );
+    return res.json();
+  }
+  const info = z.object({ name: z.string() }).parse(await read("?fields=name"));
+  const credits: Credit[] = [];
+  const missing: string[] = [];
+  let offset = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const data = pageSchema.parse(
+      await read("/items?limit=100&offset=" + offset),
+    );
+    if (data.offset !== offset || (!data.items.length && offset < data.total))
+      throw new HttpError(502, "Spotify returned an incomplete playlist.");
+    for (const row of data.items) {
+      const parsed = trackItem.safeParse(row?.item ?? row?.track);
+      if (!parsed.success) {
+        missing.push("Unavailable or non-music entry");
+        continue;
+      }
+      const song = parsed.data;
+      credits.push({
+        title: song.name.slice(0, 150),
+        artist: song.artists
+          .map((a) => a.name)
+          .join(", ")
+          .slice(0, 100),
+        duration: Math.round((song.duration_ms || 0) / 1000),
+      });
+    }
+    offset += data.items.length;
+    if (offset >= data.total) break;
+  }
+  if (!credits.length) throw unavailable();
+  return {
+    name: info.name.slice(0, 50),
+    source: "spotify:playlist:" + id,
+    credits,
+    missing,
+    truncated: false,
+  };
+}
+
+export async function spotify(source: string, signal: AbortSignal) {
+  const [, type, id] = spotifyId.parse(source).split(":");
+  const { SPOTIFY_CLIENT_ID: app, SPOTIFY_CLIENT_SECRET: secret } = process.env;
+  if (type === "playlist" && app && secret) {
+    try {
+      const response = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        headers: {
+          Authorization:
+            "Basic " + Buffer.from(app + ":" + secret).toString("base64"),
+        },
+        body: new URLSearchParams({ grant_type: "client_credentials" }),
+      });
+      if (response.ok) {
+        const { access_token } = z
+          .object({ access_token: z.string().min(1) })
+          .parse(await response.json());
+        return await spotifyPages(id!, access_token, signal);
+      }
+    } catch (e) {
+      signal.throwIfAborted();
+      if (e instanceof HttpError && e.status === 429) throw e;
+      // The public preview is still useful if this app lacks playlist access.
+    }
+  }
+  return spotifyCredits(await embed(type!, id!, signal), source);
+}
+
+async function trackCredit(id: string, signal: AbortSignal) {
+  const raw = embedData(
+    await embed("track", id, signal),
+    "spotify:track:" + id,
+  );
+  const data = z
+    .object({
+      title: z.string(),
+      artists: z.array(z.object({ name: z.string() })),
+      duration: z.number(),
+    })
+    .parse(raw);
+  return credit.parse({
+    title: data.title.slice(0, 150),
+    artist: data.artists
+      .map((a) => a.name)
+      .join(", ")
+      .slice(0, 100),
+    duration: Math.round(data.duration / 1000),
+  });
+}
+
+function normalize(value: string) {
+  return value
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .replace(/\s*[(\[]?(?:feat\.?|ft\.)\s+.+$/i, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+function similarity(a: string, b: string) {
+  const left = new Set(normalize(a).split(" ").filter(Boolean));
+  const right = new Set(normalize(b).split(" ").filter(Boolean));
+  const common = [...left].filter((word) => right.has(word)).length;
+  return (2 * common) / (left.size + right.size || 1);
+}
+export function rankSongs<T extends Credit>(credit: Credit, candidates: T[]) {
+  const options = candidates
+    .map((track) => {
+      const title = similarity(credit.title, track.title);
+      const artist = similarity(credit.artist, track.artist);
+      const delta =
+        credit.duration && track.duration
+          ? Math.abs(credit.duration - track.duration)
+          : undefined;
+      const duration = delta === undefined ? 0.5 : Math.max(0, 1 - delta / 15);
+      const score = title * 0.5 + artist * 0.35 + duration * 0.15;
+      return {
+        track,
+        score,
+        certain:
+          title === 1 && artist >= 0.65 && (delta === undefined || delta <= 6),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+  return {
+    choices: options.slice(0, 5).map((o) => o.track),
+    matched: options[0]?.certain ?? false,
+  };
+}
+
+// Small interruptible batches keep list order and give the client progress.
+let pending = 0;
+export async function matchSongs(input: unknown, signal: AbortSignal) {
+  const entries = z
+    .array(
+      z.union([
+        credit,
+        z.object({ spotifyTrack: z.string().regex(/^[a-zA-Z0-9]{22}$/) }),
+      ]),
+    )
+    .min(1)
+    .max(4)
+    .parse(input);
+  if (pending >= 3)
+    throw new HttpError(503, "Song matching is busy. Try again shortly.");
+  pending++;
+  const results = [];
+  try {
+    for (let i = 0; i < entries.length; i += 2) {
+      signal.throwIfAborted();
+      results.push(
+        ...(await Promise.all(
+          entries.slice(i, i + 2).map(async (entry) => {
+            try {
+              const song =
+                "spotifyTrack" in entry
+                  ? await trackCredit(entry.spotifyTrack, signal)
+                  : entry;
+              signal.throwIfAborted();
+              const rows = await search(song.title + " " + song.artist);
+              return {
+                credit: song,
+                ...rankSongs(
+                  song,
+                  rows.filter((row) => "duration" in row),
+                ),
+              };
+            } catch {
+              return { choices: [], matched: false, failed: true };
+            }
+          }),
+        )),
+      );
+    }
+    return results;
+  } finally {
+    pending--;
+  }
+}

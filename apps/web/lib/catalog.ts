@@ -1,4 +1,7 @@
 export type Track = {
+  album?: string;
+  artistId?: string;
+  albumId?: string;
   id: string;
   title: string;
   artist: string;
@@ -7,12 +10,15 @@ export type Track = {
 };
 export type Playlist = {
   source?: string;
+  pinned?: boolean;
+  folder?: string;
   id: string;
   name: string;
   tracks: Track[];
 };
 export type Listen = { id: string; artist: string; title: string; at: number };
 export type Library = {
+  hidden?: Track[];
   artists?: string[];
   listens?: Listen[];
   likes: Track[];
@@ -79,6 +85,12 @@ export function time(value: number) {
     String(Math.floor(value % 60)).padStart(2, "0")
   );
 }
+export function lengthLabel(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  if (!hours) return time(seconds);
+  return hours + " hr " + Math.floor((seconds % 3600) / 60) + " min";
+}
+
 export function videoId(query: string) {
   try {
     const url = new URL(query);
@@ -98,15 +110,30 @@ export function videoId(query: string) {
 
 export function playlistId(value: string) {
   const address = value.trim();
+  if (/^spotify:(playlist|album):[a-zA-Z0-9]{22}$/.test(address))
+    return address;
   if (/^(?:MPRE|PL|OLAK5uy_|UU|RD|FL|LL|VL|TL|PU)[\w-]{8,82}$/.test(address))
     return address;
   try {
     const url = new URL(address);
     if (
       !/^https?:$/.test(url.protocol) ||
-      !/^((www\.|music\.|m\.)?youtube\.com|youtu\.be)$/.test(url.hostname)
+      url.username ||
+      url.password ||
+      url.port
     )
       return;
+    if (url.hostname === "open.spotify.com") {
+      const match = url.pathname.match(
+        /^\/(?:intl-[\w-]+\/)?(?:embed\/|user\/[^/]+\/)?(playlist|album)\/([a-zA-Z0-9]{22})\/?$/,
+      );
+      if (match) return "spotify:" + match[1] + ":" + match[2];
+      return;
+    }
+    if (!/^((www\.|music\.|m\.)?youtube\.com|youtu\.be)$/.test(url.hostname))
+      return;
+    const album = url.pathname.match(/^\/browse\/(MPRE[\w-]{6,86})\/?$/)?.[1];
+    if (album) return album;
     const id = url.searchParams.get("list");
     if (id && /^[\w-]{10,90}$/.test(id)) return id;
   } catch {

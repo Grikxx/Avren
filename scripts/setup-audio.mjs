@@ -9,11 +9,12 @@ const bin = join(env, windows ? "Scripts" : "bin");
 const local = join(bin, windows ? "yt-dlp.exe" : "yt-dlp");
 const configured = process.env.AVREN_AUDIO_BIN;
 const binary = configured || (existsSync(local) ? local : "yt-dlp");
+const version = "2026.12.12";
 const check = spawnSync(binary, ["--ignore-config", "--version"], {
   encoding: "utf8",
   timeout: 10000,
 });
-if (check.status === 0) {
+if (check.status === 0 && (configured || check.stdout.trim() >= version)) {
   console.log("Audio resolver ready", check.stdout.trim());
   process.exit(0);
 }
@@ -37,5 +38,5 @@ run(join(bin, windows ? "python.exe" : "python"), [
   "-m",
   "pip",
   "install",
-  "yt-dlp==2026.8.19",
+  "yt-dlp==" + version,
 ]);

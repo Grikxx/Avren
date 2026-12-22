@@ -1,10 +1,28 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { type Track } from "./catalog";
-import { AudioEngine, isLocal, defaults, type Sound } from "./local-audio";
+import { readRecord, writeRecord } from "./storage";
+import {
+  adjacent,
+  playOrder,
+  restore,
+  shuffled,
+  snapshot,
+  uniqueTracks,
+} from "./playback";
+import {
+  AudioEngine,
+  isLocal,
+  files,
+  defaults,
+  type Sound,
+} from "./local-audio";
 import { api, message, type Device } from "./api";
 
 export type Playback = {
+  order?: string[];
+  counted?: boolean;
+  loop?: [number, number] | null;
   sleep: number;
   speed: number;
   suggestions: boolean;
@@ -64,6 +82,8 @@ function deviceName(id: string) {
 type Options = {
   userId?: string;
   fileOwner: string;
+  ready: boolean;
+  incognito: boolean;
   remember: (track: Track) => void;
   notify: (s: string) => void;
   findMusic: () => void;
@@ -73,6 +93,8 @@ type Options = {
 export function usePlayer({
   userId,
   fileOwner,
+  ready,
+  incognito,
   remember,
   notify,
   findMusic,
@@ -91,9 +113,50 @@ export function usePlayer({
   const remote = !!live.active && device !== live.active;
   const lastReport = useRef(0);
   const sending = useRef(Promise.resolve());
-  const remembered = useRef("");
-  const { track, position, playing, queue, repeat, shuffle, suggestions } =
-    state;
+  const [problem, setProblem] = useState("");
+  const lastSave = useRef(0);
+  const owner = useRef("");
+  const savedQueue = useRef<Track[]>([]);
+  const reported = useRef<Playback | null>(null);
+  const { track, playing, queue } = state;
+  const position = state.position;
+  function save(next: Playback, force = false) {
+    if (
+      !ready ||
+      owner.current !== fileOwner ||
+      !next.track.id ||
+      incognito ||
+      isRemote() ||
+      (!force && Date.now() - lastSave.current < 4000)
+    )
+      return;
+    lastSave.current = Date.now();
+    const key = "avren-player-" + fileOwner;
+    try {
+      if (savedQueue.current !== next.queue) {
+        savedQueue.current = next.queue;
+        void writeRecord(key, snapshot(next)).catch(() => {
+          savedQueue.current = [];
+          notify("Couldn’t save the queue on this device.");
+        });
+      }
+      localStorage.setItem(
+        key + "-progress",
+        JSON.stringify({
+          track: next.track.id,
+          position: next.position,
+          volume: next.volume,
+          speed: next.speed,
+          shuffle: next.shuffle,
+          repeat: next.repeat,
+          counted: next.counted,
+          order: next.order,
+        }),
+      );
+    } catch {
+      /* Playback still works without persistent storage. */
+    }
+  }
 
   function settings(value: Sound) {
     engine.current?.settings(value);
@@ -126,6 +189,8 @@ export function usePlayer({
   function commit(next: Playback, report = true) {
     current.current = next;
     render(next);
+    save(next, report);
+    if (report) lastReport.current = Date.now();
     if (
       report &&
       !isLocal(next.track) &&
@@ -133,13 +198,23 @@ export function usePlayer({
       room.current.devices.length &&
       next.track.id
     ) {
-      lastReport.current = Date.now();
-      send({ type: "report", state: next });
+      if (
+        room.current.active === localId.current &&
+        reported.current?.queue === next.queue &&
+        reported.current?.order === next.order
+      ) {
+        const state: Partial<Playback> = { ...next };
+        delete state.queue;
+        delete state.order;
+        send({ type: "progress", state });
+      } else send({ type: "report", state: next });
+      reported.current = next;
     }
   }
   function execute(change: Partial<Playback>) {
     const before = current.current;
     const next = { ...before, ...change };
+    if (change.playing || change.track) setProblem("");
     if (!next.track.id && next.playing) return findMusic();
     if (
       isLocal(next.track) &&
@@ -149,7 +224,7 @@ export function usePlayer({
     )
       send({ type: "release" });
     commit(next);
-    if (!next.track.id) return;
+    if (!next.track.id || (!next.playing && !engine.current)) return;
     if (!engine.current) {
       engine.current = new AudioEngine(
         (pos, duration) => callbacks.current.sample(pos, duration),
@@ -176,63 +251,91 @@ export function usePlayer({
     });
   }
   function apply(change: Partial<Playback>) {
+    if (change.shuffle && !change.order)
+      change = {
+        ...change,
+        order: shuffled(current.current.queue, current.current.track.id),
+      };
     if (isRemote() && change.track && isLocal(change.track))
       return notify("Move playback here before opening a local file.");
     if (isRemote()) send({ type: "control", change });
     else execute(change);
   }
-  function play(t: Track, list: Track[] = [t], isSuggestion = false) {
+  function play(
+    t: Track,
+    list: Track[] = [t],
+    isSuggestion = false,
+    mix = state.shuffle,
+  ) {
+    let items = uniqueTracks(list);
+    if (!items.some((i) => i.id === t.id)) items = [t, ...items];
     apply({
       suggestions: isSuggestion,
       track: t,
       playing: true,
       position: 0,
-      queue: list.some((i) => i.id === t.id)
-        ? list.slice(0, 500)
-        : [t, ...list].slice(0, 500),
+      queue: items,
+      counted: false,
+      loop: null,
+      shuffle: mix,
+      order: mix ? shuffled(items, t.id) : [],
     });
   }
   function toggle() {
     apply({ playing: !playing });
   }
   function step(dir: number, ended = false) {
-    if (!track.id) return findMusic();
-    const index = queue.findIndex((t) => t.id === track.id);
-    if (dir < 0 && position > 4) return apply({ position: 0 });
-    if (ended) remembered.current = "";
-    if (ended && state.sleep === -1)
-      return apply({ playing: false, position: 0, sleep: 0 });
-    if (ended && repeat === 2) return play(track, queue, suggestions);
-    if (ended && !repeat && !shuffle && index === queue.length - 1)
-      return apply({ playing: false, suggestions: false, position: 0 });
-    const offset =
-      shuffle && queue.length > 1
-        ? 1 + Math.floor(Math.random() * (queue.length - 1))
-        : dir;
-    play(
-      queue[(index + offset + queue.length) % queue.length] ?? track,
-      queue,
-      suggestions,
-    );
+    const s = current.current;
+    if (!s.track.id) return findMusic();
+    if (dir < 0 && s.position > 4) return apply({ position: 0, loop: null });
+    const song = adjacent(s, dir, ended);
+    if (!song)
+      return apply({
+        playing: false,
+        suggestions: false,
+        position: 0,
+        sleep: 0,
+        counted: false,
+        loop: null,
+      });
+    apply({
+      track: song,
+      position: 0,
+      playing: true,
+      counted: false,
+      loop: null,
+    });
+  }
+  function addMany(items: Track[], next = false) {
+    if (!items.length) return;
+    if (
+      (track.id && isLocal(track) !== isLocal(items[0]!)) ||
+      items.some((t) => isLocal(t) !== isLocal(items[0]!))
+    )
+      return notify("Local files have their own queue.");
+    const group = uniqueTracks(items).filter((t) => t.id !== track.id);
+    const ids = new Set(group.map((t) => t.id));
+    function insert(list: Track[]) {
+      if (!next) return uniqueTracks([...list, ...group]);
+      const out = list.filter((t) => !ids.has(t.id));
+      out.splice(out.findIndex((t) => t.id === track.id) + 1, 0, ...group);
+      return out;
+    }
+    const updated = insert(queue);
+    if (!group.length || (!next && updated.length === queue.length))
+      return notify("Already in the queue");
+    apply({
+      queue: updated,
+      order: state.shuffle ? insert(playOrder(state)).map((t) => t.id) : [],
+      ...(!track.id ? { track: updated[0] } : {}),
+    });
+    notify(next ? "Playing next" : "Added to queue");
   }
   function enqueue(t: Track) {
-    if (isLocal(track))
-      return notify("Start a YouTube track before adding to this queue.");
-    if (queue.some((item) => item.id === t.id))
-      return notify("Already in the queue");
-    if (queue.length >= 500) return notify("Queue is full");
-    apply(queue.length ? { queue: [...queue, t] } : { track: t, queue: [t] });
-    notify("Added to queue");
+    addMany([t]);
   }
   function playNext(t: Track) {
-    if (isLocal(track)) return notify("Local files have their own queue.");
-    if (!track.id) return enqueue(t);
-    if (track.id === t.id) return notify("Already playing");
-    const next = queue.filter((i) => i.id !== t.id);
-    if (next.length >= 500) return notify("Queue is full");
-    next.splice(next.findIndex((i) => i.id === track.id) + 1, 0, t);
-    apply({ queue: next });
-    notify("Playing next");
+    addMany([t], true);
   }
   function transfer(target: string) {
     if (isLocal(track)) return notify("Local files stay on this device.");
@@ -242,7 +345,11 @@ export function usePlayer({
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
     const old = current.current;
-    const seconds = Math.floor(duration);
+    if (old.playing && old.loop && value >= old.loop[1]) {
+      execute({ position: old.loop[0] });
+      return;
+    }
+    const seconds = Math.round(duration);
     const next = {
       ...old,
       position: value,
@@ -251,22 +358,22 @@ export function usePlayer({
           ? old.track
           : { ...old.track, duration: seconds },
     };
-    if (
-      old.playing &&
-      value > 0 &&
-      !isLocal(old.track) &&
-      remembered.current !== old.track.id
-    ) {
-      remembered.current = old.track.id;
+    if (old.playing && value > 0 && !isLocal(old.track) && !old.counted) {
+      next.counted = true;
       remember(next.track);
     }
-    commit(next, Date.now() - lastReport.current >= 3500);
+    commit(
+      next,
+      Date.now() - lastReport.current >= 3500 || next.counted !== old.counted,
+    );
+    if (old.playing && duration - value <= 40)
+      engine.current?.prepare(old.loop ? undefined : adjacent(next, 1, true));
   }
   function failure(msg: string) {
     if (isRemote()) return;
     setBuffering(false);
+    setProblem(msg);
     commit({ ...current.current, playing: false });
-    notify(msg);
   }
 
   useEffect(() => {
@@ -285,7 +392,20 @@ export function usePlayer({
     );
     session.setActionHandler("nexttrack", () => callbacks.current.step(1));
     session.setActionHandler("previoustrack", () => callbacks.current.step(-1));
+    try {
+      session.setActionHandler("seekto", ({ seekTime }) => {
+        if (seekTime !== undefined)
+          callbacks.current.execute({ position: seekTime });
+      });
+    } catch {
+      /* Optional Media Session action. */
+    }
     return () => {
+      try {
+        session.setActionHandler("seekto", null);
+      } catch {
+        /* Optional action */
+      }
       for (const action of [
         "play",
         "pause",
@@ -296,10 +416,82 @@ export function usePlayer({
       session.metadata = null;
     };
   }, [track.id, track.title, track.artist, track.coverUrl, remote]);
-  const callbacks = useRef({ execute, step, sample, failure, receive, commit });
   useEffect(() => {
-    callbacks.current = { execute, step, sample, failure, receive, commit };
+    if (!track.id || remote || !navigator.mediaSession) return;
+    navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+    if (track.duration > 0 && position <= track.duration)
+      navigator.mediaSession.setPositionState?.({
+        duration: track.duration,
+        position,
+        playbackRate: state.speed,
+      });
+  }, [track.id, track.duration, remote, playing, position, state.speed]);
+  const callbacks = useRef({
+    save,
+    execute,
+    step,
+    sample,
+    failure,
+    receive,
+    commit,
   });
+  useEffect(() => {
+    callbacks.current = {
+      save,
+      execute,
+      step,
+      sample,
+      failure,
+      receive,
+      commit,
+    };
+  });
+  useEffect(() => {
+    if (!ready) return;
+    owner.current = fileOwner;
+    if (engine.current) engine.current.stop();
+    current.current = initial;
+    render(initial);
+    setProblem("");
+    let cancelled = false;
+    async function resume() {
+      try {
+        const key = "avren-player-" + fileOwner;
+        const raw = await readRecord(key);
+        if (
+          !raw ||
+          localStorage.getItem("avren-private-" + fileOwner) === "true"
+        )
+          return;
+        const stored = JSON.parse(raw);
+        const progress = JSON.parse(
+          localStorage.getItem(key + "-progress") || "{}",
+        );
+        const local = String(stored.track).startsWith("file:")
+          ? (await files(fileOwner, "all")).map((item) => item.track)
+          : [];
+        const saved = restore(
+          JSON.stringify({ ...stored, ...progress, queue: stored.queue }),
+          local,
+        );
+        if (saved && !cancelled && !isRemote() && current.current === initial) {
+          current.current = saved;
+          render(saved);
+        }
+      } catch {
+        /* Ignore incomplete snapshots. */
+      }
+    }
+    void resume();
+    const flush = () => callbacks.current.save(current.current, true);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", flush);
+    };
+  }, [ready, fileOwner]);
   useEffect(() => {
     if (!userId) return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) =>
@@ -316,12 +508,24 @@ export function usePlayer({
       room.current = value;
       updateLive(value);
       if (isRemote() && value.playback) {
-        if (!hadRemote) engine.current?.stop();
+        if (!hadRemote) {
+          engine.current?.stop();
+          setProblem("");
+          reported.current = null;
+        }
         callbacks.current.commit(value.playback, false);
       } else if (!value.active && hadRemote) {
         callbacks.current.commit({ ...current.current, playing: false }, false);
       } else if (!value.active && current.current.playing)
         callbacks.current.commit(current.current);
+    });
+    stream.addEventListener("progress", (event) => {
+      const old = room.current;
+      if (!old.playback || !isRemote()) return;
+      const playback = { ...old.playback, ...JSON.parse(event.data) };
+      room.current = { ...old, playback };
+      updateLive(room.current);
+      callbacks.current.commit(playback, false);
     });
     stream.addEventListener("command", (event) =>
       callbacks.current.execute(JSON.parse(event.data)),
@@ -400,6 +604,9 @@ export function usePlayer({
     toggle,
     step,
     enqueue,
+    addMany,
+    problem,
+    dismissProblem: () => setProblem(""),
     playNext,
     buffering,
     remote,

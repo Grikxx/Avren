@@ -83,22 +83,24 @@ export function Navigation() {
               </span>
               Liked Songs
             </button>
-            {library.playlists.map((p) => (
-              <button
-                key={p.id}
-                className={
-                  "nav-button mix-link " + (page === p.id ? "current" : "")
-                }
-                onClick={() => navigate(p.id)}
-              >
-                {p.tracks.length ? (
-                  <img src={p.tracks[0]!.coverUrl} alt="" />
-                ) : (
-                  <ListMusic />
-                )}
-                <span>{p.name}</span>
-              </button>
-            ))}
+            {[...library.playlists]
+              .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+              .map((p) => (
+                <button
+                  key={p.id}
+                  className={
+                    "nav-button mix-link " + (page === p.id ? "current" : "")
+                  }
+                  onClick={() => navigate(p.id)}
+                >
+                  {p.tracks.length ? (
+                    <img src={p.tracks[0]!.coverUrl} alt="" />
+                  ) : (
+                    <ListMusic />
+                  )}
+                  <span>{p.name}</span>
+                </button>
+              ))}
           </nav>
         </div>
         <div className="side-end">
@@ -129,6 +131,7 @@ export function TopBar() {
     theme,
     appearance,
     searchBox,
+    logSearch,
     music,
   } = useStudio();
   return (
@@ -151,6 +154,7 @@ export function TopBar() {
           className="search"
           onSubmit={(e) => {
             e.preventDefault();
+            logSearch();
             searchBox.current?.blur();
           }}
         >

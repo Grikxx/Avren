@@ -16,7 +16,13 @@ app.whenReady().then(()=>{
   if(fs.existsSync(config)) server=parse(fs.readFileSync(config,"utf8"))
   session.defaultSession.setPermissionRequestHandler((_wc,_permission,reply)=>reply(false))
   session.defaultSession.setPermissionCheckHandler(()=>false)
-  session.defaultSession.on("will-download",event=>event.preventDefault())
+  session.defaultSession.on("will-download",(event,item,contents)=>{
+    // Permit only text exports created by this Avren origin. Keep Electron’s save dialog.
+    if (!server || !contents || new URL(contents.getURL()).origin!==server ||
+        !item.getURL().startsWith("blob:"+server+"/") ||
+        !/\.(json|lrc|csv)$/i.test(item.getFilename()) ||
+        !["application/json","text/plain","text/csv"].includes(item.getMimeType())) event.preventDefault()
+  })
   const win=new BrowserWindow({width:1350,height:875,minWidth:360,minHeight:530,autoHideMenuBar:true,
     backgroundColor:"#101012",icon:path.join(__dirname,"icon.png"),
     webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,webviewTag:false}})

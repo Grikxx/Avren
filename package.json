@@ -4,6 +4,7 @@
   "scripts": {
     "setup": "npx --yes pnpm@9.0.0 install --frozen-lockfile && node scripts/setup-audio.mjs",
     "start": "node scripts/start.cjs",
+    "test:browser": "node scripts/check-player.cjs",
     "test": "npm --prefix apps/api test",
     "admin": "npm --prefix apps/api run admin --",
     "package:desktop": "npm --prefix packaging/desktop run build",
@@ -15,6 +16,7 @@
     "check-types": "npm --prefix apps/api run check-types && npm --prefix apps/web run check-types"
   },
   "devDependencies": {
+    "playwright-core": "1.66.1",
     "prettier": "^3.7.4",
     "turbo": "^2.10.4",
     "typescript": "5.9.2"

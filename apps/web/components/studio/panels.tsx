@@ -13,10 +13,13 @@ import {
 } from "lucide-react";
 import { useStudio, themes } from "@/lib/studio";
 import { api, message, type Account } from "@/lib/api";
-import { Artists, Backups, Lyrics, Queue, Stats } from "./extras";
+import { Recovery } from "./player";
+import { ManagePlaylist } from "./collection";
+import { Lyrics } from "./lyrics";
+import { Artists, Backups, Queue, Stats } from "./extras";
 import "./extras.css";
 import { SoundPanel } from "./sound";
-import { YouTubeImport } from "./youtube-import";
+import { PlaylistImport } from "./playlist-import";
 import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
 
 function Auth() {
@@ -136,6 +139,12 @@ function Settings() {
         Pause history
         <span />
       </button>
+      <button className="action" onClick={() => open("sound")}>
+        Sound settings
+      </button>
+      <button className="action" onClick={() => open("hidden")}>
+        Hidden songs
+      </button>
       <button className="action" onClick={() => open("backup")}>
         <ArrowDownToLine />
         Import and export
@@ -211,6 +220,7 @@ function Choices() {
     music,
     like,
     share,
+    setQuery,
     notify,
   } = useStudio();
   if (panel === "new")
@@ -260,14 +270,17 @@ function Choices() {
           <button
             className="action"
             key={p.id}
-            onClick={() => {
-              if (!p.tracks.some((i) => i.id === t.id))
-                update({
+            onClick={async () => {
+              if (
+                !p.tracks.some((i) => i.id === t.id) &&
+                !(await update({
                   ...library,
                   playlists: library.playlists.map((i) =>
                     p === i ? { ...i, tracks: [...i.tracks, t] } : i,
                   ),
-                });
+                }))
+              )
+                return;
               open("");
               notify("Saved to " + p.name);
             }}
@@ -326,6 +339,26 @@ function Choices() {
       <button
         className="action"
         onClick={() => {
+          if (t.artistId) navigate("artist-" + t.artistId);
+          else {
+            setQuery(t.artist);
+            navigate("search");
+          }
+        }}
+      >
+        <UserPlus /> View artist
+      </button>
+      {t.albumId && (
+        <button
+          className="action"
+          onClick={() => navigate("album-" + t.albumId)}
+        >
+          <Library /> {t.album || "View album"}
+        </button>
+      )}
+      <button
+        className="action"
+        onClick={() => {
           const followed = library.artists ?? [];
           update({
             ...library,
@@ -339,32 +372,55 @@ function Choices() {
         <UserPlus />
         {library.artists?.includes(t.artist) ? "Unfollow" : "Follow"} {t.artist}
       </button>
-      <button
-        className="action"
-        onClick={() => {
-          navigator.clipboard
-            .writeText("https://youtu.be/" + t.id)
-            .then(() => notify("Link copied"))
-            .catch(() => notify("Clipboard unavailable"));
-          open("");
-        }}
-      >
-        <Library />
-        Copy song link
-      </button>
-      <button className="action" onClick={() => share(t)}>
-        <MessageCircle />
-        Send in messages
-      </button>
-      <a
-        className="action"
-        href={"https://www.youtube.com/watch?v=" + t.id}
-        rel="noreferrer"
-        target="_blank"
-      >
-        <SquarePlay />
-        Open on YouTube
-      </a>
+      <details>
+        <summary>Share and more</summary>
+        <button
+          className="action"
+          onClick={() => {
+            navigator.clipboard
+              .writeText("https://youtu.be/" + t.id)
+              .then(() => notify("Link copied"))
+              .catch(() => notify("Clipboard unavailable"));
+            open("");
+          }}
+        >
+          <Library />
+          Copy song link
+        </button>
+        <button className="action" onClick={() => share(t)}>
+          <MessageCircle />
+          Send in messages
+        </button>
+        <button
+          className="action"
+          onClick={async () => {
+            const hidden = library.hidden ?? [];
+            if (
+              await update({
+                ...library,
+                hidden: hidden.some((song) => song.id === t.id)
+                  ? hidden.filter((song) => song.id !== t.id)
+                  : [t, ...hidden].slice(0, 500),
+              })
+            )
+              open("");
+          }}
+        >
+          <X />{" "}
+          {library.hidden?.some((song) => song.id === t.id)
+            ? "Allow in Suggestions"
+            : "Hide from Suggestions"}
+        </button>
+        <a
+          className="action"
+          href={"https://www.youtube.com/watch?v=" + t.id}
+          rel="noreferrer"
+          target="_blank"
+        >
+          <SquarePlay />
+          Open on YouTube
+        </a>
+      </details>
     </>
   );
 }
@@ -403,7 +459,7 @@ function Devices() {
 }
 
 export function Panels() {
-  const { panel, open } = useStudio();
+  const { panel, open, library, update } = useStudio();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (panel) ref.current?.showModal();
@@ -422,10 +478,35 @@ export function Panels() {
         <button className="dismiss" title="Close" onClick={() => open("")}>
           <X size={19} />
         </button>
-        {panel === "sound" ? (
+        {panel && <Recovery />}
+        {panel === "manage" ? (
+          <ManagePlaylist />
+        ) : panel === "hidden" ? (
+          <>
+            <h2>Hidden songs</h2>
+            {library.hidden?.map((t) => (
+              <button
+                className="action"
+                key={t.id}
+                onClick={() =>
+                  update({
+                    ...library,
+                    hidden: library.hidden?.filter((i) => i.id !== t.id),
+                  })
+                }
+              >
+                <Plus />
+                Restore {t.title}
+              </button>
+            ))}
+            {!library.hidden?.length && (
+              <p>All songs can appear in Suggestions.</p>
+            )}
+          </>
+        ) : panel === "sound" ? (
           <SoundPanel />
         ) : panel === "import" ? (
-          <YouTubeImport />
+          <PlaylistImport />
         ) : panel === "account" ? (
           <Auth />
         ) : panel === "settings" ? (

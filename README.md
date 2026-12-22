@@ -1,4 +1,8 @@
-# Turborepo starter
+# Avren
+
+See [Music in Avren](MUSIC.md) for setup, playback, full playlist imports and testing.
+
+## Turborepo starter
 
 This Turborepo starter is maintained by the Turborepo core team.
 

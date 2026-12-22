@@ -95,6 +95,11 @@ export function connect(
 }
 const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("release"), device }),
+  z.object({
+    type: z.literal("progress"),
+    device,
+    state: playback.omit({ queue: true, order: true }),
+  }),
   z.object({ type: z.literal("report"), device, state: playback }),
   z.object({ type: z.literal("control"), device, change: playback.partial() }),
   z.object({
@@ -113,6 +118,13 @@ export function control(user: string, session: string, body: unknown) {
     if (input.device !== room.active) return;
     room.active = "";
     room.playback = null;
+  } else if (input.type === "progress") {
+    if (room.active !== input.device || !room.playback) return;
+    room.playback = { ...room.playback, ...input.state };
+    for (const stream of room.streams.values()) {
+      if (stream.id !== room.active) push(stream, "progress", input.state);
+    }
+    return;
   } else if (input.type === "report") {
     if (room.active && room.active !== input.device) return;
     room.active = input.device;

@@ -2,7 +2,8 @@
 
 import { Navigation, TopBar } from "./nav";
 import { Player, NowPlaying } from "./player";
-import { Home, Suggestions, Results, Collection } from "./browse";
+import { Collection } from "./collection";
+import { Home, Suggestions, Results } from "./browse";
 import { Panels } from "./panels";
 import { StudioProvider, useStudio } from "@/lib/studio";
 import { Chat, Admin } from "./community";
@@ -10,7 +11,7 @@ import "./community.css";
 import { LocalFiles } from "./sound";
 
 function Screen() {
-  const { motion, theme, content, page, toast, music } = useStudio();
+  const { motion, theme, content, page, toast, music, owner } = useStudio();
   return (
     <div
       className={
@@ -36,7 +37,7 @@ function Screen() {
             ) : page === "chat" ? (
               <Chat />
             ) : page === "local" ? (
-              <LocalFiles />
+              <LocalFiles key={owner} />
             ) : page === "admin" ? (
               <Admin />
             ) : (
@@ -46,7 +47,7 @@ function Screen() {
         </main>
       </div>
       <Player />
-      {toast && (
+      {toast && !music.problem && (
         <div role="status" className="toast">
           {toast}
         </div>

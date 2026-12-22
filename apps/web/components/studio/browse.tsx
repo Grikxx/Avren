@@ -10,7 +10,6 @@ import {
   ListMusic,
   Pause,
   Play,
-  Plus,
   Search,
   SquarePlay,
 } from "lucide-react";
@@ -22,9 +21,9 @@ import {
   playlistId,
   type Track,
 } from "@/lib/catalog";
+import { topSongs } from "@/lib/listening";
 import { moods, recommend } from "@/lib/recommend";
 import { useStudio } from "@/lib/studio";
-import { ChartNoAxesColumn, Users, Import } from "lucide-react";
 import { api, message } from "@/lib/api";
 
 export function Like({ track }: { track: Track }) {
@@ -93,14 +92,16 @@ export function Row({
 
 export function SongList({
   list,
+  rows = list,
   remove,
 }: {
   list: Track[];
+  rows?: Track[];
   remove?: (t: Track) => void;
 }) {
   return (
     <div className="song-list">
-      {list.map((track) => (
+      {rows.map((track) => (
         <Row
           key={track.id}
           track={track}
@@ -223,7 +224,9 @@ export function Home() {
             <button
               className="primary"
               onClick={() =>
-                active ? music.toggle() : music.play(last, library.history)
+                last.id === music.state.track.id
+                  ? music.toggle()
+                  : music.play(last, library.history)
               }
             >
               {active ? (
@@ -231,7 +234,11 @@ export function Home() {
               ) : (
                 <Play fill="currentColor" />
               )}
-              {active ? "Pause" : "Play again"}
+              {active
+                ? "Pause"
+                : last.id === music.state.track.id && music.state.position > 0
+                  ? "Resume"
+                  : "Play again"}
             </button>
           ) : (
             <button className="primary" onClick={() => navigate("search")}>
@@ -309,10 +316,20 @@ export function Suggestions() {
   const on = music.state.suggestions && music.state.playing;
   const list = on
     ? music.state.queue
-    : recommend(
-        library,
-        mood ? pool.filter((t) => moods(t).includes(mood)) : pool,
-      );
+    : mood === "replay"
+      ? topSongs(
+          (library.listens ?? []).filter(
+            (t) => t.at > Date.now() - 30 * 86400000,
+          ),
+          library,
+        )
+          .map((row) => row.track)
+          .filter((song) => !library.hidden?.some((t) => t.id === song.id))
+          .slice(0, 30)
+      : recommend(
+          library,
+          mood ? pool.filter((t) => moods(t).includes(mood)) : pool,
+        );
   const artist =
     spotlights.find((a) => a.name === list[0]?.artist) ?? spotlights[0]!;
   return (
@@ -334,6 +351,7 @@ export function Suggestions() {
           <button
             className="suggest-toggle"
             role="switch"
+            disabled={!list.length}
             aria-label="Play suggestions"
             aria-checked={on}
             onClick={() =>
@@ -351,206 +369,29 @@ export function Suggestions() {
       </div>
       {!on && (
         <div className="compact filters">
-          {["", "pop", "rock", "mellow", "rnb", "rap", "upbeat", "dance"].map(
-            (item) => (
-              <button
-                aria-pressed={mood === item}
-                key={item}
-                onClick={() => choose(item)}
-              >
-                {item === "rnb" ? "R&B" : item || "All"}
-              </button>
-            ),
-          )}
-        </div>
-      )}
-      <SongList list={list} />
-    </>
-  );
-}
-
-export function Collection() {
-  const {
-    library,
-    update,
-    page,
-    open,
-    navigate,
-    select,
-    music,
-    importPlaylist,
-  } = useStudio();
-  const saved = library.playlists.find((p) => p.id === page);
-  const entry = [
-    ...library.playlists,
-    { id: "liked", name: "Liked Songs", tracks: library.likes },
-    { id: "history", name: "History", tracks: library.history },
-  ].find((p) => p.id === page);
-  if (!entry)
-    return (
-      <>
-        <div className="library-top">
-          <h1>Your library</h1>
-          <button className="primary" onClick={() => importPlaylist()}>
-            <SquarePlay />
-            Import from YouTube
-          </button>
-        </div>
-        <div className="library-shortcuts">
-          <button onClick={() => navigate("liked")}>
-            <Heart />
-            Liked Songs
-          </button>
-          <button onClick={() => open("artists")}>
-            <Users />
-            Artists
-          </button>
-          <button onClick={() => open("stats")}>
-            <ChartNoAxesColumn />
-            Stats
-          </button>
-          <button onClick={() => navigate("local")}>
-            <AudioLines />
-            Local files
-          </button>
-          <button onClick={() => open("backup")}>
-            <Import />
-            Backups
-          </button>
-        </div>
-        <div className="section-title">
-          <h2>Playlists</h2>
-          <button
-            onClick={() => {
-              select(null);
-              open("new");
-            }}
-          >
-            <Plus /> New playlist
-          </button>
-        </div>
-        {!library.playlists.length && (
-          <p>Create a playlist to collect songs here.</p>
-        )}
-        <div className="collections">
-          {library.playlists.map((p) => (
-            <button key={p.id} onClick={() => navigate(p.id)}>
-              {p.tracks[0] ? (
-                <img src={p.tracks[0].coverUrl} alt="" />
-              ) : (
-                <ListMusic />
-              )}
-              <b>{p.name}</b>
-              <small>{p.tracks.length} songs</small>
+          {[
+            "",
+            ...(library.listens?.length ? ["replay"] : []),
+            "pop",
+            "rock",
+            "mellow",
+            "rnb",
+            "rap",
+            "upbeat",
+            "dance",
+          ].map((item) => (
+            <button
+              aria-pressed={mood === item}
+              key={item}
+              onClick={() => choose(item)}
+            >
+              {item === "rnb" ? "R&B" : item || "All"}
             </button>
           ))}
         </div>
-      </>
-    );
-  return (
-    <>
-      <div className="collection-head">
-        {entry.tracks[0] && <img src={entry.tracks[0].coverUrl} alt="" />}
-        <div>
-          <h1>{entry.name}</h1>
-          {entry.tracks[0] && (
-            <button
-              className="primary"
-              onClick={() => music.play(entry.tracks[0]!, entry.tracks)}
-            >
-              <Play fill="currentColor" /> Play all
-            </button>
-          )}
-          {saved?.source && (
-            <button
-              className="text-btn"
-              onClick={() => importPlaylist(saved.source)}
-            >
-              Refresh from YouTube
-            </button>
-          )}
-          {saved && (
-            <button
-              className="text-btn"
-              onClick={() => {
-                const name = prompt("Rename playlist", saved.name)?.trim();
-                if (name)
-                  update({
-                    ...library,
-                    playlists: library.playlists.map((p) =>
-                      p === saved ? { ...p, name: name.slice(0, 50) } : p,
-                    ),
-                  });
-              }}
-            >
-              Rename
-            </button>
-          )}
-          {page === "history" && (
-            <>
-              <button className="text-btn" onClick={() => open("stats")}>
-                Stats
-              </button>
-              <button
-                className="text-btn"
-                onClick={() => {
-                  if (confirm("Clear history and listening stats?"))
-                    update({ ...library, history: [], listens: [] });
-                }}
-              >
-                Clear
-              </button>
-            </>
-          )}
-          {saved && (
-            <button
-              className="text-btn"
-              onClick={() => {
-                if (confirm("Delete this playlist?")) {
-                  update({
-                    ...library,
-                    playlists: library.playlists.filter((p) => p !== saved),
-                  });
-                  navigate("library");
-                }
-              }}
-            >
-              Delete playlist
-            </button>
-          )}
-        </div>
-      </div>
-      {!entry.tracks.length && (
-        <div className="empty">
-          <ListMusic />
-          <p>
-            {saved
-              ? "Use the song menu to add tracks."
-              : page === "liked"
-                ? "Tap the heart on a song to save it here."
-                : "Songs you play will appear here."}
-          </p>
-          <button className="primary" onClick={() => navigate("search")}>
-            Find music
-          </button>
-        </div>
       )}
-      <SongList
-        list={entry.tracks}
-        remove={
-          saved
-            ? (t) =>
-                update({
-                  ...library,
-                  playlists: library.playlists.map((p) =>
-                    p === saved
-                      ? { ...p, tracks: p.tracks.filter((i) => i.id !== t.id) }
-                      : p,
-                  ),
-                })
-            : undefined
-        }
-      />
+      {!list.length && <p>No songs here yet. Try a different filter.</p>}
+      <SongList list={list} />
     </>
   );
 }
@@ -558,8 +399,17 @@ export function Collection() {
 const categories = ["song", "artist", "album", "playlist"] as const;
 type Category = (typeof categories)[number];
 export function Results() {
-  const { query, setQuery, cache, importPlaylist, navigate, library } =
-    useStudio();
+  const {
+    query,
+    cache,
+    importPlaylist,
+    navigate,
+    library,
+    recent,
+    setQuery,
+    logSearch,
+    clearSearch,
+  } = useStudio();
   const [kind, choose] = useState<Category>("song");
   const [results, setResults] = useState<Track[]>([]);
   const [status, setStatus] = useState("");
@@ -611,7 +461,17 @@ export function Results() {
       <div className="empty">
         <Search />
         <h2>Find music</h2>
-        <p>Search YouTube Music or paste a song or playlist link.</p>
+        <p>Search YouTube Music or paste a Spotify or YouTube playlist link.</p>
+        {!!recent.length && (
+          <div className="compact recent">
+            {recent.map((term) => (
+              <button key={term} onClick={() => setQuery(term)}>
+                {term}
+              </button>
+            ))}
+            <button onClick={clearSearch}>Clear searches</button>
+          </div>
+        )}
       </div>
     );
   return (
@@ -619,7 +479,8 @@ export function Results() {
       {source && (
         <button className="primary" onClick={() => importPlaylist(source)}>
           <SquarePlay />
-          Import playlist from YouTube
+          Import playlist from{" "}
+          {source.startsWith("spotify:") ? "Spotify" : "YouTube Music"}
         </button>
       )}
       {(!source || id) && (
@@ -646,7 +507,9 @@ export function Results() {
           {status ? (
             <p role="status">{status}</p>
           ) : playable ? (
-            <SongList list={results} />
+            <div onClickCapture={logSearch}>
+              <SongList list={results} />
+            </div>
           ) : (
             <div className="song-list">
               {results.map((item) => (
@@ -654,10 +517,11 @@ export function Results() {
                   <button
                     className="track-info"
                     onClick={() => {
+                      logSearch();
                       if (kind === "artist") {
-                        setQuery(item.title);
-                        choose("song");
-                      } else importPlaylist(item.id);
+                        navigate("artist-" + item.id);
+                      } else if (kind === "album") navigate("album-" + item.id);
+                      else importPlaylist(item.id);
                     }}
                   >
                     <span className="thumbnail">

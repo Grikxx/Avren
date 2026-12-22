@@ -1,20 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Play, Pause, Trash2, Plus } from "lucide-react";
 import { bands, files, isLocal, presets } from "@/lib/local-audio";
-import type { Track } from "@/lib/catalog";
+import { time, type Track } from "@/lib/catalog";
+import { describeFile, curves, type Curve } from "@/lib/media-library";
+import { useFilter } from "./list-tools";
+import { exportJSON } from "./extras";
 import { useStudio } from "@/lib/studio";
 
 export function LocalFiles() {
-  const { music, user, offlineOwner, notify, open } = useStudio();
+  const { music, owner, ready, notify, open } = useStudio();
   const [songs, load] = useState<Track[]>([]);
   const input = useRef<HTMLInputElement>(null);
-  const owner = user?.id || offlineOwner || "guest";
+  const { filtered, tools } = useFilter(songs);
   const [pending, wait] = useState(false);
   useEffect(() => {
+    if (!ready) return;
+    let stale = false;
     files(owner, "all")
-      .then((items) => load(items.map((i) => i.track)))
+      .then((items) => {
+        if (!stale) load(items.map((i) => i.track));
+      })
       .catch(() => notify("Storage is unavailable on this device."));
-  }, [owner, notify]);
+    return () => {
+      stale = true;
+    };
+  }, [owner, notify, ready]);
   async function importFiles(list: File[]) {
     wait(true);
     try {
@@ -29,17 +39,16 @@ export function LocalFiles() {
           notify("Choose audio files only.");
           continue;
         }
-        const name = file.name.replace(/\.[^.]+$/, "");
-        const [artist, ...parts] = name.split(" - ");
-        const id =
-          "file:" + file.name + "-" + file.size + "-" + file.lastModified;
-        const track = {
-          id,
-          artist: parts.length ? artist! : "On this device",
-          title: parts.length ? parts.join(" - ") : name,
-          duration: 0,
-          coverUrl: "/art/records.jpg",
-        };
+        const { track, lyrics } = await describeFile(file);
+        const id = track.id;
+        const key = "lyrics-" + owner + "-" + id;
+        if (lyrics && !localStorage.getItem(key)) {
+          try {
+            localStorage.setItem(key, lyrics);
+          } catch {
+            /* Audio can still be imported. */
+          }
+        }
         await files(owner, "save", id, { file, track });
       }
       load((await files(owner, "all")).map((i) => i.track));
@@ -67,7 +76,10 @@ export function LocalFiles() {
         }}
       />
       <div className="compact">
-        <button disabled={pending} onClick={() => input.current?.click()}>
+        <button
+          disabled={pending || !ready}
+          onClick={() => input.current?.click()}
+        >
           <Plus />
           {pending ? "Importing…" : "Add files"}
         </button>
@@ -76,21 +88,34 @@ export function LocalFiles() {
           Sound settings
         </button>
       </div>
-      {songs.map((track) => {
+      {songs.length > 0 && tools}
+      {filtered.map((track) => {
         const current = track.id === music.state.track.id;
         return (
           <div key={track.id} className="track-row">
             <button
               className="track-info"
               onClick={() =>
-                current ? music.toggle() : music.play(track, songs)
+                current ? music.toggle() : music.play(track, filtered)
               }
             >
-              {current && music.state.playing ? <Pause /> : <Play />}
+              <span className="thumbnail">
+                <img alt="" src={track.coverUrl} />
+                {current && music.state.playing ? <Pause /> : <Play />}
+              </span>
               <span className="labels">
                 <b>{track.title}</b>
-                <small>{track.artist}</small>
+                <small>
+                  {[track.artist, track.album].filter(Boolean).join(" · ")}
+                </small>
               </span>
+            </button>
+            <time>{track.duration ? time(track.duration) : "–"}</time>
+            <button
+              title="Play local file next"
+              onClick={() => music.playNext(track)}
+            >
+              <Plus />
             </button>
             <button
               title="Remove local file"
@@ -111,6 +136,95 @@ export function LocalFiles() {
         );
       })}
     </>
+  );
+}
+
+function CustomPresets() {
+  const { music, owner } = useStudio();
+  const key = "avren-presets-" + owner;
+  const [items, set] = useState<Curve[]>(() => {
+    try {
+      return curves(JSON.parse(localStorage.getItem(key) || "[]"));
+    } catch {
+      return [];
+    }
+  });
+  const [error, fail] = useState("");
+  function save(values: Curve[]) {
+    try {
+      const next = curves(
+        Array.from(new Map(values.map((v) => [v.name, v])).values()),
+      );
+      localStorage.setItem(key, JSON.stringify(next));
+      set(next);
+      fail("");
+    } catch {
+      fail("Couldn’t save. Keep up to 32 presets on this device.");
+    }
+  }
+  return (
+    <details>
+      <summary>My presets</summary>
+      {items.map((p) => (
+        <div className="queue-row" key={p.name}>
+          <button
+            className="track-info"
+            onClick={() =>
+              music.settings({ ...music.sound, eq: p.eq, preamp: p.preamp })
+            }
+          >
+            {p.name}
+          </button>
+          <button
+            title={"Delete " + p.name}
+            onClick={() => save(items.filter((i) => i !== p))}
+          >
+            <Trash2 />
+          </button>
+        </div>
+      ))}
+      <div className="compact">
+        <button
+          onClick={() => {
+            const name = prompt("Name this preset")?.trim().slice(0, 40);
+            if (name)
+              save([
+                ...items,
+                { name, eq: music.sound.eq, preamp: music.sound.preamp },
+              ]);
+          }}
+        >
+          Save preset
+        </button>
+        <button
+          disabled={!items.length}
+          onClick={() => exportJSON("Avren-presets", items)}
+        >
+          Export
+        </button>
+        <label>
+          Import
+          <input
+            type="file"
+            hidden
+            accept=".json"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              try {
+                if (file.size > 65536) throw new Error();
+                const next = curves(JSON.parse(await file.text()));
+                save([...items, ...next]);
+              } catch {
+                fail("Choose a valid Avren preset file.");
+              }
+            }}
+          />
+        </label>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </details>
   );
 }
 
@@ -155,6 +269,7 @@ export function SoundPanel() {
           </button>
         ))}
       </div>
+      <CustomPresets />
       <div className="equalizer">
         {bands.map((hz, i) => (
           <label key={hz}>
@@ -186,8 +301,39 @@ export function SoundPanel() {
           onChange={(e) => settings({ ...sound, preamp: +e.target.value })}
         />
       </label>
+      <label>
+        Crossfade · {sound.crossfade ? sound.crossfade + " s" : "Off"}
+        <input
+          aria-label="Crossfade"
+          type="range"
+          min={0}
+          max={12}
+          value={sound.crossfade}
+          onChange={(e) =>
+            settings({ ...sound, crossfade: +e.target.value, preload: true })
+          }
+        />
+      </label>
+      <label>
+        Balance ·{" "}
+        {sound.balance === 0
+          ? "Center"
+          : Math.abs(sound.balance) +
+            (sound.balance < 0 ? "% left" : "% right")}
+        <input
+          aria-label="Balance"
+          type="range"
+          min={-100}
+          max={100}
+          value={sound.balance}
+          onChange={(e) => settings({ ...sound, balance: +e.target.value })}
+        />
+      </label>
       {(
         [
+          ["preload", "Preload next song"],
+          ["normalize", "Level song volume"],
+          ["saver", "Data saver for new streams"],
           ["headroom", "Reduce gain for boosted EQ bands"],
           ["orbit", "8D stereo movement"],
           ["echo", "Echo"],
@@ -201,7 +347,13 @@ export function SoundPanel() {
           role="switch"
           aria-checked={sound[key]}
           key={key}
-          onClick={() => settings({ ...sound, [key]: !sound[key] })}
+          onClick={() =>
+            settings({
+              ...sound,
+              [key]: !sound[key],
+              ...(key === "preload" && sound.preload ? { crossfade: 0 } : {}),
+            })
+          }
         >
           {label}
           <span />

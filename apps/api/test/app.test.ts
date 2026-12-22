@@ -125,6 +125,32 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     (await call("me", a)).data.library.playlists[0].tracks.length,
     56,
   );
+  const long = Array.from({ length: 5200 }, (_, i) => ({
+    ...tracks[0]!,
+    id: String(i).padStart(11, "0"),
+    title: "Track " + i,
+    album: "Test collection",
+    coverUrl:
+      "https://i.ytimg.com/vi/" +
+      String(i).padStart(11, "0") +
+      "/hqdefault.jpg",
+    artist: "Sample musician",
+  }));
+  const fullList = {
+    id: "list-1234567890123",
+    name: "Full list",
+    tracks: long,
+    source: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+    folder: "Night",
+    pinned: true,
+  };
+  assert(Buffer.byteLength(JSON.stringify(fullList)) > 768 * 1024);
+  await call("library", b, { playlists: [fullList] });
+  const restored = (await call("me", a)).data.library.playlists[0];
+  assert.equal(restored.tracks.at(-1).title, "Track 5199");
+  assert.equal(restored.source, fullList.source);
+  assert.equal(restored.folder, "Night");
+  assert.equal((await call("me", c)).data.library.playlists.length, 0);
   await call("youtube", a, {}, 404);
   await call("search", "", { kind: "video", query: "test" }, 400);
   await call("audio/invalid-id", "", undefined, 400);

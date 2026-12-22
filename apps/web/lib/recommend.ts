@@ -58,6 +58,8 @@ function features(t: Track) {
 // Multinomial naive Bayes. Learn two smoothed token distributions from the
 // listener's weighted feedback and the catalog. Rank by log likelihood ratio.
 export function recommend(library: Library, catalog: Track[]) {
+  const hidden = new Set(library.hidden?.map((t) => t.id));
+  catalog = catalog.filter((t) => !hidden.has(t.id));
   const { likes, history, playlists } = library;
   const vocabulary = new Set<string>();
   function learn(samples: [Track, number][]) {

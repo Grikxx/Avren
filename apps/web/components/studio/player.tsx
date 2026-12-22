@@ -153,8 +153,45 @@ export function NowPlaying() {
   );
 }
 
+export function Recovery() {
+  const { music, navigate, setQuery } = useStudio();
+  const { track } = music.state;
+  if (!music.problem || music.remote) return null;
+  return (
+    <div role="alert" className="recovery compact">
+      <span>{music.problem}</span>
+      <button onClick={() => music.apply({ playing: true })}>Retry</button>
+      {music.state.queue.length > 1 && (
+        <button onClick={() => music.step(1)}>Skip</button>
+      )}
+      {!isLocal(track) && (
+        <button
+          onClick={() => {
+            music.dismissProblem();
+            setQuery((track.title + " " + track.artist).slice(0, 256));
+            navigate("search");
+          }}
+        >
+          Other versions
+        </button>
+      )}
+      <button
+        onClick={() => {
+          music.dismissProblem();
+          navigate("local");
+        }}
+      >
+        Local files
+      </button>
+      <button title="Dismiss error" onClick={music.dismissProblem}>
+        ×
+      </button>
+    </div>
+  );
+}
+
 export function Player() {
-  const { music, open, navigate } = useStudio();
+  const { music, open, navigate, panel } = useStudio();
   const { track, volume } = music.state;
   const lastVolume = useRef(76);
   const target = music.live.devices.find((d) => d.id === music.live.active);
@@ -164,6 +201,7 @@ export function Player() {
   }
   return (
     <footer className="player">
+      {!panel && <Recovery />}
       <div className="now">
         <button className="track-info" onClick={expand}>
           <img className="now-art" src={track.coverUrl} alt="" />
