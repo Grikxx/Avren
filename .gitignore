@@ -36,3 +36,10 @@ yarn-error.log*
 # Misc
 .DS_Store
 *.pem
+
+# Local account data and release builds
+.avren/
+*.keystore
+*.jks
+release/
+.venv/

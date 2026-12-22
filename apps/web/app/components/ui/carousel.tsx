@@ -2,49 +2,51 @@
 
 import * as React from 'react'
 import { motion } from 'motion/react'
+import { Play } from 'lucide-react'
 import { Carousel, CarouselNext, CarouselPrevious } from '@/components/ui/carousel'
+import { useMusicPlayer, INITIAL_TRACKS } from '@/lib/music-context'
 
-const Images = [
+const MusicGenres = [
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-42.png',
-    title: 'Mountain Sunrise',
-    category: 'Nature'
+    image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80',
+    title: 'Midnight Chroma',
+    category: 'Synthwave',
+    trackId: 1
   },
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-41.png',
-    title: 'Ocean Waves',
-    category: 'Seascape'
+    image: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600&auto=format&fit=crop&q=80',
+    title: 'Resonance Void',
+    category: 'Dark Ambient',
+    trackId: 2
   },
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-40.png',
-    title: 'Forest Path',
-    category: 'Woodland'
+    image: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&auto=format&fit=crop&q=80',
+    title: 'Solitude in Berlin',
+    category: 'Melodic Techno',
+    trackId: 3
   },
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-39.png',
-    title: 'Desert Dunes',
-    category: 'Landscape'
+    image: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=600&auto=format&fit=crop&q=80',
+    title: 'Afterglow Protocol',
+    category: 'Future Garage',
+    trackId: 4
   },
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-38.png',
-    title: 'City Lights',
-    category: 'Urban'
+    image: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=600&auto=format&fit=crop&q=80',
+    title: 'Velvet Horizon',
+    category: 'Lo-Fi Chill',
+    trackId: 5
   },
   {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-74.png',
-    title: 'Autumn Colors',
-    category: 'Seasonal'
-  },
-  {
-    image: 'https://cdn.shadcnstudio.com/ss-assets/blocks/marketing/gallery/image-75.png',
-    title: 'Winter Frost',
-    category: 'Weather'
+    image: 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=600&auto=format&fit=crop&q=80',
+    title: 'Quantum Drift',
+    category: 'Cyberpunk Beats',
+    trackId: 6
   }
 ]
 
 const SPRING = { type: 'spring' as const, stiffness: 280, damping: 26, mass: 0.85 }
 
-// Updated to accept radius and theta as parameters
 function arcStyle(offset: number, radius: number, theta: number) {
   const rad = (offset * theta * Math.PI) / 180
   const abs = Math.abs(offset)
@@ -66,17 +68,17 @@ interface RadialCarouselProps {
 }
 
 const RadialCarousel = ({
-  itemWidth = 120,
-  itemHeight = 180,
-  radius = 140,
+  itemWidth = 140,
+  itemHeight = 210,
+  radius = 160,
   theta = 35
 }: RadialCarouselProps) => {
-  const total = Images.length
+  const total = MusicGenres.length
   const [active, setActive] = React.useState(0)
+  const { playTrack } = useMusicPlayer()
 
   const go = React.useCallback((dir: 1 | -1) => setActive(i => (i + dir + total) % total), [total])
 
-  // Keyboard navigation
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') go(-1)
@@ -84,58 +86,59 @@ const RadialCarousel = ({
     }
 
     window.addEventListener('keydown', handler)
-
     return () => window.removeEventListener('keydown', handler)
   }, [go])
 
+  const handleSlideClick = (index: number, trackId: number) => {
+    if (active === index) {
+      const found = INITIAL_TRACKS.find(t => t.id === trackId)
+      if (found) playTrack(found)
+    } else {
+      setActive(index)
+    }
+  }
+
   return (
-    <Carousel className='flex w-full flex-col items-center gap-8 py-8 select-none'>
-      {/* Container height now dynamically matches the item height */}
+    <Carousel className='flex w-full flex-col items-center gap-6 py-4 select-none'>
       <div className='relative w-full' style={{ height: itemHeight }}>
-        {Images.map((slide, i) => {
-          // Shortest signed offset around the loop
+        {MusicGenres.map((slide, i) => {
           const raw = (i - active + total) % total
           const offset = raw > total / 2 ? raw - total : raw
-          
-          // Generate 3D styles using dynamic radius and theta
           const { x, rotateY, scale, opacity, zIndex } = arcStyle(offset, radius, theta)
 
           return (
             <motion.div
               key={i}
               className='absolute top-0 left-1/2 cursor-pointer'
-              // Dynamic width, height, and perfect centering via negative margin
               style={{ width: itemWidth, height: itemHeight, marginLeft: -itemWidth / 2, zIndex }}
               animate={{ x, rotateY, scale, opacity }}
               transition={SPRING}
-              onClick={() => setActive(i)}
-              aria-label={`View ${slide.title}`}
+              onClick={() => handleSlideClick(i, slide.trackId)}
+              aria-label={`Play ${slide.title}`}
             >
-              <div className='relative size-full overflow-hidden rounded-2xl shadow-lg'>
-                {/* Image */}
+              <div className='relative size-full overflow-hidden rounded-2xl shadow-xl border border-primary/20 bg-card'>
                 <img src={slide.image} alt={slide.title} className='size-full object-cover' draggable={false} />
 
-                {/* Gradient veil */}
-                <div className='from-primary/70 via-primary/5 absolute inset-0 bg-linear-to-t to-transparent' />
+                <div className='from-black/90 via-black/30 absolute inset-0 bg-gradient-to-t to-transparent' />
 
-                {/* Active-only label - Images in from below on focus */}
+                {offset === 0 && (
+                  <div className="absolute top-2 right-2 size-7 rounded-full bg-primary/90 text-primary-foreground flex items-center justify-center shadow-md">
+                    <Play className="size-3.5 fill-current ml-0.5" />
+                  </div>
+                )}
+
                 <motion.div
-                  className='absolute inset-x-0 bottom-0 px-4 pb-5'
+                  className='absolute inset-x-0 bottom-0 px-3 pb-3'
                   animate={{ opacity: offset === 0 ? 1 : 0, y: offset === 0 ? 0 : 12 }}
-                  transition={{ duration: 0.28 }}
+                  transition={{ duration: 0.25 }}
                 >
-                  <span className='text-primary-foreground text-[10px] font-medium tracking-[0.18em] uppercase'>
+                  <span className='text-primary text-[9px] font-bold tracking-[0.16em] uppercase'>
                     {slide.category}
                   </span>
-                  <p className='text-primary-foreground mt-0.5 text-sm leading-snug font-semibold'>{slide.title}</p>
+                  <p className='text-foreground mt-0.5 text-xs leading-snug font-semibold truncate'>
+                    {slide.title}
+                  </p>
                 </motion.div>
-
-                {/* Active ring */}
-                <motion.div
-                  className='pointer-events-none absolute inset-0 rounded-2xl'
-                  animate={{ opacity: offset === 0 ? 1 : 0 }}
-                  transition={{ duration: 0.2 }}
-                />
               </div>
             </motion.div>
           )
@@ -143,8 +146,8 @@ const RadialCarousel = ({
       </div>
 
       <div className='flex items-center gap-3'>
-        <CarouselPrevious className='static top-auto left-auto translate-y-0' onClick={() => go(-1)} disabled={false} />
-        <CarouselNext className='static top-auto right-auto translate-y-0' onClick={() => go(1)} disabled={false} />
+        <CarouselPrevious className='static top-auto left-auto translate-y-0 h-8 w-8' onClick={() => go(-1)} disabled={false} />
+        <CarouselNext className='static top-auto right-auto translate-y-0 h-8 w-8' onClick={() => go(1)} disabled={false} />
       </div>
     </Carousel>
   )

@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import {
   Collapsible,
   CollapsibleContent,
@@ -16,25 +17,34 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar"
+import { Badge, type BadgeProps } from "@/components/ui/badge"
 import { ChevronRightIcon } from "lucide-react"
+
+export interface NavMainItem {
+  title: string
+  url: string
+  icon: React.ReactNode
+  isActive?: boolean
+  badge?: string
+  badgeVariant?: BadgeProps["variant"]
+  items?: {
+    title: string
+    url: string
+    badge?: string
+    badgeVariant?: BadgeProps["variant"]
+  }[]
+}
 
 export function NavMain({
   items,
+  label = "Platform",
 }: {
-  items: {
-    title: string
-    url: string
-    icon: React.ReactNode
-    isActive?: boolean
-    items?: {
-      title: string
-      url: string
-    }[]
-  }[]
+  items: NavMainItem[]
+  label?: string
 }) {
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>Platform</SidebarGroupLabel>
+      <SidebarGroupLabel>{label}</SidebarGroupLabel>
       <SidebarMenu>
         {items.map((item) => (
           <Collapsible
@@ -47,7 +57,15 @@ export function NavMain({
               render={<a href={item.url} />}
             >
               {item.icon}
-              <span>{item.title}</span>
+              <span className="truncate">{item.title}</span>
+              {item.badge && (
+                <Badge
+                  variant={item.badgeVariant || "default"}
+                  className="ml-auto shrink-0 text-[9px] px-1.5 py-0"
+                >
+                  {item.badge}
+                </Badge>
+              )}
             </SidebarMenuButton>
             {item.items?.length ? (
               <>
@@ -55,8 +73,7 @@ export function NavMain({
                   render={<CollapsibleTrigger />}
                   className="aria-expanded:rotate-90"
                 >
-                  <ChevronRightIcon
-                  />
+                  <ChevronRightIcon />
                   <span className="sr-only">Toggle</span>
                 </SidebarMenuAction>
                 <CollapsibleContent>
@@ -64,7 +81,15 @@ export function NavMain({
                     {item.items?.map((subItem) => (
                       <SidebarMenuSubItem key={subItem.title}>
                         <SidebarMenuSubButton render={<a href={subItem.url} />}>
-                          <span>{subItem.title}</span>
+                          <span className="truncate">{subItem.title}</span>
+                          {subItem.badge && (
+                            <Badge
+                              variant={subItem.badgeVariant || "default"}
+                              className="ml-auto shrink-0 text-[9px] px-1.5 py-0"
+                            >
+                              {subItem.badge}
+                            </Badge>
+                          )}
                         </SidebarMenuSubButton>
                       </SidebarMenuSubItem>
                     ))}

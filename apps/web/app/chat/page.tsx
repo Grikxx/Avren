@@ -1,7 +1,4 @@
-export default function Page() {
-  return (
-    <div>
-      This is About me
-    </div>
-  );
+import { Studio } from "@/components/studio/studio";
+export default function ChatPage() {
+  return <Studio start="chat" />;
 }

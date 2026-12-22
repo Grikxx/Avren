@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { recommend } from "../../web/lib/recommend";
+import { tracks, emptyLibrary, playlistId } from "../../web/lib/catalog";
+
+test("accepts YouTube playlist and watch links, but rejects unrelated sites", () => {
+  const id = "PLBCF2DAC6FFB574DE";
+  assert.equal(
+    playlistId("https://music.youtube.com/playlist?list=" + id + "&si=foo"),
+    id,
+  );
+  assert.equal(playlistId("https://youtu.be/fHI8X4OXluQ?list=" + id), id);
+  assert.equal(
+    playlistId("https://youtube.com.example.org/playlist?list=" + id),
+    undefined,
+  );
+  assert.equal(
+    playlistId("https://youtube.com/watch?v=fHI8X4OXluQ"),
+    undefined,
+  );
+});
+
+test("ranking learns preferences and demotes recent plays", () => {
+  assert.deepEqual(recommend(emptyLibrary, tracks), tracks);
+  const first = recommend({ ...emptyLibrary, likes: [tracks[3]!] }, tracks)[0]!;
+  assert.equal(first.artist, "Billie Eilish");
+  assert.notEqual(first.id, tracks[3]!.id);
+  assert.notEqual(
+    recommend({ ...emptyLibrary, history: [tracks[0]!] }, tracks)[0]?.id,
+    tracks[0]?.id,
+  );
+});
+test("accounts, playlists, realtime control, moderation and chat", async (t) => {
+  process.env.AVREN_DATA_DIR = mkdtempSync(join(tmpdir(), "avren-test-"));
+  process.env.NODE_ENV = "test";
+  process.env.TURSO_DATABASE_URL = "";
+  process.env.TURSO_AUTH_TOKEN = "";
+  const { app } = await import("../src/index");
+  const { initialize, db, query, one } = await import("../src/db");
+  await initialize();
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port + "/api/";
+  const abort = new AbortController();
+  t.after(() => {
+    abort.abort();
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  async function call(path: string, cookie = "", body?: unknown, status = 200) {
+    const r = await fetch(base + path, {
+      headers: { cookie, "Content-Type": "application/json", "X-Avren": "1" },
+      method: body === undefined ? "GET" : "POST",
+      body: JSON.stringify(body),
+    });
+    const data = (await r.json()) as any;
+    assert.equal(
+      r.status,
+      status,
+      path + " " + JSON.stringify(data).slice(0, 140),
+    );
+    return { data, cookie: r.headers.get("set-cookie")?.split(";")[0] ?? "" };
+  }
+  const pass = "test music 2026";
+  const credentials = { name: "alice", password: pass };
+  await call("admin", "", undefined, 401);
+  const { cookie: a, data: alice } = await call("register", "", credentials);
+  const { cookie: b } = await call("login", "", credentials);
+  const { cookie: c, data: chris } = await call("register", "", {
+    ...credentials,
+    name: "chris",
+  });
+  await call("login", "", { ...credentials, password: "wrong-password" }, 401);
+  await call("admin", c, undefined, 403);
+  assert(
+    !(await one("SELECT password FROM users WHERE name='alice'")).password
+      ?.toString()
+      .includes(pass),
+  );
+  await call("library", a, { likes: [tracks[4]] });
+  assert.equal((await call("me", b)).data.library.likes[0].id, tracks[4]?.id);
+  assert.deepEqual((await call("me", c)).data.library.likes, []);
+  await call(
+    "library",
+    a,
+    { likes: [{ ...tracks[4], coverUrl: "https://bad.invalid/track.jpg" }] },
+    400,
+  );
+  const csrf = await fetch(base + "logout", {
+    headers: { cookie: b },
+    method: "POST",
+  });
+  assert.equal(csrf.status, 403);
+
+  const { summarize } = await import("../src/youtube");
+  const ids = Array.from({ length: 57 }, (_, i) => String(i).padStart(11, "0"));
+  const entries = ids.map((id, i) => ({
+    ...tracks[0]!,
+    id,
+    title: i === 10 ? "[Private video]" : "Song " + i,
+  }));
+  const imported = summarize(
+    "PLBCF2DAC6FFB574DE",
+    "Playlist",
+    [...entries, entries[0]!],
+    false,
+  );
+  assert.equal(imported.duplicates, 1);
+  assert.deepEqual(imported.missing, [ids[10]]);
+  assert.deepEqual(
+    imported.tracks.map((t) => t.id),
+    ids.filter((id) => id !== ids[10]),
+  );
+  await call("library", b, {
+    playlists: [{ ...imported, id: "list-1234567890123" }],
+  });
+  assert.equal(
+    (await call("me", a)).data.library.playlists[0].tracks.length,
+    56,
+  );
+  await call("youtube", a, {}, 404);
+  await call("search", "", { kind: "video", query: "test" }, 400);
+  await call("audio/invalid-id", "", undefined, 400);
+  const badRange = await fetch(base + "audio/fHI8X4OXluQ", {
+    headers: { range: "bytes=0-3,5-6" },
+  });
+  assert.equal(badRange.status, 416);
+  assert.match(
+    badRange.headers.get("content-security-policy") ?? "",
+    /frame-src 'none'/,
+  );
+  assert.equal(
+    (await query("PRAGMA table_info(users)")).rows.some(
+      (r) => r.name === "api_key",
+    ),
+    false,
+  );
+
+  async function live(cookie: string, device: string) {
+    const response = await fetch(
+      base + "live?device=" + device + "&label=Test",
+      { headers: { cookie }, signal: abort.signal },
+    );
+    const stream = response
+      .body!.pipeThrough(new TextDecoderStream())
+      .getReader();
+    let buffer = "";
+    return async function event(type: string) {
+      while (true) {
+        if (!buffer.includes("\n\n")) {
+          const part = await stream.read();
+          assert(!part.done);
+          buffer += part.value;
+          continue;
+        }
+        const idx = buffer.indexOf("\n\n");
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        if (block.startsWith("event: " + type + "\n"))
+          return JSON.parse(block.split("data: ")[1]!);
+      }
+    };
+  }
+  const device = "device-one-001",
+    second = "device-two-002";
+  const here = await live(a, device),
+    there = await live(b, second),
+    other = await live(c, "device-other");
+  assert.equal((await there("live")).devices.length, 2);
+  assert.equal((await other("live")).devices.length, 1);
+  const state = {
+    track: tracks[0],
+    queue: tracks,
+    position: 12,
+    playing: true,
+    volume: 53,
+    speed: 1,
+    sleep: 0,
+    suggestions: false,
+    repeat: 0,
+    shuffle: false,
+  };
+  await call("control", a, { type: "report", device, state });
+  assert.equal((await there("live")).playback.position, 12);
+  await call("control", b, {
+    type: "control",
+    device: second,
+    change: { playing: false },
+  });
+  assert.equal((await here("command")).playing, false);
+  await call(
+    "control",
+    c,
+    { type: "control", device: second, change: { playing: false } },
+    409,
+  );
+  await call("control", b, {
+    type: "transfer",
+    device: second,
+    target: second,
+    state,
+  });
+  assert.equal((await there("command")).track.id, state.track?.id);
+  await call("messages", a, {
+    recipient: "chris",
+    text: "🎧",
+    track: tracks[0],
+    sticker: "fire",
+  });
+  assert.equal((await other("message")).sticker, "fire");
+  assert.equal((await call("messages?with=alice", c)).data[0].text, "🎧");
+  await query("UPDATE users SET admin=1 WHERE id=?", alice.user.id);
+  await call("admin", a, { id: chris.user.id, disabled: true });
+  await call("contacts", c, undefined, 401);
+  await call("logout", b, { all: true });
+  await call("admin", a, undefined, 401);
+});

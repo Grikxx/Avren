@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+tools="${BUILD_TOOLS:-${ANDROID_HOME:-}/build-tools/35.0.0}"
+android="${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}"
+out=../../release/android
+work=$(mktemp -d)
+mkdir -p "$out" "$work/classes" "$work/res/drawable-nodpi" "$work/dex"
+cp ../desktop/icon.png "$work/res/drawable-nodpi/"
+cp -R res/xml "$work/res/"
+"$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
+"$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml -o "$work/base.apk" "$work/resources.zip"
+javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java
+jar cf "$work/classes.jar" -C "$work/classes" .
+"$tools/d8" --min-api 26 --lib "$android" --output "$work/dex" "$work/classes.jar"
+jar uf "$work/base.apk" -C "$work/dex" classes.dex
+"$tools/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
+if [[ -z "${AVREN_KEYSTORE:-}" ]]; then
+  export AVREN_KEYSTORE="$out/dev.keystore" AVREN_STORE_PASS=android
+  if [[ ! -f "$AVREN_KEYSTORE" ]]; then
+    keytool -genkeypair -keystore "$AVREN_KEYSTORE" -alias avren -storepass:env AVREN_STORE_PASS -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=Avren local testing"
+  fi
+  file="$out/Avren-0.1.0-dev.apk"
+else
+  file="$out/Avren-0.1.0.apk"
+fi
+"$tools/apksigner" sign --ks "$AVREN_KEYSTORE" --ks-pass env:AVREN_STORE_PASS --out "$file" "$work/aligned.apk"
+"$tools/apksigner" verify --verbose "$file"
+echo "$file"

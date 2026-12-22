@@ -113,10 +113,10 @@ export default function AlbumCard({
           onClick={handlePlay}
           className={cn(
             "absolute bottom-2 right-2 flex items-center justify-center",
-            "h-11 w-11 rounded-full bg-emerald-500 text-black shadow-xl",
+            "h-11 w-11 rounded-full bg-primary text-primary-foreground shadow-xl shadow-primary/30",
             "transition-all duration-300 ease-out",
-            "hover:scale-105 hover:bg-emerald-400 active:scale-95",
-            "focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-black",
+            "hover:scale-105 hover:bg-primary/90 active:scale-95",
+            "focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2",
             hovered || isPlaying
               ? "opacity-100 translate-y-0"
               : "opacity-0 translate-y-2 pointer-events-none group-focus-within/card:opacity-100 group-focus-within/card:translate-y-0 group-focus-within/card:pointer-events-auto"
@@ -138,7 +138,7 @@ export default function AlbumCard({
             e.stopPropagation();
             onNameClick?.(e);
           }}
-          className="text-left text-sm font-semibold text-white truncate hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/50 rounded-sm"
+          className="text-left text-sm font-semibold text-foreground truncate hover:text-primary transition-colors underline-offset-2 focus:outline-none rounded-sm"
           title={name}
         >
           {name}
@@ -151,7 +151,7 @@ export default function AlbumCard({
               e.stopPropagation();
               onArtistClick?.(e);
             }}
-            className="text-left text-xs text-white/60 truncate hover:text-white/90 hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/50 rounded-sm"
+            className="text-left text-xs text-muted-foreground truncate hover:text-foreground transition-colors underline-offset-2 focus:outline-none rounded-sm"
             title={artist}
           >
             {artist}
@@ -159,7 +159,7 @@ export default function AlbumCard({
         )}
 
         {description && (
-          <p className="text-xs text-white/40 truncate" title={description}>
+          <p className="text-xs text-muted-foreground/60 truncate" title={description}>
             {description}
           </p>
         )}

@@ -1,0 +1,9 @@
+{
+  "name": "Avren Music",
+  "short_name": "Avren",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#101012",
+  "background_color": "#101012",
+  "icons": [{"src":"/icon.png","sizes":"512x512","type":"image/png"}]
+}

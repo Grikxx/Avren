@@ -2,11 +2,17 @@
   "name": "Avren",
   "private": true,
   "scripts": {
-    "build": "turbo run build",
-    "dev": "turbo run dev",
-    "lint": "turbo run lint",
+    "setup": "npx --yes pnpm@9.0.0 install --frozen-lockfile && node scripts/setup-audio.mjs",
+    "start": "node scripts/start.cjs",
+    "test": "npm --prefix apps/api test",
+    "admin": "npm --prefix apps/api run admin --",
+    "package:desktop": "npm --prefix packaging/desktop run build",
+    "package:android": "bash packaging/android/build.sh",
+    "build": "npm --prefix apps/api run build && npm --prefix apps/web run build && node scripts/offline.cjs",
+    "dev": "node scripts/dev.mjs",
+    "lint": "npm --prefix apps/web run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
-    "check-types": "turbo run check-types"
+    "check-types": "npm --prefix apps/api run check-types && npm --prefix apps/web run check-types"
   },
   "devDependencies": {
     "prettier": "^3.7.4",
@@ -15,6 +21,6 @@
   },
   "packageManager": "pnpm@9.0.0",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.12"
   }
 }

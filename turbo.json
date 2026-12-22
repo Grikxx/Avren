@@ -1,6 +1,7 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
   "ui": "tui",
+  "globalEnv": ["NODE_ENV", "AVREN_API_PORT"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

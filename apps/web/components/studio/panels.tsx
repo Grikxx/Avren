@@ -1,0 +1,451 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  Heart,
+  ListPlus,
+  LogOut,
+  MessageCircle,
+  MonitorSpeaker,
+  Plus,
+  Shield,
+  X,
+  SquarePlay,
+} from "lucide-react";
+import { useStudio, themes } from "@/lib/studio";
+import { api, message, type Account } from "@/lib/api";
+import { Artists, Backups, Lyrics, Queue, Stats } from "./extras";
+import "./extras.css";
+import { SoundPanel } from "./sound";
+import { YouTubeImport } from "./youtube-import";
+import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
+
+function Auth() {
+  const { load, open, account } = useStudio();
+  const [newUser, register] = useState(false);
+  const [error, fail] = useState("");
+  const [pending, wait] = useState(false);
+  return (
+    <form
+      className="stack"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        wait(true);
+        fail("");
+        try {
+          const data = await api<Account>(
+            newUser ? "register" : "login",
+            Object.fromEntries(new FormData(e.currentTarget)),
+          );
+          load(data);
+          open("");
+        } catch (err) {
+          fail(message(err));
+        } finally {
+          wait(false);
+        }
+      }}
+    >
+      <h2>{newUser ? "Create account" : "Sign in to Avren"}</h2>
+      <p>Keep your library, messages and playback together across devices.</p>
+      <label>
+        Username
+        <input
+          required
+          name="name"
+          autoComplete="username"
+          pattern="[a-zA-Z0-9_]{3,24}"
+          placeholder="3–24 letters, numbers or _"
+        />
+      </label>
+      <label>
+        Password
+        <input
+          type="password"
+          minLength={10}
+          maxLength={128}
+          name="password"
+          autoComplete={newUser ? "new-password" : "current-password"}
+          placeholder="At least 10 characters"
+          required
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button className="primary" disabled={pending}>
+        {pending ? "Please wait…" : newUser ? "Create account" : "Sign in"}
+      </button>
+      {account.registration && (
+        <button
+          type="button"
+          className="text-btn"
+          onClick={() => {
+            register(!newUser);
+            fail("");
+          }}
+        >
+          {newUser ? "Already registered? Sign in" : "Create an account"}
+        </button>
+      )}
+    </form>
+  );
+}
+function Settings() {
+  const {
+    incognito,
+    setIncognito,
+    motion,
+    animate,
+    user,
+    open,
+    appearance,
+    theme,
+    navigate,
+    notify,
+  } = useStudio();
+  return (
+    <div className="stack">
+      <h2>Settings</h2>
+      <h4>Appearance</h4>
+      <div className="swatches">
+        {themes.map((t) => (
+          <button
+            key={t}
+            className={t}
+            aria-pressed={theme === t}
+            onClick={() => appearance(t)}
+          >
+            <span>{theme === t && <Check size={17} />}</span>
+            {t}
+          </button>
+        ))}
+      </div>
+      <button
+        className="action suggest-toggle motion-toggle"
+        role="switch"
+        aria-checked={motion}
+        onClick={() => animate(!motion)}
+      >
+        Animations
+        <span />
+      </button>
+      <button
+        className="action suggest-toggle motion-toggle"
+        role="switch"
+        aria-checked={incognito}
+        onClick={() => setIncognito(!incognito)}
+      >
+        Pause history
+        <span />
+      </button>
+      <button className="action" onClick={() => open("backup")}>
+        <ArrowDownToLine />
+        Import and export
+      </button>
+      <h4>{user ? "@" + user.name : "Account"}</h4>
+      {!user && (
+        <button className="primary" onClick={() => open("account")}>
+          Sign in
+        </button>
+      )}
+      <button className="action" onClick={() => open("devices")}>
+        <MonitorSpeaker />
+        Playback devices
+      </button>
+      {user?.admin && (
+        <button className="action" onClick={() => navigate("admin")}>
+          <Shield />
+          Admin
+        </button>
+      )}
+      {user && (
+        <>
+          {[false, true].map((all) => (
+            <button
+              className="action"
+              key={String(all)}
+              onClick={() => {
+                localStorage.removeItem("avren-local-owner");
+                api("logout", { all })
+                  .then(() => location.reload())
+                  .catch((e) => notify(message(e)));
+              }}
+            >
+              <LogOut />
+              Sign out {all ? "everywhere" : ""}
+            </button>
+          ))}
+        </>
+      )}
+      <p>
+        Playback via{" "}
+        <a href="https://www.youtube.com" rel="noreferrer" target="_blank">
+          YouTube
+        </a>
+        .{" "}
+        <a
+          href="https://www.youtube.com/t/terms"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Terms
+        </a>{" "}
+        ·{" "}
+        <a
+          href="https://policies.google.com/privacy"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Privacy
+        </a>
+      </p>
+    </div>
+  );
+}
+function Choices() {
+  const {
+    panel,
+    open,
+    selected: t,
+    library,
+    update,
+    navigate,
+    music,
+    like,
+    share,
+    notify,
+  } = useStudio();
+  if (panel === "new")
+    return (
+      <form
+        className="stack"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const name = String(new FormData(e.currentTarget).get("name")).trim();
+          if (!name) return;
+          const id = "list-" + Date.now();
+          if (
+            !(await update({
+              ...library,
+              playlists: [
+                { name, id, tracks: t ? [t] : [] },
+                ...library.playlists,
+              ],
+            }))
+          )
+            return;
+          navigate(id);
+        }}
+      >
+        <h2>New playlist</h2>
+        <label>
+          Playlist name
+          <input
+            name="name"
+            placeholder="Give it a name"
+            maxLength={50}
+            required
+          />
+        </label>
+        <button className="primary">Create playlist</button>
+      </form>
+    );
+  if (!t) return null;
+  if (panel === "add")
+    return (
+      <>
+        <h2>Add to playlist</h2>
+        <button className="action" onClick={() => open("new")}>
+          <Plus /> New playlist
+        </button>
+        {library.playlists.map((p) => (
+          <button
+            className="action"
+            key={p.id}
+            onClick={() => {
+              if (!p.tracks.some((i) => i.id === t.id))
+                update({
+                  ...library,
+                  playlists: library.playlists.map((i) =>
+                    p === i ? { ...i, tracks: [...i.tracks, t] } : i,
+                  ),
+                });
+              open("");
+              notify("Saved to " + p.name);
+            }}
+          >
+            <ListPlus />
+            {p.name}
+          </button>
+        ))}
+      </>
+    );
+  return (
+    <>
+      <div className="track-info">
+        <img className="now-art" src={t.coverUrl} alt="" />
+        <span className="labels">
+          <b>{t.title}</b>
+          <small>{t.artist}</small>
+        </span>
+      </div>
+      <button
+        className="action"
+        onClick={() => {
+          like(t);
+          open("");
+        }}
+      >
+        <Heart />
+        {library.likes.some((i) => i.id === t.id)
+          ? "Remove from liked songs"
+          : "Like song"}
+      </button>
+      <button
+        className="action"
+        onClick={() => {
+          music.playNext(t);
+          open("");
+        }}
+      >
+        <ListStart />
+        Play next
+      </button>
+      <button
+        className="action"
+        onClick={() => {
+          music.enqueue(t);
+          open("");
+        }}
+      >
+        <ListPlus />
+        Add to queue
+      </button>
+      <button className="action" onClick={() => open("add")}>
+        <Plus />
+        Add to playlist
+      </button>
+      <button
+        className="action"
+        onClick={() => {
+          const followed = library.artists ?? [];
+          update({
+            ...library,
+            artists: followed.includes(t.artist)
+              ? followed.filter((a) => a !== t.artist)
+              : [t.artist, ...followed],
+          });
+          open("");
+        }}
+      >
+        <UserPlus />
+        {library.artists?.includes(t.artist) ? "Unfollow" : "Follow"} {t.artist}
+      </button>
+      <button
+        className="action"
+        onClick={() => {
+          navigator.clipboard
+            .writeText("https://youtu.be/" + t.id)
+            .then(() => notify("Link copied"))
+            .catch(() => notify("Clipboard unavailable"));
+          open("");
+        }}
+      >
+        <Library />
+        Copy song link
+      </button>
+      <button className="action" onClick={() => share(t)}>
+        <MessageCircle />
+        Send in messages
+      </button>
+      <a
+        className="action"
+        href={"https://www.youtube.com/watch?v=" + t.id}
+        rel="noreferrer"
+        target="_blank"
+      >
+        <SquarePlay />
+        Open on YouTube
+      </a>
+    </>
+  );
+}
+function Devices() {
+  const { music, user, open } = useStudio();
+  return (
+    <>
+      <h2>Playback devices</h2>
+      <p>
+        Control music on the device playing it, or move playback to another open
+        Avren window.
+      </p>
+      {!user && (
+        <button className="primary" onClick={() => open("account")}>
+          Sign in to connect
+        </button>
+      )}
+      {user && !music.live.devices.length && <p>Connecting…</p>}
+      {music.live.devices.map((d) => (
+        <button
+          className="action"
+          key={d.id}
+          onClick={() => {
+            music.transfer(d.id);
+            open("");
+          }}
+        >
+          <MonitorSpeaker />
+          {d.label}
+          {d.id === music.device ? " · This device" : ""}
+          {d.id === music.live.active && <Check className="accent" />}
+        </button>
+      ))}
+    </>
+  );
+}
+
+export function Panels() {
+  const { panel, open } = useStudio();
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (panel) ref.current?.showModal();
+    else ref.current?.close();
+  }, [panel]);
+  return (
+    <dialog
+      ref={ref}
+      onCancel={() => open("")}
+      aria-label={panel}
+      onClick={(e) => {
+        if (e.target === ref.current) open("");
+      }}
+    >
+      <div className="panel" key={panel}>
+        <button className="dismiss" title="Close" onClick={() => open("")}>
+          <X size={19} />
+        </button>
+        {panel === "sound" ? (
+          <SoundPanel />
+        ) : panel === "import" ? (
+          <YouTubeImport />
+        ) : panel === "account" ? (
+          <Auth />
+        ) : panel === "settings" ? (
+          <Settings />
+        ) : panel === "devices" ? (
+          <Devices />
+        ) : panel === "queue" ? (
+          <Queue />
+        ) : panel === "lyrics" ? (
+          <Lyrics />
+        ) : panel === "stats" ? (
+          <Stats />
+        ) : panel === "artists" ? (
+          <Artists />
+        ) : panel === "backup" ? (
+          <Backups />
+        ) : panel ? (
+          <Choices />
+        ) : null}
+      </div>
+    </dialog>
+  );
+}

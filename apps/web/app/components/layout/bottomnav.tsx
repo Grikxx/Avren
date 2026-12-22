@@ -50,6 +50,8 @@ export function BottomNav({
     return () => window.removeEventListener("resize", handleResize);
   }, [handleResize]);
 
+  if (!show) return null;
+
   return (
     <div className="flex justify-center w-full">
       <motion.nav

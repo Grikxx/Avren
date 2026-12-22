@@ -1,0 +1,137 @@
+import { createClient, type InValue } from "@libsql/client";
+import { randomBytes, createHash, scrypt, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { z } from "zod";
+
+const envFile = resolve(__dirname, "../.env");
+if (process.env.NODE_ENV !== "test" && existsSync(envFile))
+  process.loadEnvFile(envFile);
+export const production = process.env.NODE_ENV === "production";
+const directory = resolve(
+  process.env.AVREN_DATA_DIR || resolve(__dirname, "../.avren"),
+);
+mkdirSync(directory, { recursive: true, mode: 0o700 });
+export const db = createClient({
+  url:
+    process.env.TURSO_DATABASE_URL || "file:" + resolve(directory, "avren.db"),
+  authToken: process.env.TURSO_AUTH_TOKEN,
+});
+export const query = (sql: string, ...args: InValue[]) =>
+  db.execute({ sql, args });
+export const one = async (sql: string, ...args: InValue[]) =>
+  (await query(sql, ...args)).rows[0];
+
+export async function initialize() {
+  await db.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS users(
+      id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL,
+      admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0,
+      library TEXT NOT NULL DEFAULT '{"likes":[],"history":[],"playlists":[]}'
+    );
+    CREATE TABLE IF NOT EXISTS sessions(
+      digest TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_owner ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS settings(
+      id INTEGER PRIMARY KEY CHECK(id=1), registration INTEGER DEFAULT 1, notice TEXT DEFAULT ''
+    );
+    INSERT OR IGNORE INTO settings(id) VALUES(1);
+    CREATE TABLE IF NOT EXISTS messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, recipient TEXT NOT NULL,
+      sent INTEGER NOT NULL, text TEXT NOT NULL, track TEXT, sticker TEXT
+    );
+    CREATE INDEX IF NOT EXISTS conversation ON messages(author,recipient,id);
+    CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,id);
+  `);
+  // Remove the retired credential field from databases created by the early preview.
+  const columns = await query("PRAGMA table_info(users)");
+  if (columns.rows.some((row) => row.name === "api_key")) {
+    await db.executeMultiple(
+      "PRAGMA secure_delete=ON; ALTER TABLE users DROP COLUMN api_key;",
+    );
+  }
+  await query("DELETE FROM sessions WHERE expires <= ?", Date.now());
+}
+
+export class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+export const random = () => randomBytes(32).toString("base64url");
+export async function passwordHash(value: string, existing?: string) {
+  const salt = existing?.split(".")[0] || randomBytes(16).toString("hex");
+  const hash = await new Promise<Buffer>((resolve, reject) =>
+    scrypt(
+      value,
+      salt,
+      64,
+      { N: 131072, r: 8, p: 1, maxmem: 160 * 1024 * 1024 },
+      (error, key) => (error ? reject(error) : resolve(key)),
+    ),
+  );
+  const record = salt + "." + hash.toString("hex");
+  if (existing && !timingSafeEqual(Buffer.from(existing), Buffer.from(record)))
+    throw new HttpError(401, "Invalid username or password.");
+  return record;
+}
+export const name = z
+  .string()
+  .trim()
+  .regex(/^[a-zA-Z0-9_]{3,24}$/);
+export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
+export const track = z.object({
+  id: videoId,
+  title: z.string().trim().min(1).max(200),
+  artist: z.string().trim().min(1).max(120),
+  coverUrl: z
+    .string()
+    .regex(
+      /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg)$/,
+    ),
+  duration: z.number().min(0).max(864000),
+});
+export const library = z.object({
+  artists: z.array(z.string().max(120)).max(100).optional(),
+  listens: z
+    .array(
+      track
+        .pick({ id: true, artist: true, title: true })
+        .extend({ at: z.int().min(0) }),
+    )
+    .max(500)
+    .optional(),
+  likes: z.array(track).max(500),
+  history: z.array(track).max(40),
+  playlists: z
+    .array(
+      z.object({
+        id: z.string().regex(/^list-\d{10,16}$/),
+        name: z.string().trim().min(1).max(50),
+        source: z
+          .string()
+          .regex(/^[\w-]{10,90}$/)
+          .optional(),
+        tracks: z.array(track).max(500),
+      }),
+    )
+    .max(32),
+});
+export const playback = z.object({
+  speed: z.number().min(0.25).max(2),
+  sleep: z.number().min(-1).max(9999999999999),
+  track,
+  queue: z.array(track).min(1).max(500),
+  position: z.number().min(0).max(864000),
+  volume: z.number().min(0).max(100),
+  playing: z.boolean(),
+  repeat: z.int().min(0).max(2),
+  shuffle: z.boolean(),
+  suggestions: z.boolean(),
+});

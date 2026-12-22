@@ -1,83 +1,126 @@
 "use client";
-import { SearchForm } from "@/components/search-form";
+
 import Link from "next/link";
+import { SearchForm } from "@/components/search-form";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { useSidebar } from "@/components/ui/sidebar";
-import { PanelLeftIcon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { useMusicPlayer } from "@/lib/music-context";
+import {
+  PanelLeftIcon,
+  Laptop,
+  Bell,
+  Radio,
+  Music,
+} from "lucide-react";
 
 export function SiteHeader() {
   const { toggleSidebar } = useSidebar();
+  const { currentTrack, isPlaying, activeDevice, setIsDrawerOpen } = useMusicPlayer();
 
   return (
-    <header className="sticky top-0 z-50 flex w-full items-center border-b bg-background">
-      <div className="flex h-(--header-height) w-full items-center gap-2 px-4">
-        <Button
-          className="h-8 w-8"
-          variant="ghost"
-          size="icon"
-          onClick={toggleSidebar}
-        >
-          <PanelLeftIcon />
-        </Button>
-        <Separator
-          orientation="vertical"
-          className="mr-2 data-vertical:h-4 data-vertical:self-auto"
-        />
-        <Link href="/" className="flex items-center gap-2">
-        <svg
-          width="66.000000pt"
-          height="45.000000pt"
-          viewBox="0 0 600.000000 326.000000"
-          preserveAspectRatio="xMidYMid meet"
-        >
-          <g
-            transform="translate(0.000000,326.000000) scale(0.066667,-0.066667)"
-            stroke="none"
-            className="fill-primary"
+    <header className="sticky top-0 z-40 flex w-full items-center border-b border-border/40 bg-background/90 backdrop-blur-xl">
+      <div className="flex h-(--header-height) w-full items-center justify-between gap-3 px-4">
+        {/* Left: Sidebar Toggle + Avren Brand */}
+        <div className="flex items-center gap-3">
+          <Button
+            className="h-8 w-8 rounded-lg"
+            variant="ghost"
+            size="icon"
+            onClick={toggleSidebar}
           >
-            <path
-              d="M2019 4138 c-993 -201 -1582 -2303 -763 -2718 280 -142 673 -37 862
-                231 105 149 107 132 17 -195 -123 -452 -259 -595 -588 -616 -204 -13 -256 -78
-                -156 -196 167 -199 579 -143 806 108 166 185 225 369 338 1047 26 152 64 358
-                85 457 51 239 59 352 30 392 -77 103 -623 -49 -726 -202 -100 -148 2 -225 236
-                -181 105 20 105 23 14 -138 -287 -502 -648 -555 -767 -112 -193 718 266 1787
-                799 1862 258 35 262 -374 6 -653 -117 -126 -87 -223 75 -247 258 -39 459 235
-                463 631 3 405 -292 620 -731 530z"
-            />
-            <path
-              d="M4914 3836 c-41 -36 -35 -8 -242 -1238 -80 -474 -170 -688 -349 -829
-                -183 -144 -182 83 4 743 107 379 95 429 -114 441 -151 8 -177 -22 -221 -260
-                -19 -99 -47 -251 -64 -338 -56 -296 -258 -630 -382 -630 -89 0 -78 92 60 523
-                160 496 141 546 -208 549 l-195 2 5 85 c11 187 -187 241 -317 88 -75 -89 -72
-                -206 8 -297 l46 -52 -24 -70 c-12 -39 -61 -162 -107 -273 -89 -216 -97 -254
-                -60 -291 81 -82 145 -8 306 357 l98 220 82 -9 c104 -12 100 -4 56 -115 -141
-                -352 -197 -723 -128 -851 126 -235 475 -156 645 145 58 102 64 100 65 -22 2
-                -332 368 -335 593 -5 55 80 84 98 68 42 -61 -223 20 -345 198 -297 87 24 103
-                57 131 271 35 278 77 436 153 590 140 279 407 480 399 300 -5 -122 -99 -239
-                -310 -386 -141 -100 -159 -165 -99 -364 187 -613 757 -651 1177 -79 67 91 77
-                89 118 -24 184 -508 698 -474 1099 72 67 91 66 91 106 -40 127 -419 481 -479
-                746 -126 170 225 94 368 -89 169 -166 -180 -258 -121 -398 252 l-32 86 102
-                116 c440 502 521 696 290 693 -120 -1 -148 -24 -231 -186 -96 -189 -203 -368
-                -220 -368 -15 0 -17 9 -50 203 -52 305 -78 343 -231 343 -133 1 -193 -30 -207
-                -106 -10 -52 131 -596 177 -684 31 -61 -324 -420 -463 -467 -130 -44 -199 21
-                -320 305 l-64 149 133 160 c442 531 496 702 208 659 -94 -14 -115 -37 -203
-                -216 -82 -168 -200 -361 -221 -361 -7 0 -21 64 -31 142 -41 313 -86 406 -201
-                421 -303 38 -335 -199 -95 -706 l67 -141 -107 -129 c-314 -378 -529 -393 -722
-                -48 -68 121 -68 118 17 160 338 163 515 483 397 716 -130 254 -444 177 -672
-                -167 -30 -45 -60 -80 -65 -76 -6 4 43 271 108 595 66 330 114 603 109 623 -18
-                73 -257 96 -329 31z"
-            />
-            <path
-              d="M4278 3585 c-168 -40 -233 -257 -111 -378 124 -125 363 -58 406 113
-                46 184 -97 312 -295 265z"
-            />
-          </g>
-        </svg>
-        </Link>
+            <PanelLeftIcon className="size-4" />
+          </Button>
 
-        <SearchForm className="w-full hidden md:block md:ml-auto md:w-auto" />
+          <Separator
+            orientation="vertical"
+            className="h-4 self-center opacity-50"
+          />
+
+          <Link href="/" className="flex items-center gap-2.5 group">
+            <div className="size-7 rounded-lg bg-primary/20 border border-primary/40 flex items-center justify-center text-primary group-hover:scale-105 transition-transform shadow-xs">
+              <Music className="size-4" />
+            </div>
+            <div className="flex flex-col">
+              <span className="font-extrabold tracking-tight text-base text-foreground flex items-center gap-1.5 leading-none">
+                AVREN
+                <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+              </span>
+              <span className="text-[10px] text-muted-foreground font-mono tracking-wider">
+                AUDIO // SOCIAL
+              </span>
+            </div>
+          </Link>
+        </div>
+
+        {/* Center: Search Bar */}
+        <div className="flex-1 max-w-md hidden md:block">
+          <SearchForm className="w-full" />
+        </div>
+
+        {/* Right: Multi-Platform Device status + Actions */}
+        <div className="flex items-center gap-2">
+          {/* Active Music Mini-Indicator (If playing) */}
+          {currentTrack && (
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/25 text-xs text-primary hover:bg-primary/20 transition-all cursor-pointer"
+            >
+              <span className="flex items-center gap-0.5">
+                {[12, 18, 14].map((h, i) => (
+                  <span
+                    key={i}
+                    className="w-1 bg-primary rounded-full animate-pulse"
+                    style={{
+                      height: isPlaying ? `${h}px` : "6px",
+                      animationDelay: `${i * 150}ms`,
+                    }}
+                  />
+                ))}
+              </span>
+              <span className="font-medium truncate max-w-[140px]">
+                {currentTrack.title}
+              </span>
+            </button>
+          )}
+
+          {/* Multi-Platform Device Badge */}
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border/60 bg-card/60 text-xs text-muted-foreground">
+            <Laptop className="size-3.5 text-primary" />
+            <span className="font-mono text-[11px]">{activeDevice.split(" ")[0]}</span>
+            <span className="size-1.5 rounded-full bg-emerald-500" />
+          </div>
+
+          {/* Social Notifications */}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 rounded-full relative"
+            title="Notifications"
+          >
+            <Bell className="size-4" />
+            <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-primary ring-2 ring-background" />
+          </Button>
+
+          {/* Jam Room Quick Action */}
+          <Button
+            size="sm"
+            variant="outline"
+            className="rounded-full h-8 px-3 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10 hidden sm:inline-flex"
+            onClick={() => window.location.href = "/chat"}
+          >
+            <Radio className="size-3.5 animate-pulse text-emerald-400" />
+            <span>Join Jam</span>
+            <Badge variant="live" className="text-[8px] px-1 py-0">
+              3 LIVE
+            </Badge>
+          </Button>
+        </div>
       </div>
     </header>
   );
 }
+
+export default SiteHeader;
