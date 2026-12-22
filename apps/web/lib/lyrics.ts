@@ -1,10 +1,13 @@
+import { cleanCredits, mainArtist, normalized } from "./credits";
+
 export type Match = {
   id: number;
   trackName: string;
   artistName: string;
-  albumName?: string;
-  duration?: number;
+  albumName?: string | null;
+  duration?: number | null;
   synced: boolean;
+  wordSync?: boolean;
   instrumental: boolean;
   text: string;
 };
@@ -16,8 +19,45 @@ export function rankLyrics(matches: Match[], seconds: number) {
     (a, b) =>
       Number(distance(a) > 3) - Number(distance(b) > 3) ||
       Number(b.synced) - Number(a.synced) ||
+      Number(!!b.wordSync) - Number(!!a.wordSync) ||
       distance(a) - distance(b),
   );
+}
+
+export function lyricQuery(track: { title: string; artist: string }) {
+  const { artist, title } = cleanCredits(track);
+  return {
+    artist: mainArtist(artist) || track.artist,
+    title: title || track.title,
+  };
+}
+
+// Never apply the timings from a different version based on search order alone.
+export function matchLyrics(
+  matches: Match[],
+  track: { title: string; artist: string; duration: number },
+) {
+  const wanted = lyricQuery(track);
+  const title = normalized(wanted.title);
+  const artist = normalized(wanted.artist);
+  if (!title || !artist) return;
+  const exact = matches.filter((m) => {
+    const candidate = lyricQuery({ title: m.trackName, artist: m.artistName });
+    return (
+      normalized(candidate.title) === title &&
+      normalized(candidate.artist) === artist &&
+      (m.instrumental || !!m.text.trim()) &&
+      (!track.duration ||
+        !m.duration ||
+        Math.abs(m.duration - track.duration) <= 4)
+    );
+  });
+  const ranked = rankLyrics(exact, track.duration);
+  if (!track.duration) {
+    const lengths = ranked.flatMap((m) => (m.duration ? [m.duration] : []));
+    if (Math.max(...lengths) - Math.min(...lengths) > 4) return;
+  }
+  return ranked[0];
 }
 
 type Word = { at: number; text: string };

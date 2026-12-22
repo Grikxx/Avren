@@ -27,6 +27,9 @@ import { streamAudio } from "./audio";
 import { broadcast, connect, control, revoke } from "./live";
 import {
   artistPage,
+  discover,
+  related,
+  youtubeLyrics,
   byId,
   playlist,
   sourceId,
@@ -60,6 +63,7 @@ app.use(
           "https://i.ytimg.com",
           "https://lh3.googleusercontent.com",
           "https://yt3.googleusercontent.com",
+          "https://yt3.ggpht.com",
         ],
         "frame-src": ["'none'"],
         "script-src": ["'self'", "'unsafe-inline'"],
@@ -202,6 +206,15 @@ api.post("/lyrics", limit(12), async (req, res) => {
   const abort = new AbortController();
   res.once("close", () => abort.abort());
   res.json(await lyrics(req.body, abort.signal));
+});
+api.post("/lyrics/youtube", limit(12), async (req, res) => {
+  res.json(await youtubeLyrics(videoId.parse(req.body?.id)));
+});
+api.post("/related", limit(30), async (req, res) => {
+  res.json(await related(videoId.parse(req.body?.id)));
+});
+api.post("/discover", limit(24), async (req, res) => {
+  res.json(await discover(videoId.parse(req.body?.id)));
 });
 api.post("/search", limit(45), async (req, res) => {
   const data = z

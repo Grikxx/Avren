@@ -2,7 +2,8 @@
   "name": "Avren",
   "private": true,
   "scripts": {
-    "setup": "npx --yes pnpm@9.0.0 install --frozen-lockfile && node scripts/setup-audio.mjs",
+    "setup": "npx --yes pnpm@9.0.0 install --frozen-lockfile && node scripts/setup-audio.mjs && npm run setup:spotify",
+    "setup:spotify": "playwright-core install chromium --only-shell",
     "start": "node scripts/start.cjs",
     "test:browser": "node scripts/check-player.cjs",
     "test": "npm --prefix apps/api test",

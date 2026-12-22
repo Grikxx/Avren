@@ -1,54 +1,221 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
+import { ListMusic, Music2, SlidersHorizontal, Search, X } from "lucide-react";
 import { api, message } from "@/lib/api";
-import { parseLyrics, rankLyrics, stamp, type Match } from "@/lib/lyrics";
+import { lyricQuery, rankLyrics, stamp, type Match } from "@/lib/lyrics";
+import { loadLyrics, type LyricSheet } from "@/lib/lyric-lookup";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
 import { time } from "@/lib/catalog";
-import { Search } from "lucide-react";
+import { Timeline, Transport, Recovery } from "./player";
+import { LyricLines } from "./lyric-lines";
+import "./lyrics.css";
 
 export function Lyrics() {
   const { music, owner } = useStudio();
   const id = "lyrics-" + owner + "-" + music.state.track.id;
-  return <LyricsEditor key={id} id={id} />;
+  return <LyricsScreen key={id} id={id} />;
 }
 
-function LyricsEditor({ id }: { id: string }) {
-  const { music, motion, open } = useStudio();
-  const { track, position } = music.state;
+function LyricsScreen({ id }: { id: string }) {
+  const { music, open, owner, incognito } = useStudio();
+  const { track } = music.state;
   const [saved, store] = useState(() => localStorage.getItem(id) || "");
-  const [text, write] = useState(saved);
-  const [edit, change] = useState(!saved);
-  const [offset, setOffset] = useState(
+  const [sheet, show] = useState<LyricSheet>();
+  const [editing, edit] = useState(false);
+  const [offset, adjust] = useState(
     () => Number(localStorage.getItem(id + "-offset")) || 0,
   );
-  const [matches, show] = useState<Match[]>([]);
+  const local = isLocal(track);
+  const text = saved || sheet?.text || "";
+  const [attempt, retry] = useState(0);
+  const { title, artist, duration, id: songId } = track;
+
+  useEffect(() => {
+    if (!songId || saved || editing || local) return;
+    const abort = new AbortController();
+    // Skip transient tracks while stepping through the queue.
+    const timer = setTimeout(() => {
+      void loadLyrics(
+        { title, artist, duration, id: songId },
+        owner,
+        incognito,
+        abort.signal,
+      )
+        .then((next) => {
+          if (!abort.signal.aborted) show(next);
+        })
+        .catch((err) => {
+          if (!abort.signal.aborted) show({ text: "", notice: message(err) });
+        });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [
+    songId,
+    artist,
+    title,
+    duration,
+    owner,
+    saved,
+    editing,
+    local,
+    incognito,
+    attempt,
+  ]);
+
+  return (
+    <div className="lyric-view">
+      <img key={songId} className="lyric-wash" alt="" src={track.coverUrl} />
+      <div className="lyric-layout">
+        <div className="lyric-record">
+          <header className="lyric-heading">
+            <img alt="" src={track.coverUrl} />
+            <div className="labels">
+              <b dir="auto">{title}</b>
+              <small dir="auto">{artist}</small>
+            </div>
+          </header>
+          <div className="lyric-controls">
+            <Recovery />
+            <Timeline />
+            <Transport />
+          </div>
+        </div>
+        <div className="lyric-actions">
+          <button
+            title="Back to queue"
+            aria-label="Back to queue"
+            onClick={() => open("queue")}
+          >
+            <ListMusic />
+          </button>
+          <button
+            title="Edit lyrics"
+            aria-label="Edit lyrics"
+            aria-pressed={editing}
+            onClick={() => edit(!editing)}
+          >
+            <SlidersHorizontal />
+          </button>
+          <button title="Close" aria-label="Close" onClick={() => open("")}>
+            <X />
+          </button>
+        </div>
+        <section className="lyric-body" aria-label="Song lyrics">
+          {editing ? (
+            <LyricsEditor
+              initial={text}
+              alternatives={sheet?.alternatives}
+              saved={!!saved}
+              cancel={() => edit(false)}
+              offset={offset}
+              setOffset={(value) => {
+                localStorage.setItem(id + "-offset", String(value));
+                adjust(value);
+              }}
+              commit={(value) => {
+                if (value) localStorage.setItem(id, value);
+                else localStorage.removeItem(id);
+                store(value);
+                edit(false);
+              }}
+            />
+          ) : text ? (
+            <LyricLines
+              text={text}
+              offset={offset}
+              source={saved ? "On this device" : sheet?.source}
+            />
+          ) : (
+            <div className="lyric-empty">
+              <Music2 />
+              <h2 role="status">
+                {local
+                  ? "Add lyrics from your device"
+                  : sheet?.notice || "Finding lyrics…"}
+              </h2>
+              {(sheet || local) && (
+                <div className="compact">
+                  {!local && (
+                    <button
+                      onClick={() => {
+                        show(undefined);
+                        retry((n) => n + 1);
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                  <button onClick={() => edit(true)}>
+                    {local
+                      ? "Import LRC"
+                      : sheet?.alternatives?.length
+                        ? "Choose a version"
+                        : "Search or import"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function LyricsEditor({
+  initial,
+  alternatives,
+  saved,
+  commit,
+  cancel,
+  offset,
+  setOffset,
+}: {
+  initial: string;
+  alternatives?: Match[];
+  saved: boolean;
+  commit: (value: string) => void;
+  cancel: () => void;
+  offset: number;
+  setOffset: (n: number) => void;
+}) {
+  const { music } = useStudio();
+  const { track, position } = music.state;
+  const [text, write] = useState(initial);
+  const [matches, show] = useState<Match[]>(alternatives ?? []);
   const [status, tell] = useState("");
   const [pending, wait] = useState(false);
-  const [title, setTitle] = useState(track.title);
-  const [artist, setArtist] = useState(track.artist.replace(/ - Topic$/i, ""));
-  const active = useRef<HTMLButtonElement>(null);
+  const query = lyricQuery(track);
+  const [title, setTitle] = useState(query.title);
+  const [artist, setArtist] = useState(query.artist);
   const editor = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
-  const rows = useMemo(() => parseLyrics(edit ? "" : text), [text, edit]);
-  const now = position + offset;
-  const index = rows.reduce(
-    (a, l, i) => (l.at >= 0 && l.at <= now ? i : a),
-    -1,
-  );
   useEffect(() => () => request.current?.abort(), []);
-  useEffect(() => {
-    active.current?.scrollIntoView({
-      block: "center",
-      behavior: motion ? "smooth" : "instant",
-    });
-  }, [index, motion]);
-  async function find() {
+  async function find(youtube: boolean) {
     const abort = new AbortController();
     request.current = abort;
     wait(true);
     tell("");
     show([]);
     try {
+      if (youtube) {
+        const sheet = await api<LyricSheet>(
+          "lyrics/youtube",
+          { id: track.id },
+          abort.signal,
+        );
+        if (abort.signal.aborted) return;
+        write(sheet.text);
+        tell(
+          "From " +
+            sheet.source +
+            ". Save to keep these lyrics on this device.",
+        );
+        return;
+      }
       const list = await api<Match[]>(
         "lyrics",
         { artist, title },
@@ -66,13 +233,7 @@ function LyricsEditor({ id }: { id: string }) {
   }
   function save(value: string) {
     try {
-      if (value) localStorage.setItem(id, value);
-      else localStorage.removeItem(id);
-      store(value);
-      write(value);
-      change(!value);
-      show([]);
-      tell("");
+      commit(value);
     } catch {
       tell("Couldn’t save lyrics. Check device storage.");
     }
@@ -93,204 +254,173 @@ function LyricsEditor({ id }: { id: string }) {
       area.setSelectionRange(caret, caret);
     });
   }
+
   return (
-    <>
+    <div className="lyric-editor">
       <h2>Lyrics</h2>
-      <b>{track.title}</b>
-      {edit ? (
+      {!isLocal(track) && (
         <>
-          {!isLocal(track) && (
-            <>
-              <div className="compact">
+          <div className="compact">
+            <button
+              disabled={pending || !title.trim() || !artist.trim()}
+              onClick={() => find(false)}
+            >
+              <Search />
+              {pending ? "Searching…" : "Find lyrics"}
+            </button>
+            <button disabled={pending} onClick={() => find(true)}>
+              YouTube Music
+            </button>
+          </div>
+          <small>Find lyrics sends the artist and title to LRCLIB.</small>
+          <details>
+            <summary>Edit search</summary>
+            <div className="stack">
+              <input
+                value={title}
+                maxLength={200}
+                aria-label="Lyrics title"
+                onChange={(e) => setTitle(e.target.value)}
+              />
+              <input
+                value={artist}
+                maxLength={120}
+                aria-label="Lyrics artist"
+                onChange={(e) => setArtist(e.target.value)}
+              />
+            </div>
+          </details>
+          {!!matches.length && (
+            <div className="import-songs">
+              {matches.map((m) => (
                 <button
-                  disabled={pending || !title.trim() || !artist.trim()}
-                  onClick={find}
+                  key={m.id}
+                  className="action"
+                  onClick={() => {
+                    if (m.instrumental) {
+                      tell("This version is instrumental.");
+                      return;
+                    }
+                    write(m.text);
+                    show([]);
+                    tell(
+                      "From LRCLIB. Save to keep these lyrics on this device.",
+                    );
+                  }}
                 >
-                  <Search />
-                  {pending ? "Searching…" : "Find lyrics"}
-                </button>
-                <small>Artist and title go to LRCLIB.</small>
-              </div>
-              <details>
-                <summary>Edit search</summary>
-                <div className="stack">
-                  <input
-                    value={title}
-                    maxLength={200}
-                    aria-label="Lyrics title"
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                  <input
-                    value={artist}
-                    maxLength={120}
-                    aria-label="Lyrics artist"
-                    onChange={(e) => setArtist(e.target.value)}
-                  />
-                </div>
-              </details>
-              {!!matches.length && (
-                <div className="import-songs">
-                  {matches.map((m) => (
-                    <button
-                      key={m.id}
-                      className="action"
-                      onClick={() => {
-                        if (m.instrumental) {
-                          tell("This version is instrumental.");
-                          return;
-                        }
-                        write(m.text);
-                        show([]);
-                        tell(
-                          "From LRCLIB. Save to keep these lyrics on this device.",
-                        );
-                      }}
-                    >
-                      <span className="labels">
-                        <b>
-                          {m.trackName} · {m.duration ? time(m.duration) : "–"}
-                        </b>
-                        <small>
-                          {m.instrumental
-                            ? "Instrumental"
-                            : m.synced
-                              ? "Synced"
-                              : "Plain"}{" "}
-                          · {m.artistName} · {m.albumName}
-                        </small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-          {status && <p role="status">{status}</p>}
-          <textarea
-            ref={editor}
-            aria-label="Lyrics text"
-            className="field"
-            rows={7}
-            maxLength={40000}
-            value={text}
-            onChange={(e) => write(e.target.value)}
-            placeholder="[00:04.50] Paste lyrics or import an LRC file"
-          />
-          <div className="compact">
-            <button onClick={() => insert(false)}>
-              Stamp {time(position)}
-            </button>
-            <button onClick={() => insert(true)}>Stamp word</button>
-            <label>
-              Import LRC
-              <input
-                type="file"
-                hidden
-                accept=".lrc,.txt,text/plain"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  if (f.size > 120000)
-                    return tell("Choose a smaller text file.");
-                  const lyrics = await f.text();
-                  if (lyrics.length > 40000)
-                    return tell("Use at most 40,000 characters.");
-                  write(lyrics);
-                  tell("");
-                }}
-              />
-            </label>
-          </div>
-          <div className="compact">
-            <button disabled={!text.trim()} onClick={() => save(text)}>
-              Save
-            </button>
-            {saved && (
-              <button
-                onClick={() => {
-                  write(saved);
-                  change(false);
-                }}
-              >
-                Cancel
-              </button>
-            )}
-            <button
-              onClick={() => {
-                if (!saved || confirm("Delete these lyrics from this device?"))
-                  save("");
-              }}
-            >
-              Clear
-            </button>
-          </div>
-          <small>Saved on this device only.</small>
-        </>
-      ) : (
-        <>
-          <div className="lyric-lines">
-            {rows.map((l, i) => (
-              <button
-                key={i}
-                ref={i === index ? active : null}
-                disabled={l.at < 0}
-                className={i === index ? "accent" : ""}
-                onClick={() =>
-                  music.apply({
-                    position: Math.min(
-                      track.duration || Infinity,
-                      Math.max(0, l.at - offset),
-                    ),
-                  })
-                }
-              >
-                {i === index && l.words ? (
-                  <span>
-                    {l.words.map((word, j) => (
-                      <span key={j} className={now < word.at ? "upcoming" : ""}>
-                        {word.text}
-                      </span>
-                    ))}
+                  <span className="labels">
+                    <b>
+                      {m.trackName} · {m.duration ? time(m.duration) : "–"}
+                    </b>
+                    <small>
+                      {m.instrumental
+                        ? "Instrumental"
+                        : m.wordSync
+                          ? "Word sync"
+                          : m.synced
+                            ? "Synced"
+                            : "Plain"}{" "}
+                      · {m.artistName}
+                      {m.albumName && " · " + m.albumName}
+                    </small>
                   </span>
-                ) : (
-                  l.text || "♪"
-                )}
-              </button>
-            ))}
-          </div>
-          <div className="compact">
-            <button onClick={() => change(true)}>Edit</button>
-            <label>
-              Offset (s){" "}
-              <input
-                type="number"
-                step=".1"
-                value={offset}
-                onChange={(e) => {
-                  setOffset(+e.target.value);
-                  localStorage.setItem(id + "-offset", e.target.value);
-                }}
-              />
-            </label>
-            <button
-              onClick={() => {
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(
-                  new Blob([text], { type: "text/plain" }),
-                );
-                a.download = track.title + ".lrc";
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-              }}
-            >
-              Export
-            </button>
-          </div>
+                </button>
+              ))}
+            </div>
+          )}
         </>
       )}
-      <button className="text-btn" onClick={() => open("queue")}>
-        Back to queue
-      </button>
-    </>
+      {status && <p role="status">{status}</p>}
+      <textarea
+        ref={editor}
+        aria-label="Lyrics text"
+        className="field"
+        rows={7}
+        maxLength={40000}
+        value={text}
+        onChange={(e) => write(e.target.value)}
+        placeholder="[00:04.50] Paste lyrics or import an LRC file"
+      />
+      <div className="compact">
+        <button onClick={() => insert(false)}>Stamp {time(position)}</button>
+        <button onClick={() => insert(true)}>Stamp word</button>
+        <label>
+          Import LRC
+          <input
+            type="file"
+            hidden
+            accept=".lrc,.txt,text/plain"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              if (f.size > 120000) return tell("Choose a smaller text file.");
+              try {
+                const lyrics = await f.text();
+                if (lyrics.length > 40000)
+                  return tell("Use at most 40,000 characters.");
+                write(lyrics);
+                tell("");
+              } catch {
+                tell("Couldn’t read the lyrics file.");
+              }
+            }}
+          />
+        </label>
+      </div>
+      <div className="compact">
+        <button
+          className="primary"
+          disabled={!text.trim()}
+          onClick={() => save(text)}
+        >
+          Save
+        </button>
+
+        <button onClick={cancel}>Cancel</button>
+        <button onClick={() => write("")}>Clear</button>
+        {saved && (
+          <button
+            onClick={() => {
+              if (confirm("Remove the lyrics saved on this device?")) save("");
+            }}
+          >
+            Remove saved lyrics
+          </button>
+        )}
+      </div>
+      <div className="compact">
+        <label>
+          Offset (s)
+          <input
+            type="number"
+            step=".1"
+            defaultValue={offset}
+            onChange={(e) => {
+              try {
+                setOffset(Number(e.target.value));
+              } catch {
+                tell("Couldn’t save the offset. Check device storage.");
+              }
+            }}
+          />
+        </label>
+        {!!text && (
+          <button
+            onClick={() => {
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(
+                new Blob([text], { type: "text/plain" }),
+              );
+              a.download = track.title + ".lrc";
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            }}
+          >
+            Export
+          </button>
+        )}
+      </div>
+      <small>Saved on this device only.</small>
+    </div>
   );
 }

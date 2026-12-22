@@ -85,6 +85,7 @@ type Options = {
   ready: boolean;
   incognito: boolean;
   remember: (track: Track) => void;
+  feedback: (track: Track, value: "skipped" | "completed") => void;
   notify: (s: string) => void;
   findMusic: () => void;
   receive: (event: string, data: unknown) => void;
@@ -96,6 +97,7 @@ export function usePlayer({
   ready,
   incognito,
   remember,
+  feedback,
   notify,
   findMusic,
   receive,
@@ -289,6 +291,17 @@ export function usePlayer({
     if (!s.track.id) return findMusic();
     if (dir < 0 && s.position > 4) return apply({ position: 0, loop: null });
     const song = adjacent(s, dir, ended);
+    if (s.counted && !isLocal(s.track) && !incognito) {
+      if (ended) feedback(s.track, "completed");
+      else if (
+        dir > 0 &&
+        s.playing &&
+        s.position > 0 &&
+        s.position < Math.min(30, s.track.duration * 0.45) &&
+        song?.id !== s.track.id
+      )
+        feedback(s.track, "skipped");
+    }
     if (!song)
       return apply({
         playing: false,
@@ -358,7 +371,13 @@ export function usePlayer({
           ? old.track
           : { ...old.track, duration: seconds },
     };
-    if (old.playing && value > 0 && !isLocal(old.track) && !old.counted) {
+    if (
+      old.playing &&
+      value > 0 &&
+      !incognito &&
+      !isLocal(old.track) &&
+      !old.counted
+    ) {
       next.counted = true;
       remember(next.track);
     }

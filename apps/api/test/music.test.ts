@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tracks, lead, emptyLibrary, playlistId } from "../../web/lib/catalog";
 import { curves, filterTracks } from "../../web/lib/media-library";
-import { parseLyrics, stamp, rankLyrics } from "../../web/lib/lyrics";
+import {
+  parseLyrics,
+  stamp,
+  rankLyrics,
+  matchLyrics,
+  lyricQuery,
+} from "../../web/lib/lyrics";
 import {
   adjacent,
   playOrder,
@@ -13,7 +19,14 @@ import {
   snapshot,
   shuffled,
 } from "../../web/lib/playback";
-import { recommend } from "../../web/lib/recommend";
+import {
+  explore,
+  mixSeeds,
+  recommend,
+  replay,
+  rotationFor,
+  taste,
+} from "../../web/lib/recommend";
 import { topSongs } from "../../web/lib/listening";
 import type { Playback } from "../../web/lib/use-player";
 
@@ -93,6 +106,21 @@ test("public Spotify credits exclude previews, non-music and untrusted fields", 
   const other = { ...song, artist: "Water" };
   const live = { ...song, title: "Open Water (Live)" };
   assert.equal(rankSongs(song, [other, live]).matched, false);
+  assert.equal(rankSongs(song, [live]).suggested, false);
+  assert.equal(
+    rankSongs({ ...song, artist: "Echo Lake" }, [song]).suggested,
+    false,
+  );
+  const master = rankSongs({ ...song, title: "Open Water - 2015 Remaster" }, [
+    song,
+  ]);
+  assert.equal(master.matched, false);
+  assert.equal(master.suggested, true);
+  assert.equal(
+    rankSongs({ ...song, title: "Open Water (Deluxe Collection)" }, [song])
+      .matched,
+    true,
+  );
   assert.equal(rankSongs(song, [{ ...song, duration: 140 }]).matched, false);
   const best = rankSongs(song, [other, live, { ...song, artist: "ÉCHO" }]);
   assert.equal(best.choices[0]?.artist, "ÉCHO");
@@ -139,6 +167,78 @@ test("lyrics preserve plain text and sort repeated, offset and word timestamps",
   );
 });
 
+test("automatic lyrics keep distinct recordings separate and prefer word sync", () => {
+  const track = {
+    ...song,
+    title: "Echo – Open Water (Official Audio)",
+    artist: "Echo - Topic",
+  };
+  const match = {
+    id: 1,
+    artistName: song.artist,
+    trackName: song.title,
+    duration: 120,
+    synced: true,
+    instrumental: false,
+    text: "[00:01.50] Intro",
+  };
+  assert.deepEqual(lyricQuery(track), {
+    title: song.title,
+    artist: song.artist,
+  });
+  assert.equal(
+    lyricQuery({ ...track, title: "Defeat the Tide" }).title,
+    "Defeat the Tide",
+  );
+  assert.equal(
+    lyricQuery({ ...track, title: "Open Water (feat. Lake) (Live)" }).title,
+    "Open Water (Live)",
+  );
+  const other = [
+    { ...match, trackName: "Open Water (Live)" },
+    { ...match, artistName: "Another Echo" },
+    { ...match, duration: 132 },
+  ];
+  assert.equal(matchLyrics(other, track), undefined);
+  assert.equal(
+    matchLyrics([...other, match], { ...track, duration: 0 }),
+    undefined,
+  );
+  assert.equal(
+    matchLyrics([...other, match, { ...match, id: 2, wordSync: true }], track)
+      ?.id,
+    2,
+  );
+});
+
+test("provider word times round trip through enhanced LRC, falling back for inconsistent text", async () => {
+  const { enhancedLyrics } = await import("../src/lyrics");
+  const raw = `lines:
+  - text: "Open water"
+    start_ms: 1210
+    words:
+      - {text: "Open ", start_ms: 1210}
+      - {text: "water", start_ms: 2500, end_ms: 3220}
+  - text: "A plain line"
+    start_ms: 61180`;
+  const value = enhancedLyrics(raw);
+  assert.equal(
+    value,
+    "[00:01.210]<00:01.210>Open <00:02.500>water<00:03.220>\n[01:01.180]A plain line",
+  );
+  const lines = parseLyrics(value);
+  assert.equal(lines[0]?.text, "Open water");
+  assert.equal(lines[0]?.words?.[1]?.at, 2.5);
+  assert.equal(lines[1]?.at, 61.18);
+  assert.equal(
+    enhancedLyrics(raw.replace("Open water", "Another line")),
+    undefined,
+  );
+  assert.equal(enhancedLyrics(raw.replace("2500", "1180")), undefined);
+  assert.equal(enhancedLyrics("lines: ["), undefined);
+  assert.equal(enhancedLyrics(" ".repeat(400001)), undefined);
+});
+
 test("lookup sends just two terms and discards malformed records", async (t) => {
   const { lyrics } = await import("../src/lyrics");
   const original = globalThis.fetch;
@@ -154,11 +254,22 @@ test("lookup sends just two terms and discards malformed records", async (t) => 
     return Response.json([
       { id: 4, artistName: "Echo", trackName: "Water", instrumental: true },
       { id: 5 },
+      {
+        id: 6,
+        artistName: "Echo",
+        trackName: "Water",
+        instrumental: false,
+        plainLyrics: "Plain fallback",
+        hasWordSync: true,
+        lyricsfile: "bad data",
+      },
     ]);
   };
   const data = await lyrics({ artist: "Echo", title: "Water" });
-  assert.equal(data.length, 1);
+  assert.equal(data.length, 2);
   assert.equal(data[0]?.instrumental, true);
+  assert.equal(data[1]?.text, "Plain fallback");
+  assert.equal(data[1]?.wordSync, false);
   await assert.rejects(() =>
     lyrics({ artist: "Echo", title: "Water", file: "secret" }),
   );
@@ -225,6 +336,236 @@ test("library filtering, hidden recommendations and old replay events", () => {
   const result = topSongs([event, event], emptyLibrary);
   assert.equal(result[0]?.track.id, lead.id);
   assert.equal(result[0]?.count, 2);
+});
+
+test("mixes combine distinct artists and recordings, suppress recent skips and keep discover new", () => {
+  const now = Date.now();
+  const [liked, played, skipped, hidden, fresh, other] = tracks;
+  const library = {
+    ...emptyLibrary,
+    likes: [liked!],
+    hidden: [hidden!],
+    history: [skipped!, played!],
+    listens: [
+      { ...skipped!, at: now, feedback: "skipped" as const },
+      { ...played!, at: now - 1, feedback: "completed" as const },
+      { ...hidden!, at: now - 2 },
+      { ...liked!, at: now - 31 * 86400000 },
+    ],
+  };
+  const profile = taste(library, now);
+  const seeds = mixSeeds(profile, 1);
+  assert.deepEqual(
+    new Set(seeds.map((s) => s.id)),
+    new Set([liked!.id, played!.id]),
+  );
+  assert.deepEqual(
+    replay(library.listens, profile, now).map((t) => t.id),
+    [played!.id],
+  );
+  const related = [
+    {
+      seed: liked!.id,
+      songs: [
+        hidden!,
+        { ...hidden!, id: "alternate01", title: hidden!.title + " (Lyrics)" },
+        skipped!,
+        played!,
+        other!,
+        fresh!,
+        {
+          ...fresh!,
+          id: "alternate02",
+          title: fresh!.title + " (Official Video)",
+        },
+      ],
+    },
+    { seed: played!.id, songs: [fresh!] },
+  ];
+  const options = { profile, related, discover: true, rotation: 5 };
+  const pool = [
+    liked!,
+    { ...fresh!, title: "Different title on the same upload" },
+  ];
+  const mix = recommend(library, pool, options);
+  assert.deepEqual(mix, [fresh, other]);
+  assert.deepEqual(recommend(library, pool, options), mix);
+  assert.deepEqual(recommend(library, [skipped!, hidden!]), []);
+  assert.deepEqual(
+    recommend(library, [skipped!], {
+      profile: taste(library, now + 15 * 86400000),
+    }),
+    [skipped],
+  );
+});
+
+test("daily mix rotation is repeatable and caps requests at three different artists", () => {
+  const library = { ...emptyLibrary, likes: tracks };
+  const profile = taste(library);
+  const seeds = mixSeeds(profile, 20);
+  assert.deepEqual(seeds, mixSeeds(profile, 20));
+  assert.equal(seeds.length, 3);
+  assert.equal(new Set(seeds.map((s) => s.artist)).size, 3);
+  assert.notDeepEqual(
+    mixSeeds(profile, 21).map((s) => s.id),
+    seeds.map((s) => s.id),
+  );
+  const followed = mixSeeds(taste({ ...emptyLibrary, artists: ["Echo"] }), 30);
+  assert.equal(followed[0]?.artist, "Echo");
+  assert.equal(followed[0]?.id, "");
+});
+
+test("Discover changes its rotation on local Mondays, the daily mix at local midnight", () => {
+  const midnight = new Date(2026, 11, 21).getTime();
+  assert.equal(
+    rotationFor(midnight, true),
+    rotationFor(midnight - 1, true) + 1,
+  );
+  assert.equal(
+    rotationFor(midnight, true),
+    rotationFor(midnight + 86400000, true),
+  );
+  assert.equal(
+    rotationFor(midnight, false),
+    rotationFor(midnight - 1, false) + 1,
+  );
+});
+
+test("mixes learn how much to replay from completion and skip outcomes", () => {
+  const now = Date.now();
+  function share(prefersRepeats: boolean) {
+    const repeated = prefersRepeats
+      ? ("completed" as const)
+      : ("skipped" as const);
+    const first = prefersRepeats
+      ? ("skipped" as const)
+      : ("completed" as const);
+    const listens = [
+      ...tracks.map((t) => ({ ...t, at: now, feedback: repeated })),
+      ...tracks.map((t) => ({ ...t, at: now - 60000, feedback: first })),
+    ];
+    return taste({ ...emptyLibrary, listens }, now).replayShare;
+  }
+  assert.equal(taste(emptyLibrary, now).replayShare, 1 / 3);
+  assert(share(true) > 0.5);
+  assert(share(false) < 0.25);
+});
+
+test("deeper discovery visits at most two different unfamiliar artists, ignoring skips and hidden songs", () => {
+  const library = {
+    ...emptyLibrary,
+    likes: [lead],
+    hidden: [tracks[1]!],
+    listens: [{ ...tracks[2]!, at: Date.now(), feedback: "skipped" as const }],
+  };
+  const songs = explore(
+    library,
+    taste(library),
+    [{ seed: lead.id, songs: tracks }],
+    20,
+  );
+  assert.equal(new Set(songs.map((t) => t.artist)).size, 2);
+  assert.equal(songs.length, 2);
+  assert(
+    !songs.some((t) =>
+      tracks.slice(0, 3).some((other) => other.artist === t.artist),
+    ),
+  );
+});
+
+test("artist mixes learn from repeated listening sessions even with identical candidate lists", () => {
+  const now = Date.now();
+  const [anchor, first, second, left, right] = [
+    "Echo",
+    "Shore",
+    "Lake",
+    "Shore",
+    "Lake",
+  ].map((artist, i) => ({
+    ...lead,
+    artist,
+    id: String(i).padStart(11, "0"),
+    title: "Track " + i,
+  }));
+  const make = (companion: typeof lead, separate: typeof lead) => {
+    // Identical counts, differing only in who was heard alongside Echo.
+    const listens = [
+      anchor!,
+      companion,
+      separate,
+      anchor!,
+      companion,
+      separate,
+    ].map((t, i) => ({
+      ...t,
+      at: now - [0, 1, 60, 120, 121, 180][i]! * 60000,
+      feedback: "completed" as const,
+    }));
+    const library = { ...emptyLibrary, listens };
+    const profile = taste(library, now);
+    const seeds = mixSeeds(profile, 17, "echo");
+    assert.deepEqual(
+      seeds.map((s) => s.artist),
+      ["Echo", companion.artist],
+    );
+    const related = [{ seed: anchor!.id, songs: [left!, right!] }];
+    const mix = recommend(library, [lead], {
+      profile,
+      related,
+      focus: "echo",
+      rotation: 17,
+      personalized: true,
+    });
+    assert.equal(mix.length, 2);
+    return mix[0]?.artist;
+  };
+  assert.equal(make(first!, second!), first!.artist);
+  assert.equal(make(second!, first!), second!.artist);
+});
+
+test("a recurring pairing outweighs one shared compilation and Discover avoids unrelated filler", () => {
+  const songs = Array.from({ length: 100 }, (_, i) => ({
+    ...lead,
+    id: String(i).padStart(11, "0"),
+    artist: "Artist " + i,
+    title: "Song " + i,
+  }));
+  const library = {
+    ...emptyLibrary,
+    playlists: [
+      { id: "1", name: "Compilation", tracks: songs },
+      { id: "2", name: "Morning", tracks: songs.slice(0, 2) },
+      { id: "3", name: "Weekend", tracks: songs.slice(0, 2) },
+    ],
+  };
+  const profile = taste(library);
+  assert(
+    profile.affinity("artist0", "artist1") >
+      5 * profile.affinity("artist0", "artist99"),
+  );
+  const fresh = { ...lead, id: "01234567891", title: "Waves", artist: "Echo" };
+  const settings = {
+    profile,
+    rotation: 20,
+    personalized: true,
+    related: [{ seed: songs[0]!.id, songs: [songs[1]!, fresh] }],
+  };
+  const mix = recommend(library, [lead], settings);
+  assert(mix.some((t) => t.id === fresh.id));
+  assert(mix.some((t) => songs.includes(t)));
+  assert(!mix.includes(lead));
+  assert.deepEqual(
+    recommend(library, [lead], { ...settings, discover: true }),
+    [fresh],
+  );
+  assert.deepEqual(
+    recommend(library, [lead], {
+      ...settings,
+      discover: true,
+      related: [{ seed: songs[0]!.id, songs: songs.slice(1) }],
+    }),
+    [],
+  );
 });
 
 test("audio follows trusted redirects with the requested range and rejects mixed media", async () => {
@@ -333,6 +674,33 @@ test("Spotify follows the actual page size, including a short page and a missing
   assert.equal(playlist.credits.at(-1)?.title, "Track 263");
   assert.equal(playlist.missing.length, 1);
   assert.equal(playlist.truncated, false);
+});
+
+test("retry restores several unresolved songs in order, excluding skipped and duplicate entries", async () => {
+  const { splitImport, restoreImport } =
+    await import("../../web/lib/playlist-data");
+  const [a, b, c, d, e, f] = tracks;
+  const selected = (t: typeof lead) => ({ credit: t, selected: t });
+  const pending = splitImport([
+    { credit: a! },
+    selected(b!),
+    selected(b!),
+    { credit: c! },
+    { credit: d! },
+    { credit: f!, skipped: true },
+    selected(e!),
+  ]);
+  assert.equal(pending.duplicates, 1);
+  assert.deepEqual(
+    pending.unmatched.map((t) => t.index),
+    [0, 2, 3],
+  );
+  const retried = restoreImport(
+    { id: "test", name: "Ocean", ...pending },
+    [a!, c!, d!].map(selected),
+    selected,
+  );
+  assert.deepEqual(splitImport(retried).tracks, [a, b, c, d, e]);
 });
 
 test("full Spotify playlist JSON, pasted links and CSV stay ordered past track 100", async () => {

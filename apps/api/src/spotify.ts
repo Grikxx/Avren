@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { HttpError } from "./db";
 import { search } from "./youtube";
+import { publicPlaylist } from "./spotify-public";
 
 const spotifyId = z
   .string()
@@ -135,7 +136,7 @@ export async function spotifyPages(
     if (!res.ok)
       throw new HttpError(
         res.status === 429 ? 429 : 502,
-        "Spotify couldn’t share the full playlist. Try a file or pasted tracks.",
+        "Spotify couldn’t share the full playlist. Please try again later.",
       );
     return res.json();
   }
@@ -206,7 +207,22 @@ export async function spotify(source: string, signal: AbortSignal) {
       // The public preview is still useful if this app lacks playlist access.
     }
   }
-  return spotifyCredits(await embed(type!, id!, signal), source);
+  const preview = spotifyCredits(await embed(type!, id!, signal), source);
+  if (type !== "playlist" || !preview.truncated) return preview;
+  try {
+    const full = await publicPlaylist(
+      id!,
+      preview.credits.length + preview.missing.length,
+      signal,
+    );
+    if (full.credits.length >= preview.credits.length)
+      return { ...preview, ...full, truncated: false };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof HttpError && error.status === 503) throw error;
+    // If the public page is unavailable, offer an explicitly labelled preview.
+  }
+  return preview;
 }
 
 async function trackCredit(id: string, signal: AbortSignal) {
@@ -236,9 +252,32 @@ function normalize(value: string) {
     .normalize("NFKD")
     .toLowerCase()
     .replace(/\p{M}/gu, "")
-    .replace(/\s*[(\[]?(?:feat\.?|ft\.)\s+.+$/i, "")
+    .replace(/\s*[[(](?:feat\.?|ft\.)\s+[^\])]*[\])]/gi, "")
+    .replace(/\s+(?:feat\.?|ft\.)\s+.+$/i, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+}
+// A compilation name can be present on only one service. A shorter query can
+// surface the song, but never treat an alternate recording as the original.
+function shortTitle(title: string) {
+  return (
+    title
+      .replace(/\s*[[(][^\])]+[\])]/g, "")
+      .replace(/\s+[-–—]\s+(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?$/i, "")
+      .trim() || title
+  );
+}
+function leadArtist(artist: string) {
+  return artist.split(/,\s+|\s+(?:feat\.?|ft\.)\s+/i)[0]!;
+}
+function version(title: string) {
+  return (
+    normalize(title)
+      .match(
+        /\b(live|remix|mix|acoustic|instrumental|cover|karaoke|demo|edit|slowed|sped up|remaster(?:ed)?|extended|reprise|rerecorded|nightcore)\b/g,
+      )
+      ?.join(" ") || ""
+  );
 }
 function similarity(a: string, b: string) {
   const left = new Set(normalize(a).split(" ").filter(Boolean));
@@ -251,23 +290,67 @@ export function rankSongs<T extends Credit>(credit: Credit, candidates: T[]) {
     .map((track) => {
       const title = similarity(credit.title, track.title);
       const artist = similarity(credit.artist, track.artist);
+      const sameArtist =
+        normalize(leadArtist(credit.artist)) ===
+        normalize(leadArtist(track.artist));
+      const source = version(credit.title);
+      const candidate = version(track.title);
+      const sameVersion = source === candidate;
+      const sameBase =
+        normalize(shortTitle(credit.title)) ===
+        normalize(shortTitle(track.title));
       const delta =
         credit.duration && track.duration
           ? Math.abs(credit.duration - track.duration)
           : undefined;
       const duration = delta === undefined ? 0.5 : Math.max(0, 1 - delta / 15);
-      const score = title * 0.5 + artist * 0.35 + duration * 0.15;
+      const close = delta !== undefined && delta <= 4;
+      // A shared first name alone is weak evidence even for identical titles.
+      const artistMatch =
+        sameArtist ||
+        artist >= 0.8 ||
+        (artist >= 0.6 &&
+          [credit.artist, track.artist].every((a) =>
+            normalize(a).includes(" "),
+          ));
+      const certain =
+        sameVersion &&
+        ((title === 1 &&
+          artistMatch &&
+          artist >= 0.65 &&
+          (delta === undefined || delta <= 6)) ||
+          (sameArtist && sameBase && close));
+      // A different master can be offered for review but needs explicit approval.
+      const remaster = [source, candidate].every(
+        (v) => !v || /^remaster(?:ed)?$/.test(v),
+      );
+      const suggested =
+        (sameVersion &&
+          (sameBase || title >= 0.75) &&
+          artistMatch &&
+          (delta === undefined || delta <= 15)) ||
+        (remaster && sameArtist && sameBase && close);
+      const score =
+        (sameBase ? 1 : title) * 0.5 +
+        (sameArtist ? 1 : artist) * 0.35 +
+        duration * 0.15;
       return {
         track,
         score,
-        certain:
-          title === 1 && artist >= 0.65 && (delta === undefined || delta <= 6),
+        certain,
+        suggested,
       };
     })
-    .sort((a, b) => b.score - a.score);
+    .sort(
+      (a, b) =>
+        Number(b.certain) - Number(a.certain) ||
+        Number(b.suggested) - Number(a.suggested) ||
+        b.score - a.score,
+    );
   return {
     choices: options.slice(0, 5).map((o) => o.track),
     matched: options[0]?.certain ?? false,
+    suggested: options[0]?.suggested ?? false,
   };
 }
 
@@ -300,13 +383,24 @@ export async function matchSongs(input: unknown, signal: AbortSignal) {
                   ? await trackCredit(entry.spotifyTrack, signal)
                   : entry;
               signal.throwIfAborted();
-              const rows = await search(song.title + " " + song.artist);
+              const query = song.title + " " + song.artist;
+              const rows = (await search(query)).filter(
+                (row) => "duration" in row,
+              );
+              let ranked = rankSongs(song, rows);
+              const shorter =
+                shortTitle(song.title) + " " + leadArtist(song.artist);
+              if (!ranked.matched && shorter !== query) {
+                signal.throwIfAborted();
+                const more = await search(shorter).catch(() => []);
+                const pool = new Map(rows.map((row) => [row.id, row]));
+                for (const row of more)
+                  if ("duration" in row) pool.set(row.id, row);
+                ranked = rankSongs(song, [...pool.values()]);
+              }
               return {
                 credit: song,
-                ...rankSongs(
-                  song,
-                  rows.filter((row) => "duration" in row),
-                ),
+                ...ranked,
               };
             } catch {
               return { choices: [], matched: false, failed: true };

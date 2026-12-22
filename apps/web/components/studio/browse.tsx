@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   ArrowUpRight,
   AudioLines,
@@ -12,6 +12,7 @@ import {
   Play,
   Search,
   SquarePlay,
+  RefreshCw,
 } from "lucide-react";
 import {
   spotlights,
@@ -22,9 +23,20 @@ import {
   type Track,
 } from "@/lib/catalog";
 import { topSongs } from "@/lib/listening";
-import { moods, recommend } from "@/lib/recommend";
+import {
+  artistSeeds,
+  explore,
+  mixSeeds,
+  moods,
+  recommend,
+  replay,
+  rotationFor,
+  taste,
+  type Related,
+} from "@/lib/recommend";
 import { useStudio } from "@/lib/studio";
 import { api, message } from "@/lib/api";
+import { MixBrowser } from "./mix-browser";
 
 export function Like({ track }: { track: Track }) {
   const { like, library } = useStudio();
@@ -50,14 +62,18 @@ export function Row({
   list: Track[];
   remove?: () => void;
 }) {
-  const { music, menu } = useStudio();
+  const { music, menu, page } = useStudio();
   const active = music.state.track.id === track.id;
   const playing = active && music.state.playing;
   return (
     <div className={"track-row " + (playing ? "playing" : "")}>
       <button
         className="track-info"
-        onClick={() => (active ? music.toggle() : music.play(track, list))}
+        onClick={() =>
+          active
+            ? music.toggle()
+            : music.play(track, list, page === "suggestions")
+        }
       >
         <span className="thumbnail">
           <img alt="" src={track.coverUrl} />
@@ -293,65 +309,144 @@ export function Home() {
 }
 
 export function Suggestions() {
-  const { music, library, candidates } = useStudio();
-  const [related, fill] = useState<Track[]>([]);
-  const artistSeed =
-    library.artists?.[0] ||
-    library.likes[0]?.artist ||
-    library.history[0]?.artist;
-  useEffect(() => {
-    if (!artistSeed || artistSeed.length < 2) return;
-    const abort = new AbortController();
-    api<Track[]>("search", { query: artistSeed, kind: "song" }, abort.signal)
-      .then(fill)
-      .catch(() => {});
-    return () => abort.abort();
-  }, [artistSeed]);
+  const { music, library, candidates, owner } = useStudio();
   const [mood, choose] = useState("");
-  const pool = [
-    ...new Map(
-      [...tracks, ...candidates, ...related].map((t) => [t.id, t]),
-    ).values(),
-  ];
+  const [revision, refresh] = useState(0);
+  const [response, fill] = useState<{ key: string; groups: Related[] }>();
+  const now = Date.now();
+  const day = rotationFor(now, false);
+  const profile = useMemo(() => taste(library), [library]);
+  const artists = useMemo(() => artistSeeds(profile, day), [profile, day]);
+  const selected = artists.find((s) => mood === "artist/" + s.name);
+  const focus = selected?.name ?? "";
+  const discover = mood === "discover";
+  const mix = !mood || discover || mood.startsWith("artist/");
+  const rotation =
+    (artists.length ? rotationFor(now, discover) : 0) + revision * 101;
+  const seeds = useMemo(
+    () => mixSeeds(profile, rotation, focus),
+    [profile, rotation, focus],
+  );
   const on = music.state.suggestions && music.state.playing;
-  const list = on
-    ? music.state.queue
-    : mood === "replay"
-      ? topSongs(
-          (library.listens ?? []).filter(
-            (t) => t.at > Date.now() - 30 * 86400000,
-          ),
-          library,
-        )
-          .map((row) => row.track)
-          .filter((song) => !library.hidden?.some((t) => t.id === song.id))
-          .slice(0, 30)
-      : recommend(
-          library,
-          mood ? pool.filter((t) => moods(t).includes(mood)) : pool,
+  // Depend on the actual requests, not on playhead or library object changes.
+  const key = JSON.stringify([
+    owner,
+    seeds.map(({ id, artist }) => id || artist),
+    discover,
+    rotation,
+  ]);
+  const active = !on && mix && seeds.length > 0;
+  const pending = active && response?.key !== key;
+  useEffect(() => {
+    if (!pending) return;
+    const abort = new AbortController();
+    let disposed = false;
+    // A slow seed should not hold up the entire mix. Keep any groups that arrived.
+    const timeout = setTimeout(() => abort.abort(), 8000);
+    async function fromSeed({ id, artist }: { id: string; artist: string }) {
+      const { signal } = abort;
+      let songs: Track[] = [];
+      if (id)
+        songs = await api<Track[]>("related", { id }, signal).catch(() => []);
+      if (!songs.length && !signal.aborted && artist.length > 1)
+        songs = await api<Track[]>(
+          "search",
+          { query: artist, kind: "song" },
+          signal,
+        ).catch(() => []);
+      return { seed: id || artist, songs };
+    }
+    void Promise.all(seeds.map(fromSeed)).then(async (groups) => {
+      const extra: Related[] = [];
+      if (discover && !abort.signal.aborted) {
+        const further = explore(library, profile, groups, rotation);
+        const results = await Promise.all(
+          further.map((song) => fromSeed({ id: song.id, artist: "" })),
         );
-  const artist =
-    spotlights.find((a) => a.name === list[0]?.artist) ?? spotlights[0]!;
+        extra.push(...results.map((g) => ({ ...g, indirect: true })));
+      }
+      clearTimeout(timeout);
+      if (!disposed) fill({ key, groups: groups.concat(extra) });
+    });
+    return () => {
+      disposed = true;
+      clearTimeout(timeout);
+      abort.abort();
+    };
+  }, [pending, seeds, key, discover, library, profile, rotation]);
+  const picks = useMemo(() => {
+    if (mood === "replay")
+      return topSongs(
+        replay(library.listens ?? [], profile, Date.now()),
+        library,
+      )
+        .map((row) => row.track)
+        .slice(0, 30);
+    const pool = mix
+      ? [...tracks, ...candidates]
+      : tracks.filter((t) => moods(t).includes(mood));
+    return recommend(library, pool, {
+      profile,
+      rotation,
+      discover,
+      personalized: mix,
+      focus,
+      related: mix && response?.key === key ? response.groups : [],
+    });
+  }, [
+    library,
+    mood,
+    mix,
+    candidates,
+    profile,
+    rotation,
+    response,
+    key,
+    discover,
+    focus,
+  ]);
+  const list = on ? music.state.queue : picks;
+  const inspiration = mix && !on ? seeds[0] : undefined;
+  const artist = spotlights.find(
+    (a) => a.name === (inspiration?.artist ?? list[0]?.artist),
+  );
+  const cover =
+    (inspiration && profile.familiar.get(inspiration.id)) || list[0];
+  const fallback =
+    active && !pending && !response?.groups.some((g) => g.songs.length);
+  const heading = on
+    ? "Playing suggestions"
+    : discover
+      ? "Discover weekly"
+      : mood === "replay"
+        ? "On repeat"
+        : selected
+          ? selected.artist + " mix"
+          : mix && seeds.length
+            ? "Daily mix"
+            : "Song picks";
   return (
     <>
-      <section className={"hero " + artist.photo}>
+      <section className={"hero " + (artist?.photo ?? "mix-art")}>
         <img
           className="hero-img"
-          src={"/art/" + artist.photo + ".jpg"}
+          src={
+            artist
+              ? "/art/" + artist.photo + ".jpg"
+              : cover?.coverUrl || "/art/records.jpg"
+          }
           alt=""
         />
         <div className="hero-body">
           <div className="eyebrow">
             <AudioLines size={18} />
-            {library.history.length || library.likes.length
-              ? "Picked for you"
-              : "Start listening"}
+            {seeds.length ? "Picked for you" : "Start listening"}
           </div>
           <h1>Suggestions</h1>
           <button
             className="suggest-toggle"
             role="switch"
-            disabled={!list.length}
+            disabled={!list.length || pending}
             aria-label="Play suggestions"
             aria-checked={on}
             onClick={() =>
@@ -364,34 +459,63 @@ export function Suggestions() {
           </button>
         </div>
       </section>
-      <div className="section-title">
-        <h2>{on ? "Playing suggestions" : "Song picks"}</h2>
-      </div>
-      {!on && (
-        <div className="compact filters">
-          {[
-            "",
-            ...(library.listens?.length ? ["replay"] : []),
-            "pop",
-            "rock",
-            "mellow",
-            "rnb",
-            "rap",
-            "upbeat",
-            "dance",
-          ].map((item) => (
-            <button
-              aria-pressed={mood === item}
-              key={item}
-              onClick={() => choose(item)}
-            >
-              {item === "rnb" ? "R&B" : item || "All"}
+      <MixBrowser
+        key={owner}
+        seeds={seeds}
+        songs={list}
+        pending={pending}
+        profile={profile}
+        rotation={rotation}
+      >
+        <div className="section-title">
+          <h2>{heading}</h2>
+          {!on && mix && (
+            <button disabled={pending} onClick={() => refresh((r) => r + 1)}>
+              <RefreshCw /> Refresh
             </button>
-          ))}
+          )}
         </div>
-      )}
-      {!list.length && <p>No songs here yet. Try a different filter.</p>}
-      <SongList list={list} />
+        {!on && (
+          <div className="compact filters mix-filters">
+            {[
+              ["", "For you"],
+              ["discover", "Discover"],
+              ...(library.listens?.length ? [["replay", "Replay"]] : []),
+              ...artists
+                .filter((a, i) => i < 4 || a === selected)
+                .map((a) => ["artist/" + a.name, a.artist + " mix"]),
+              ...["pop", "rock", "mellow", "rnb", "rap", "upbeat", "dance"].map(
+                (m) => [m, m === "rnb" ? "R&B" : m],
+              ),
+            ].map(([item, label]) => (
+              <button
+                aria-pressed={mood === item}
+                key={item}
+                onClick={() => choose(item!)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {!on && mix && (
+          <div className="mix-note" role="status">
+            {pending
+              ? "Finding songs for you…"
+              : fallback
+                ? "Related songs are unavailable. Showing picks from this device."
+                : seeds.length
+                  ? (discover ? "New picks every Monday · " : "") +
+                    "Inspired by " +
+                    seeds.map((s) => s.artist).join(" · ")
+                  : "Like songs or follow artists to personalize your mix."}
+          </div>
+        )}
+        {!pending && !list.length && (
+          <p>No songs here yet. Try a different filter.</p>
+        )}
+        {!pending && <SongList list={list} />}
+      </MixBrowser>
     </>
   );
 }
@@ -401,6 +525,7 @@ type Category = (typeof categories)[number];
 export function Results() {
   const {
     query,
+    incognito,
     cache,
     importPlaylist,
     navigate,
@@ -444,7 +569,7 @@ export function Results() {
         .then((rows) => {
           if (abort.signal.aborted) return;
           setResults(rows);
-          if (playable && rows.length) cache(rows);
+          if (playable && rows.length && !incognito) cache(rows);
           setStatus(rows.length ? "" : "No matches on YouTube Music.");
         })
         .catch((e) => {
@@ -455,7 +580,7 @@ export function Results() {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, q, source, id, kind, playable, cache]);
+  }, [query, q, source, id, kind, playable, cache, incognito]);
   if (!q)
     return (
       <div className="empty">

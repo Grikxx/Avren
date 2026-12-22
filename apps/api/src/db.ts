@@ -111,9 +111,10 @@ export const library = z.object({
   artists: z.array(z.string().max(120)).max(100).optional(),
   listens: z
     .array(
-      track
-        .pick({ id: true, artist: true, title: true })
-        .extend({ at: z.int().min(0) }),
+      track.pick({ id: true, artist: true, title: true }).extend({
+        at: z.int().min(0),
+        feedback: z.enum(["skipped", "completed"]).optional(),
+      }),
     )
     .max(500)
     .optional(),
@@ -133,6 +134,20 @@ export const library = z.object({
           )
           .optional(),
         tracks: z.array(track),
+        unmatched: z
+          .array(
+            z.object({
+              index: z.int().nonnegative(),
+              title: z.string().trim().min(1).max(150),
+              artist: z.string().trim().min(1).max(100),
+              duration: z.number().nonnegative(),
+              spotifyTrack: z
+                .string()
+                .regex(/^[a-zA-Z0-9]{22}$/)
+                .optional(),
+            }),
+          )
+          .optional(),
       }),
     )
     .max(32),

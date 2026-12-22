@@ -6,13 +6,7 @@ import {
 } from "@/lib/playlist-data";
 import { message } from "@/lib/api";
 
-export function ImportFiles({
-  load,
-  expanded = false,
-}: {
-  load: (data: ImportList) => void;
-  expanded?: boolean;
-}) {
+export function ImportFiles({ load }: { load: (data: ImportList) => void }) {
   const [lists, setLists] = useState<ImportList[]>([]);
   const [links, paste] = useState("");
   const [error, fail] = useState("");
@@ -23,8 +17,8 @@ export function ImportFiles({
     load(data);
   }
   return (
-    <details open={expanded || undefined}>
-      <summary>Import a full Spotify playlist</summary>
+    <details>
+      <summary>Import a file or individual track links</summary>
       <div className="stack">
         <p>
           In Spotify on desktop, click a song in the playlist, select all songs

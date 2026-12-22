@@ -9,7 +9,13 @@ import {
   useState,
 } from "react";
 import { api, type Account, type Message, message } from "./api";
-import { emptyLibrary, playlistId, type Library, type Track } from "./catalog";
+import {
+  emptyLibrary,
+  playlistId,
+  type Library,
+  type Listen,
+  type Track,
+} from "./catalog";
 import { readRecord, writeRecord } from "./storage";
 import { usePlayer } from "./use-player";
 
@@ -46,6 +52,8 @@ function useStudioState(start: string) {
   }
   const [candidates, cache] = useState<Track[]>([]);
   const [importSource, setSource] = useState("");
+  const [importStatus, setImportStatus] = useState("");
+  const consumeImportSource = useCallback(() => setSource(""), []);
   function importPlaylist(source = "") {
     setSource(source);
     open("import");
@@ -133,6 +141,7 @@ function useStudioState(start: string) {
       }
     }
     if (request !== loadId.current) return;
+    cache([]);
     const id =
       data.user?.id || (offline && localStorage.getItem(key)) || "guest";
     pauseHistory(localStorage.getItem("avren-private-" + id) === "true");
@@ -264,21 +273,44 @@ function useStudioState(start: string) {
       return;
     notify(liked ? "Removed from liked songs" : "Added to liked songs");
   }
-  function remember(t: Track) {
+  // A skip can arrive before the server has persisted the play. Build each
+  // change on the latest pending history and commit in playback order.
+  const pending = useRef<
+    | {
+        generation: number;
+        history: Track[];
+        listens: Listen[];
+        saved: Promise<boolean>;
+      }
+    | undefined
+  >(undefined);
+  function record(t: Track, value?: Listen["feedback"]) {
     if (incognito) return;
-    const listen = {
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      at: Date.now(),
-    };
-    update({
-      ...library,
-      listens: [listen, ...(library.listens ?? [])].slice(0, 500),
-      history: [t, ...library.history.filter((i) => i.id !== t.id)].slice(
-        0,
-        40,
-      ),
+    const generation = loadId.current;
+    const previous =
+      pending.current?.generation === generation ? pending.current : undefined;
+    let history = previous?.history ?? library.history;
+    let listens = previous?.listens ?? library.listens ?? [];
+    if (value) {
+      const last = listens[0];
+      if (last?.id !== t.id || last.feedback) return;
+      listens = [{ ...last, feedback: value }, ...listens.slice(1)];
+    } else {
+      const listen = {
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        at: Date.now(),
+      };
+      listens = [listen, ...listens].slice(0, 500);
+      history = [t, ...history.filter((i) => i.id !== t.id)].slice(0, 40);
+    }
+    const save = () =>
+      generation === loadId.current && update({ ...library, listens, history });
+    const saved = (previous?.saved ?? Promise.resolve(true)).then(save);
+    pending.current = { generation, history, listens, saved };
+    void saved.then(() => {
+      if (pending.current?.saved === saved) pending.current = undefined;
     });
   }
   function receive(event: string, data: unknown) {
@@ -301,7 +333,8 @@ function useStudioState(start: string) {
     fileOwner: owner,
     ready,
     incognito,
-    remember,
+    remember: record,
+    feedback: record,
     notify,
     findMusic: () => navigate("search"),
     receive,
@@ -322,6 +355,9 @@ function useStudioState(start: string) {
     logSearch,
     clearSearch,
     importSource,
+    consumeImportSource,
+    importStatus,
+    setImportStatus,
     importPlaylist,
     offlineOwner,
     incognito,

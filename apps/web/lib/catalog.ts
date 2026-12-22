@@ -15,8 +15,18 @@ export type Playlist = {
   id: string;
   name: string;
   tracks: Track[];
+  unmatched?: (Pick<Track, "title" | "artist" | "duration"> & {
+    index: number;
+    spotifyTrack?: string;
+  })[];
 };
-export type Listen = { id: string; artist: string; title: string; at: number };
+export type Listen = {
+  id: string;
+  artist: string;
+  title: string;
+  at: number;
+  feedback?: "skipped" | "completed";
+};
 export type Library = {
   hidden?: Track[];
   artists?: string[];

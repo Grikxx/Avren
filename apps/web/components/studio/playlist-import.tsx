@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListMusic, Play, Search } from "lucide-react";
-import { playlistId, time, type Track } from "@/lib/catalog";
+import { playlistId, time, type Playlist, type Track } from "@/lib/catalog";
 import { useStudio } from "@/lib/studio";
 import { ImportFiles } from "./import-files";
-import type { Credit, ImportList } from "@/lib/playlist-data";
+import {
+  restoreImport,
+  splitImport,
+  type Credit,
+  type ImportList,
+} from "@/lib/playlist-data";
 import { api, ApiError, message } from "@/lib/api";
 
 type Source = {
@@ -19,15 +24,21 @@ type Choice = {
   credit?: Credit;
   choices: Track[];
   matched: boolean;
+  suggested?: boolean;
   failed?: boolean;
 };
 type Entry = {
   credit: Credit;
   options: Track[];
   selected?: Track;
+  suggested?: boolean;
+  skipped?: boolean;
   failed?: boolean;
 };
-type Preview = Source & { entries: Entry[] };
+type Preview = Source & { entries: Entry[]; savedId?: string };
+function playable(track: Track): Entry {
+  return { credit: track, selected: track, options: [track] };
+}
 
 function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
   const [query, change] = useState(
@@ -41,7 +52,8 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
     try {
       const tracks = await api<Track[]>("search", { query, kind: "song" });
       show(tracks.length ? "" : "No matches. Try another title.");
-      if (tracks.length) pick({ ...row, options: tracks.slice(0, 6) });
+      if (tracks.length)
+        pick({ ...row, options: tracks.slice(0, 6), suggested: false });
     } catch (error) {
       show(message(error));
     } finally {
@@ -59,7 +71,9 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
           </small>
         </span>
         {!row.selected && (
-          <span className="accent">{row.failed ? "Retry" : "Review"}</span>
+          <span className="accent">
+            {row.skipped ? "Skipped" : row.failed ? "Retry" : "Review"}
+          </span>
         )}
       </summary>
       <div className="compact">
@@ -91,7 +105,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
             type="button"
             className="track-info"
             aria-pressed={row.selected?.id === t.id}
-            onClick={() => pick({ ...row, selected: t })}
+            onClick={() => pick({ ...row, selected: t, skipped: false })}
           >
             <span className="labels">
               <b>{t.title}</b>
@@ -114,7 +128,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
       <button
         type="button"
         className="text-btn"
-        onClick={() => pick({ ...row, selected: undefined })}
+        onClick={() => pick({ ...row, selected: undefined, skipped: true })}
       >
         Skip this song
       </button>
@@ -123,8 +137,20 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
 }
 
 export function PlaylistImport() {
-  const { library, update, user, importSource, navigate, notify, music, open } =
-    useStudio();
+  const {
+    library,
+    update,
+    user,
+    ready,
+    importSource,
+    consumeImportSource,
+    setImportStatus,
+    panel,
+    navigate,
+    notify,
+    music,
+    open,
+  } = useStudio();
   const [url, change] = useState(importSource);
   const [preview, show] = useState<Preview>();
   const [partial, setPartial] = useState<Source>();
@@ -133,19 +159,13 @@ export function PlaylistImport() {
   const [stage, progress] = useState("");
   const [reviewOnly, filter] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const existing = library.playlists.find(
-    (i) => preview?.source && i.source === preview.source,
-  );
-  const spotify = !!preview?.credits;
-  const selected =
-    preview?.entries.flatMap((row) => (row.selected ? [row.selected] : [])) ??
-    [];
-  const tracks = Array.from(new Map(selected.map((t) => [t.id, t])).values());
-  const skipped = (preview?.entries.length ?? 0) - selected.length;
-  const duplicates =
-    (preview?.duplicates || 0) + selected.length - tracks.length;
   const inspect = useCallback(
-    async (value: string, file?: ImportList, partialPreview?: Source) => {
+    async (
+      value: string,
+      file?: ImportList,
+      partialPreview?: Source,
+      saved?: Playlist,
+    ) => {
       setPartial(undefined);
       filter(false);
       more(80);
@@ -156,9 +176,10 @@ export function PlaylistImport() {
       const abort = new AbortController();
       request.current?.abort();
       request.current = abort;
+      show(undefined);
       progress(
         file || source.startsWith("spotify:")
-          ? "Opening Spotify…"
+          ? "Reading Spotify playlist…"
           : "Opening YouTube Music…",
       );
       try {
@@ -172,11 +193,7 @@ export function PlaylistImport() {
           setPartial(data);
           return;
         }
-        const entries: Entry[] = (data.tracks ?? []).map((t) => ({
-          credit: t,
-          selected: t,
-          options: [t],
-        }));
+        const entries: Entry[] = (data.tracks ?? []).map(playable);
         if (data.credits) {
           const credits = data.credits;
           for (let i = 0; i < credits.length; i += 4) {
@@ -232,11 +249,16 @@ export function PlaylistImport() {
                 if (abort.signal.aborted) return;
               }
             }
+            if (answers.length !== batch.length)
+              throw new Error(
+                "Song matching was interrupted. Retry this playlist.",
+              );
             answers.forEach((r, j) =>
               entries.push({
                 credit: r.credit ?? batch[j]!,
                 options: r.choices,
                 selected: r.matched ? r.choices[0] : undefined,
+                suggested: r.suggested,
                 failed: r.failed,
               }),
             );
@@ -244,7 +266,15 @@ export function PlaylistImport() {
         }
         if (!entries.length)
           return fail("No songs available. Try another playlist.");
-        if (!abort.signal.aborted) show({ ...data, entries });
+        if (abort.signal.aborted) return;
+        if (saved) {
+          filter(entries.some((row) => !row.selected));
+          show({
+            ...data,
+            savedId: saved.id,
+            entries: restoreImport(saved, entries, playable),
+          });
+        } else show({ ...data, entries });
       } catch (e) {
         if (!abort.signal.aborted) fail(message(e));
       } finally {
@@ -253,26 +283,108 @@ export function PlaylistImport() {
     },
     [],
   );
-  useEffect(() => {
-    const timer = importSource
-      ? setTimeout(() => void inspect(importSource), 0)
-      : undefined;
-    return () => {
-      clearTimeout(timer);
+  // This component stays mounted for the current listener. Closing the dialog
+  // leaves matching and review in place, while changing accounts cancels both.
+  useEffect(
+    () => () => {
       request.current?.abort();
-    };
-  }, [importSource, inspect]);
+      setImportStatus("");
+    },
+    [setImportStatus],
+  );
+  useEffect(() => {
+    if (!ready || !importSource || panel !== "import") return;
+    consumeImportSource();
+    if (stage || preview || partial) {
+      if (playlistId(url) === importSource) return;
+      if (!confirm("Discard the current import and open another playlist?"))
+        return;
+    }
+    const saved = library.playlists.find((p) => p.id === importSource);
+    if (saved?.unmatched?.length) {
+      change(saved.source ?? "");
+      void inspect(
+        saved.source || "",
+        {
+          name: saved.name,
+          credits: saved.unmatched.map(
+            ({ title, artist, duration, spotifyTrack }) => ({
+              title,
+              artist,
+              duration,
+              spotifyTrack,
+            }),
+          ),
+          missing: [],
+        },
+        undefined,
+        saved,
+      );
+      return;
+    }
+    change(importSource);
+    void inspect(importSource);
+  }, [
+    ready,
+    importSource,
+    panel,
+    consumeImportSource,
+    inspect,
+    partial,
+    preview,
+    stage,
+    url,
+    library.playlists,
+  ]);
+  useEffect(() => {
+    setImportStatus(
+      stage ||
+        (preview
+          ? "Review " + preview.name
+          : partial
+            ? "Continue importing " + partial.name
+            : error
+              ? "Check playlist import"
+              : ""),
+    );
+  }, [setImportStatus, stage, preview, partial, error]);
+  const {
+    tracks,
+    unmatched,
+    duplicates: repeated,
+  } = useMemo(() => splitImport(preview?.entries ?? []), [preview?.entries]);
+  if (panel !== "import") return null;
+
+  const existing = library.playlists.find((i) =>
+    preview?.savedId
+      ? i.id === preview.savedId
+      : preview?.source && i.source === preview.source,
+  );
+  const spotify = !!preview?.credits;
+  const skipped = preview?.entries.filter((row) => row.skipped).length ?? 0;
+  const suggested =
+    preview?.entries.filter(
+      (row) => !row.selected && !row.skipped && row.suggested,
+    ).length ?? 0;
+  const duplicates = (preview?.duplicates || 0) + repeated;
   async function save() {
-    if (!preview || !tracks.length) return;
+    if (!preview || (!tracks.length && !unmatched.length)) return;
     const p = {
       ...existing,
       id: existing?.id ?? "list-" + Date.now(),
       name: preview.name.trim(),
       source: preview.source || undefined,
       tracks,
+      unmatched: unmatched.length ? unmatched : undefined,
     };
     if (!p.name) return fail("Enter a playlist name.");
-    if (existing && preview.truncated && existing.tracks.length > tracks.length)
+    if (
+      existing &&
+      preview.truncated &&
+      (existing.tracks.length > tracks.length ||
+        existing.tracks.length + (existing.unmatched?.length || 0) >
+          tracks.length + unmatched.length)
+    )
       return fail(
         "Use the full playlist to refresh. This preview contains fewer songs than your saved copy.",
       );
@@ -290,6 +402,9 @@ export function PlaylistImport() {
     try {
       if (!(await update({ ...library, playlists })))
         return fail("Couldn’t save. Check library space and try again.");
+      show(undefined);
+      change("");
+      fail("");
       navigate(p.id);
       notify("Saved " + tracks.length + " songs");
     } finally {
@@ -299,7 +414,8 @@ export function PlaylistImport() {
   const visible =
     preview?.entries
       .map((row, i) => ({ row, i }))
-      .filter(({ row }) => !reviewOnly || !row.selected) || [];
+      .filter(({ row }) => !reviewOnly || (!row.selected && !row.skipped)) ||
+    [];
   function fromFile(file: ImportList) {
     const previous = preview || partial;
     show(undefined);
@@ -325,9 +441,16 @@ export function PlaylistImport() {
           <b>{partial.name}</b>
           <p>
             Spotify shared only a preview of {partial.credits?.length} songs.
-            Paste all the tracks or choose a file to include the rest.
+            Avren couldn’t verify the full list. Check that the playlist is
+            public and retry.
           </p>
-          <ImportFiles load={fromFile} expanded />
+          <button
+            type="button"
+            className="primary"
+            onClick={() => inspect(partial.source)}
+          >
+            Retry full playlist
+          </button>
           <button
             type="button"
             className="secondary"
@@ -338,6 +461,7 @@ export function PlaylistImport() {
           <button type="button" onClick={() => setPartial(undefined)}>
             Choose another playlist
           </button>
+          <ImportFiles load={fromFile} />
         </>
       ) : preview ? (
         <>
@@ -353,12 +477,16 @@ export function PlaylistImport() {
           <p>
             {tracks.length} songs ready
             {duplicates ? " · " + duplicates + " duplicates skipped" : ""}
-            {skipped ? " · " + skipped + " unselected" : ""}
+            {unmatched.length
+              ? " · " + unmatched.length + " awaiting a match"
+              : ""}
+            {skipped ? " · " + skipped + " skipped" : ""}
           </p>
           {spotify && (
             <p>
               {preview.entries.length} songs from Spotify. Review the YouTube
-              Music matches below. Only selected tracks will be saved.
+              Music matches below. You can finish matching any remaining songs
+              after saving.
             </p>
           )}
           {preview.truncated && (
@@ -385,31 +513,51 @@ export function PlaylistImport() {
                 aria-pressed={reviewOnly}
                 onClick={() => filter(!reviewOnly)}
               >
-                Needs review · {skipped}
+                Needs review · {unmatched.length}
               </button>
+              {!!suggested && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    show({
+                      ...preview,
+                      entries: preview.entries.map((row) =>
+                        !row.selected &&
+                        !row.skipped &&
+                        row.suggested &&
+                        row.options[0]
+                          ? { ...row, selected: row.options[0] }
+                          : row,
+                      ),
+                    });
+                    filter(false);
+                  }}
+                >
+                  Use {suggested} best {suggested === 1 ? "match" : "matches"}
+                </button>
+              )}
             </div>
           )}
           <div className="import-songs">
             {spotify
-              ? visible
-                  .slice(0, limit)
-                  .map(({ row, i }) => (
-                    <Review
-                      key={i}
-                      row={row}
-                      pick={(next) =>
-                        show(
-                          (p) =>
-                            p && {
+              ? visible.slice(0, limit).map(({ row, i }) => (
+                  <Review
+                    key={i}
+                    row={row}
+                    pick={(next) =>
+                      show((p) =>
+                        p?.entries[i] === row
+                          ? {
                               ...p,
                               entries: p.entries.map((r, j) =>
                                 i === j ? next : r,
                               ),
-                            },
-                        )
-                      }
-                    />
-                  ))
+                            }
+                          : p,
+                      )
+                    }
+                  />
+                ))
               : tracks.slice(0, limit).map((t) => (
                   <button
                     type="button"
@@ -465,7 +613,7 @@ export function PlaylistImport() {
         <>
           <p>
             Paste a public Spotify, YouTube Music or YouTube playlist link.
-            Spotify tracks are matched by title, artist and length on YouTube
+            Avren reads the full list and matches Spotify songs on YouTube
             Music.
           </p>
           <label>
@@ -486,7 +634,9 @@ export function PlaylistImport() {
       {!partial && (
         <button
           className="primary"
-          disabled={!!stage || (!!preview && !tracks.length)}
+          disabled={
+            !!stage || (!!preview && !tracks.length && !unmatched.length)
+          }
         >
           {stage ||
             (preview
@@ -497,15 +647,21 @@ export function PlaylistImport() {
         </button>
       )}
       {stage && !preview && (
-        <button
-          type="button"
-          onClick={() => {
-            request.current?.abort();
-            progress("");
-          }}
-        >
-          Cancel
-        </button>
+        <>
+          <p role="status">
+            You can close this dialog while the import runs. Keep Avren open and
+            return to Library to review it.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              request.current?.abort();
+              progress("");
+            }}
+          >
+            Cancel
+          </button>
+        </>
       )}
       {preview && (
         <button

@@ -87,6 +87,26 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   await call("library", a, { likes: [tracks[4]] });
   assert.equal((await call("me", b)).data.library.likes[0].id, tracks[4]?.id);
   assert.deepEqual((await call("me", c)).data.library.likes, []);
+  const listen = {
+    id: tracks[0]!.id,
+    title: "Song",
+    artist: "Artist",
+    at: Date.now(),
+  };
+  await call("library", a, {
+    listens: [{ ...listen, feedback: "completed" }, listen],
+  });
+  assert.equal(
+    (await call("me", b)).data.library.listens[0].feedback,
+    "completed",
+  );
+  assert.equal((await call("me", c)).data.library.listens, undefined);
+  await call(
+    "library",
+    a,
+    { listens: [{ ...listen, feedback: "invalid" }] },
+    400,
+  );
   await call(
     "library",
     a,
@@ -141,6 +161,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     name: "Full list",
     tracks: long,
     source: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+    unmatched: [{ index: 101, title: "Waves", artist: "Echo", duration: 246 }],
     folder: "Night",
     pinned: true,
   };
@@ -150,9 +171,26 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   assert.equal(restored.tracks.at(-1).title, "Track 5199");
   assert.equal(restored.source, fullList.source);
   assert.equal(restored.folder, "Night");
+  assert.deepEqual(restored.unmatched, fullList.unmatched);
+  await call(
+    "library",
+    b,
+    {
+      playlists: [
+        {
+          ...fullList,
+          tracks: [],
+          unmatched: [{ ...fullList.unmatched[0], index: -1 }],
+        },
+      ],
+    },
+    400,
+  );
   assert.equal((await call("me", c)).data.library.playlists.length, 0);
   await call("youtube", a, {}, 404);
   await call("search", "", { kind: "video", query: "test" }, 400);
+  await call("related", "", { id: "file:local" }, 400);
+  await call("lyrics/youtube", "", { id: "file:local" }, 400);
   await call("audio/invalid-id", "", undefined, 400);
   const badRange = await fetch(base + "audio/fHI8X4OXluQ", {
     headers: { range: "bytes=0-3,5-6" },

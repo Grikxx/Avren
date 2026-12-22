@@ -1,9 +1,56 @@
-import type { Track } from "./catalog";
+import type { Playlist, Track } from "./catalog";
 
 export type Credit = Pick<Track, "title" | "artist" | "duration"> & {
   spotifyTrack?: string;
 };
 export type ImportList = { name: string; credits: Credit[]; missing: string[] };
+
+// Keep a position for unresolved Spotify credits without putting unplayable
+// placeholders into the audio queue. Deliberate skips stay out of the library.
+export function splitImport(
+  rows: { credit: Credit; selected?: Track; skipped?: boolean }[],
+) {
+  const tracks = new Map<string, Track>();
+  const unmatched: NonNullable<Playlist["unmatched"]> = [];
+  let duplicates = 0;
+  for (const { credit, selected, skipped } of rows) {
+    if (selected) {
+      if (tracks.has(selected.id)) duplicates++;
+      else tracks.set(selected.id, selected);
+    } else if (!skipped) {
+      const { title, artist, duration, spotifyTrack } = credit;
+      unmatched.push({
+        title,
+        artist,
+        duration,
+        spotifyTrack,
+        index: tracks.size + unmatched.length,
+      });
+    }
+  }
+  return { tracks: [...tracks.values()], unmatched, duplicates };
+}
+
+export function restoreImport<T>(
+  playlist: Playlist,
+  matches: T[],
+  fromTrack: (track: Track) => T,
+) {
+  const remaining = playlist.unmatched ?? [];
+  if (remaining.length !== matches.length)
+    throw new Error("Retry the remaining songs.");
+  const completed: T[] = [];
+  let next = 0;
+  for (const [i, row] of remaining.entries()) {
+    while (completed.length < row.index && next < playlist.tracks.length)
+      completed.push(fromTrack(playlist.tracks[next++]!));
+    completed.push(matches[i]!);
+  }
+  while (next < playlist.tracks.length)
+    completed.push(fromTrack(playlist.tracks[next++]!));
+  return completed;
+}
+
 export function pastedTracks(text: string): ImportList {
   const lines = text
     .trim()

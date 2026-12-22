@@ -35,6 +35,12 @@ importers:
       helmet:
         specifier: 8.1.0
         version: 8.1.0
+      playwright-core:
+        specifier: 1.66.1
+        version: 1.66.1
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       youtubei.js:
         specifier: 18.3.0
         version: 18.3.0
@@ -3624,6 +3630,11 @@ packages:
         optional: true
       utf-8-validate:
         optional: true
+
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
 
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
@@ -7234,6 +7245,8 @@ snapshots:
   wrappy@1.0.2: {}
 
   ws@8.23.4: {}
+
+  yaml@2.9.1: {}
 
   yocto-queue@0.1.0: {}
 

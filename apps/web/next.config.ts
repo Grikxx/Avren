@@ -12,6 +12,8 @@ const config: NextConfig = {
   ),
   ...(dev
     ? {
+        // Reading long public playlists can outlast the default rewrite timeout.
+        experimental: { proxyTimeout: 150_000 },
         async rewrites() {
           return [
             {

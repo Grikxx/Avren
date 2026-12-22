@@ -92,7 +92,7 @@ function musicSong(item: MusicItem, artist?: string): BasicSong {
 }
 function artwork(url?: string) {
   return url &&
-    /^https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|i\.ytimg\.com)\//.test(
+    /^https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|i\.ytimg\.com)\//.test(
       url,
     )
     ? url
@@ -183,6 +183,171 @@ export async function search(query: string, kind: Kind = "song") {
     }
   }
   return rows.slice(0, 30);
+}
+
+// Cache anonymous, single-song results only. No library or user IDs enter this cache.
+function cachedLookup<T>(read: (id: string) => Promise<T[]>) {
+  const cache = new Map<string, { expires: number; rows: Promise<T[]> }>();
+  return (id: string) => {
+    const cached = cache.get(id);
+    if (cached && cached.expires > Date.now()) return cached.rows;
+    const rows = read(id).catch(() => {
+      if (cache.get(id)?.rows === rows) cache.delete(id);
+      throw new HttpError(502, "Related music is temporarily unavailable.");
+    });
+    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+    cache.set(id, { expires: Date.now() + 30 * 60_000, rows });
+    return rows;
+  };
+}
+
+export const related = cachedLookup(relatedSongs);
+export const discover = cachedLookup(relatedCollections);
+
+type CollectionItem = {
+  kind: "artist" | "album" | "playlist";
+  id: string;
+  title: string;
+  subtitle: string;
+  coverUrl: string;
+};
+
+// Only keep entities the artist, album and public playlist views can open.
+// Radio buttons, videos and arbitrary navigation endpoints are excluded.
+export function collectionId(kind: string, value: string) {
+  if (kind === "artist" && /^UC[\w-]{22}$/.test(value)) return value;
+  if (kind === "album" && /^MPRE[\w-]{6,86}$/.test(value)) return value;
+  if (kind === "playlist") {
+    const id = value.replace(/^VL/, "");
+    if (/^(?:PL|RDCLAK5uy_)[\w-]+$/.test(id) && sourceId.safeParse(id).success)
+      return id;
+  }
+}
+
+async function relatedCollections(id: string) {
+  const { YTNodes } = await import("youtubei.js");
+  const page = await (await client()).music.getRelated(id);
+  const rows: CollectionItem[] = [];
+  if (!(page instanceof YTNodes.SectionList)) return rows;
+  const seen = new Set<string>();
+  for (const shelf of page.contents) {
+    if (!(shelf instanceof YTNodes.MusicCarouselShelf)) continue;
+    for (const item of shelf.contents) {
+      if (!(item instanceof YTNodes.MusicTwoRowItem)) continue;
+      const kind = item.item_type;
+      if (kind !== "artist" && kind !== "album" && kind !== "playlist")
+        continue;
+      const id = collectionId(kind, item.id || "");
+      const title = item.title.text?.trim().slice(0, 150);
+      if (!id || !title || seen.has(id)) continue;
+      if (kind === "album" && /^(single|ep)\b/i.test(item.subtitle.text || ""))
+        continue;
+      const subtitle =
+        kind === "album"
+          ? item.artists?.map((a) => a.name).join(", ") ||
+            shelf.header?.title.text
+          : kind === "playlist"
+            ? item.author?.name || item.subtitle.text?.split(" • ")[1]
+            : "";
+      rows.push({
+        kind,
+        id,
+        title,
+        subtitle: subtitle?.trim().slice(0, 100) || "",
+        coverUrl: artwork(item.thumbnail.at(-1)?.url),
+      });
+      seen.add(id);
+    }
+  }
+  return rows.slice(0, 60);
+}
+
+async function relatedSongs(id: string) {
+  const { YTNodes } = await import("youtubei.js");
+  const { music } = await client();
+  let page = await music.getUpNext(id);
+  const result: BasicSong[] = [];
+  const seen = new Set([id]);
+  // A shared music video can produce a list of video edits with long intros.
+  // Prefer the album recording as the starting point when the credits match.
+  const first = page.contents[0];
+  if (
+    first instanceof YTNodes.PlaylistPanelVideo &&
+    first.video_id === id &&
+    first.endpoint?.payload.watchEndpointMusicSupportedConfigs
+      ?.watchEndpointMusicConfig?.musicVideoType === "MUSIC_VIDEO_TYPE_OMV"
+  ) {
+    const clean = (value: string) =>
+      value
+        .replace(/\s*[[(]official (?:music )?(?:audio|video)[\])]/gi, "")
+        .replace(/\s+feat\.\s+.*$/i, "")
+        .trim()
+        .toLowerCase();
+    const title = clean(first.title.text ?? "");
+    const artist = first.artists?.[0]?.name || first.author;
+    if (title && artist) {
+      const songs = await search(title + " " + artist).catch(() => []);
+      const recording = songs.find(
+        (t) =>
+          t.id !== id &&
+          "albumId" in t &&
+          t.albumId &&
+          clean(t.title) === title &&
+          clean(t.artist.split(", ")[0]) === clean(artist),
+      );
+      if (recording) {
+        seen.add(recording.id);
+        page = await music.getUpNext(recording.id).catch(() => page);
+      }
+    }
+  }
+  for (const item of page.contents) {
+    if (
+      !(item instanceof YTNodes.PlaylistPanelVideo) ||
+      !videoId.safeParse(item.video_id).success ||
+      seen.has(item.video_id) ||
+      !item.title.text?.trim() ||
+      !item.duration?.seconds ||
+      item.duration.seconds > 1200
+    )
+      continue;
+    const artist = item.artists?.map((a) => a.name).join(", ") || item.author;
+    if (!artist) continue;
+    const entry: BasicSong = song(
+      item.video_id,
+      item.title.text,
+      artist,
+      item.duration.seconds,
+    );
+    const channel = item.artists?.[0]?.channel_id;
+    if (channel && /^UC[\w-]{22}$/.test(channel)) entry.artistId = channel;
+    if (item.album?.id && /^MPRE[\w-]{6,86}$/.test(item.album.id))
+      entry.albumId = item.album.id;
+    entry.album = item.album?.name?.slice(0, 200);
+    result.push(entry);
+    seen.add(entry.id);
+    if (result.length === 40) break;
+  }
+  return result;
+}
+
+export async function youtubeLyrics(id: string) {
+  try {
+    const shelf = await (await client()).music.getLyrics(id);
+    const text = shelf?.description?.text?.trim();
+    if (text && text.length <= 40000) {
+      const credit = shelf?.footer?.text
+        ?.replace(/^Source:\s*/i, "")
+        .slice(0, 100);
+      return {
+        text,
+        source: credit ? "YouTube Music · " + credit : "YouTube Music",
+      };
+    }
+  } catch {
+    // A lyrics tab may be absent even when playback is available.
+  }
+  throw new HttpError(404, "No lyrics available for this recording.");
 }
 
 export function summarize(

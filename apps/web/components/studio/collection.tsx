@@ -29,7 +29,15 @@ function byPin(a: Playlist, b: Playlist) {
 }
 
 export function Collection() {
-  const { library, page, open, navigate, select, importPlaylist } = useStudio();
+  const {
+    library,
+    page,
+    open,
+    navigate,
+    select,
+    importPlaylist,
+    importStatus,
+  } = useStudio();
   const [folder, choose] = useState("");
   const [q, filter] = useState("");
   const [alphabetical, sort] = useState(false);
@@ -73,6 +81,11 @@ export function Collection() {
           Import playlist
         </button>
       </div>
+      {importStatus && (
+        <button className="action" onClick={() => importPlaylist()}>
+          <Import /> {importStatus}
+        </button>
+      )}
       {!albums && (
         <div className="library-shortcuts">
           <button onClick={() => navigate("liked")}>
@@ -375,6 +388,15 @@ function TrackCollection({
               >
                 Refresh from{" "}
                 {entry.source.startsWith("spotify:") ? "Spotify" : "YouTube"}
+              </button>
+            )}
+            {!!entry.unmatched?.length && (
+              <button
+                className="text-btn"
+                onClick={() => importPlaylist(entry.id)}
+              >
+                Match {entry.unmatched.length} remaining{" "}
+                {entry.unmatched.length === 1 ? "song" : "songs"}
               </button>
             )}
             {entry.id === "history" && (

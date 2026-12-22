@@ -459,26 +459,34 @@ function Devices() {
 }
 
 export function Panels() {
-  const { panel, open, library, update } = useStudio();
+  const { panel, open, library, update, owner } = useStudio();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (panel) ref.current?.showModal();
-    else ref.current?.close();
+    if (panel) {
+      ref.current?.querySelector(".panel")?.scrollTo(0, 0);
+      ref.current?.showModal();
+    } else ref.current?.close();
   }, [panel]);
   return (
     <dialog
       ref={ref}
+      className={panel === "lyrics" ? "lyrics-dialog" : undefined}
       onCancel={() => open("")}
       aria-label={panel}
       onClick={(e) => {
         if (e.target === ref.current) open("");
       }}
     >
-      <div className="panel" key={panel}>
-        <button className="dismiss" title="Close" onClick={() => open("")}>
-          <X size={19} />
-        </button>
-        {panel && <Recovery />}
+      <div className="panel" key={owner}>
+        {panel && panel !== "lyrics" && (
+          <>
+            <button className="dismiss" title="Close" onClick={() => open("")}>
+              <X size={19} />
+            </button>
+            <Recovery />
+          </>
+        )}
+        <PlaylistImport />
         {panel === "manage" ? (
           <ManagePlaylist />
         ) : panel === "hidden" ? (
@@ -505,8 +513,6 @@ export function Panels() {
           </>
         ) : panel === "sound" ? (
           <SoundPanel />
-        ) : panel === "import" ? (
-          <PlaylistImport />
         ) : panel === "account" ? (
           <Auth />
         ) : panel === "settings" ? (
@@ -523,7 +529,7 @@ export function Panels() {
           <Artists />
         ) : panel === "backup" ? (
           <Backups />
-        ) : panel ? (
+        ) : panel && panel !== "import" ? (
           <Choices />
         ) : null}
       </div>
