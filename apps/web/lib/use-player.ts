@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useState, useEffect, useRef } from "react";
-import { type Track } from "./catalog";
+import type { ArtistCredit, Library, Listen, Track } from "./catalog";
+import { buildMix, extendStation, stationCandidates, type MixRequest } from "./mixes";
 import { readRecord, writeRecord } from "./storage";
 import {
   adjacent,
@@ -26,6 +27,8 @@ import { automatic, type AudioInfo } from "./audio-cache";
 import { api, message, type Device, type Jam } from "./api";
 
 export type Playback = {
+  station?: ArtistCredit | null;
+  mix?: "artist" | "style" | null;
   trail?: PlayTrail;
   order?: string[];
   buffering?: boolean;
@@ -90,20 +93,23 @@ function deviceName(id: string) {
 }
 
 type Options = {
+  library: Library;
+  candidates: Track[];
   userId?: string;
   username?: string;
   fileOwner: string;
   ready: boolean;
   incognito: boolean;
   frequent: (id: string) => boolean;
-  remember: (track: Track) => void;
-  feedback: (track: Track, value: "skipped" | "completed") => void;
+  remember: (track: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback">) => void;
   notify: (s: string) => void;
   findMusic: () => void;
   receive: (event: string, data: unknown) => void;
 };
 
 export function usePlayer({
+  library,
+  candidates,
   userId,
   username,
   fileOwner,
@@ -111,7 +117,6 @@ export function usePlayer({
   incognito,
   remember,
   frequent,
-  feedback,
   notify,
   findMusic,
   receive,
@@ -134,6 +139,10 @@ export function usePlayer({
   const lastReport = useRef(0);
   const sending = useRef(Promise.resolve());
   const [problem, setProblem] = useState("");
+  const [mixPending, setMixPending] = useState("");
+  const mixing = useRef<AbortController | null>(null);
+  const elapsed = useRef(0);
+  const measuredAt = useRef(0);
   const lastSave = useRef(0);
   const owner = useRef("");
   const savedQueue = useRef<Track[]>([]);
@@ -170,6 +179,8 @@ export function usePlayer({
           shuffle: next.shuffle,
           repeat: next.repeat,
           counted: next.counted,
+          station: next.station,
+          mix: next.mix,
           order: next.order,
           trail: next.trail,
         }),
@@ -216,6 +227,7 @@ export function usePlayer({
   );
   useEffect(() => {
     engine.current?.privacy(incognito);
+    elapsed.current = 0;
     cacheReplay.current = "";
     return () => clearTimeout(warmTimer.current);
   }, [incognito, fileOwner, warm]);
@@ -372,6 +384,8 @@ export function usePlayer({
     if (!guest()) return;
     const old = current.current;
     const song = change.track?.id !== old.track.id;
+    if (song && old.counted && old.track.duration && old.position >= old.track.duration - 1)
+      flushTime("completed");
     const state = {
       ...old,
       ...change,
@@ -396,6 +410,7 @@ export function usePlayer({
       state.playing === old.playing &&
       old.speed === state.speed &&
       !change.queue &&
+      state.station?.name === old.station?.name &&
       old.shuffle === state.shuffle &&
       old.repeat === state.repeat &&
       JSON.stringify(old.loop) === JSON.stringify(state.loop)
@@ -409,6 +424,10 @@ export function usePlayer({
     clearTimeout(warmTimer.current);
     const before = current.current;
     const next = { ...before, ...change };
+    if (change.counted === false || change.playing === false || next.track.id !== before.track.id)
+      flushTime();
+    if (change.position !== undefined || change.playing !== undefined)
+      measuredAt.current = performance.now();
     if (!change.trail && (change.track || change.queue || change.shuffle !== undefined)) {
       next.trail = playTrail(before, change);
     }
@@ -459,6 +478,7 @@ export function usePlayer({
         return execute({ volume: change.volume });
       if (change.sleep !== undefined)
         return notify("Leave the Jam to set a sleep timer.");
+      if (change.station) delete change.station;
       send({ type: "control", change }, "jam");
       return;
     }
@@ -470,10 +490,15 @@ export function usePlayer({
     list: Track[] = [t],
     isSuggestion = false,
     mix = state.shuffle,
+    context?: MixRequest,
   ) {
+    cancelMix();
     let items = uniqueTracks(list);
     if (!items.some((i) => i.id === t.id)) items = [t, ...items];
     apply({
+      station: context?.mode === "station" ? context.artist : list === state.queue ? state.station : null,
+      mix: context && context.mode !== "station" ? context.mode : list === state.queue ? state.mix : null,
+      ...(context ? { repeat: 0 as const } : {}),
       suggestions: isSuggestion,
       track: t,
       playing: true,
@@ -484,6 +509,42 @@ export function usePlayer({
       shuffle: mix,
       order: mix ? shuffled(items, t.id) : [],
     });
+  }
+  function cancelMix() {
+    mixing.current?.abort();
+    mixing.current = null;
+    setMixPending("");
+  }
+  async function startMix(request: MixRequest) {
+    if (request.mode === "station" && jam.session && jam.session.host !== username) {
+      notify("Only the Jam host can start an artist station.");
+      return false;
+    }
+    cancelMix();
+    const controller = new AbortController();
+    mixing.current = controller;
+    setMixPending(request.mode === "station" ? request.artist.name : request.mode);
+    if (!isRemote()) void player().context.resume();
+    try {
+      const songs = await buildMix(request, library, candidates,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+      if (controller.signal.aborted) return false;
+      if (request.mode === "station" && songs.length < 2) {
+        notify("Couldn’t find enough songs for this station. Try another artist.");
+        return false;
+      }
+      if (!songs.length) {
+        notify("No other matching songs available. Try a different mix.");
+        return false;
+      }
+      play(songs[0]!, songs, false, false, request);
+      return true;
+    } catch (e) {
+      if (!controller.signal.aborted) notify(message(e));
+      return false;
+    } finally {
+      if (mixing.current === controller) cancelMix();
+    }
   }
   function toggle() {
     apply({ playing: !playing });
@@ -504,7 +565,7 @@ export function usePlayer({
       !isLocal(s.track) &&
       !incognito
     ) {
-      if (ended) feedback(s.track, "completed");
+      if (ended) flushTime("completed");
       else if (
         dir > 0 &&
         s.playing &&
@@ -512,7 +573,7 @@ export function usePlayer({
         s.position < Math.min(30, s.track.duration * 0.45) &&
         song?.id !== s.track.id
       )
-        feedback(s.track, "skipped");
+        flushTime("skipped");
     }
     if (!song)
       return apply({
@@ -566,7 +627,17 @@ export function usePlayer({
   function transfer(target: string) {
     if (isLocal(track)) return notify("Local files stay on this device.");
     if (!track.id) return notify("Play a song before moving playback.");
+    flushTime();
     send({ type: "transfer", target, state });
+  }
+  // Accumulate playback time locally. A seek changes position immediately,
+  // but cannot contribute more than the wall time between audio samples.
+  function flushTime(feedback?: Listen["feedback"]) {
+    const s = current.current;
+    const seconds = elapsed.current;
+    elapsed.current = 0;
+    if (s.counted && !incognito && !isRemote() && !isLocal(s.track) && (seconds || feedback))
+      remember(s.track, { seconds, feedback });
   }
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
@@ -593,8 +664,19 @@ export function usePlayer({
     ) {
       cacheReplay.current = frequent(next.track.id) ? next.track.id : "";
       next.counted = true;
-      remember(next.track);
+      remember(next.track, {
+        seconds: 0,
+        jam: !!together.current.session,
+        source: old.station ? "station" : old.mix ?? (old.suggestions ? "suggestions" : "queue"),
+      });
     }
+    const now = performance.now();
+    if (old.playing && next.counted && !incognito && !isLocal(old.track)) {
+      const delta = (value - old.position) / (engine.current?.audio.playbackRate || old.speed);
+      elapsed.current += Math.max(0, Math.min(delta, (now - measuredAt.current) / 1000));
+      if (elapsed.current >= 60) flushTime();
+    }
+    measuredAt.current = now;
     commit(
       next,
       Date.now() - lastReport.current >= 2000 || next.counted !== old.counted,
@@ -615,6 +697,7 @@ export function usePlayer({
   }
   function failure(msg: string) {
     if (isRemote()) return;
+    flushTime();
     setBuffering(false);
     setProblem(
       sound.quality === "flac" && !isLocal(current.current.track)
@@ -675,6 +758,8 @@ export function usePlayer({
       });
   }, [track.id, track.duration, remote, playing, position, state.speed]);
   const callbacks = useRef({
+    flushTime,
+    library,
     save,
     apply,
     guest,
@@ -689,6 +774,8 @@ export function usePlayer({
   });
   useEffect(() => {
     callbacks.current = {
+      flushTime,
+      library,
       save,
       apply,
       guest,
@@ -702,9 +789,37 @@ export function usePlayer({
       commit,
     };
   });
+  // Only the active player replenishes a station. Its normal queue report
+  // carries the same ordering to remote devices and to every Jam guest.
+  const refillAt = useRef(0);
+  const listener = !!jam.session && jam.session.host !== username;
+  useEffect(() => {
+    const station = state.station;
+    if (!station || !playing || remote || listener || state.trail?.future.length) return;
+    const order = playOrder(current.current);
+    const index = order.findIndex(t => t.id === track.id);
+    if (index < 0 || index < order.length - 4) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const pool = await stationCandidates(station, order[index]!,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+      const s = current.current;
+      if (controller.signal.aborted || !s.playing || s.queue !== queue ||
+          s.track.id !== track.id || !s.station || isRemote() || callbacks.current.guest()) return;
+      refillAt.current = Date.now() + 15000;
+      const next = extendStation(station, order, track.id, pool, callbacks.current.library);
+      if (next) callbacks.current.commit({
+        ...s, queue: next, order: s.shuffle ? next.map(t => t.id) : [],
+        trail: playTrail(s, {queue: next}),
+      });
+    }, Math.max(0, refillAt.current - Date.now()));
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [state.station, playing, remote, listener, state.order, state.shuffle, state.trail, track.id, queue]);
   useEffect(() => {
     if (!ready) return;
     owner.current = fileOwner;
+    elapsed.current = 0;
+    setMixPending("");
     setJam(noJam);
     together.current = noJam;
     remoteClock.current = hostClock.current = undefined;
@@ -745,11 +860,15 @@ export function usePlayer({
       }
     }
     void resume();
-    const flush = () => callbacks.current.save(current.current, true);
+    const flush = () => {
+      callbacks.current.flushTime();
+      callbacks.current.save(current.current, true);
+    };
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", flush);
     return () => {
       cancelled = true;
+      mixing.current?.abort();
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", flush);
     };
@@ -821,7 +940,7 @@ export function usePlayer({
         notify("@" + invite + " invited you to a Jam. Open Chat to join.");
       if (wasGuest && !next.session) {
         hostClock.current = undefined;
-        callbacks.current.execute({ playing: false });
+        callbacks.current.execute({ playing: false, station: null, mix: null });
       }
     }
     stream.addEventListener("jam", (event) =>
@@ -905,6 +1024,9 @@ export function usePlayer({
   });
   return {
     engine,
+    startMix,
+    mixPending,
+    cancelMix,
     jam,
     jamAction,
     warm,

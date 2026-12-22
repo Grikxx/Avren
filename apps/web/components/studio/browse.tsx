@@ -14,7 +14,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import {
-  isAlbum, isPlaylist, spotlights, releaseLabel, type ReleaseKind,
+  isAlbum, isPlaylist, releaseLabel, type ReleaseKind,
   time,
   tracks,
   videoId,
@@ -40,6 +40,8 @@ import {ContinuousList} from "./list-tools";
 import { ArtistLinks, Artists, FollowButton, SongInfo } from "./artists";
 import {Artwork,RecordDisc,PlaylistArt} from "./artwork";
 import { Explore } from "./explore";
+import { StylePicker, styleName } from "./style-picker";
+import { StationList } from "./song-mixes";
 import { MixBrowser } from "./mix-browser";
 
 export function Like({ track }: { track: Track }) {
@@ -273,15 +275,21 @@ export function Suggestions() {
     () => mixSeeds(profile, rotation, focus),
     [profile, rotation, focus],
   );
-  const on = music.state.suggestions && music.state.playing;
+  const [browsing, preview] = useState<Track[]>();
+  const on = music.state.suggestions && music.state.playing && browsing !== music.state.queue;
+  const style = !mix && mood !== "replay" ? mood : "";
+  function select(value: string) {
+    if (on) preview(music.state.queue);
+    choose(value);
+  }
   // Depend on the actual requests, not on playhead or library object changes.
   const key = JSON.stringify([
-    owner,
+    owner, style,
     seeds.map(({ id, artist }) => id || artist),
     discover,
     rotation,
   ]);
-  const active = !on && mix && seeds.length > 0;
+  const active = !on && ((mix && seeds.length > 0) || !!style);
   const pending = active && response?.key !== key;
   useEffect(() => {
     if (!pending) return;
@@ -302,7 +310,10 @@ export function Suggestions() {
         ).catch(() => []);
       return { seed: id || artist, songs };
     }
-    void Promise.all(seeds.map(fromSeed)).then(async (groups) => {
+    const requests = style
+      ? [fromSeed({ id: "", artist: (style === "rnb" ? "R&B" : style) + " songs" })]
+      : seeds.map(fromSeed);
+    void Promise.all(requests).then(async (groups) => {
       const extra: Related[] = [];
       if (discover && !abort.signal.aborted) {
         const further = explore(library, profile, groups, rotation);
@@ -319,7 +330,7 @@ export function Suggestions() {
       clearTimeout(timeout);
       abort.abort();
     };
-  }, [pending, seeds, key, discover, library, profile, rotation]);
+  }, [pending, seeds, key, discover, library, profile, rotation, style]);
   const picks = useMemo(() => {
     if (mood === "replay")
       return topSongs(
@@ -335,7 +346,7 @@ export function Suggestions() {
       discover,
       personalized: mix,
       focus,
-      related: mix && response?.key === key ? response.groups : [],
+      related: response?.key === key ? response.groups : [],
     });
   }, [
     library,
@@ -350,120 +361,70 @@ export function Suggestions() {
     focus,
   ]);
   const list = on ? music.state.queue : picks;
-  const inspiration = mix && !on ? seeds[0] : undefined;
-  const artist = spotlights.find(
-    (a) => a.name === (inspiration?.artist ?? list[0]?.artist),
-  );
-  const cover =
-    (inspiration && profile.familiar.get(inspiration.id)) || list[0];
+  const covers = [...new Map([...list.slice(0, 8), ...tracks].map(t => [t.coverUrl, t])).values()].slice(0, 3);
   const fallback =
     active && !pending && !response?.groups.some((g) => g.songs.length);
-  const heading = on
-    ? "Playing suggestions"
-    : discover
-      ? "Discover weekly"
-      : mood === "replay"
-        ? "On repeat"
-        : selected
-          ? selected.artist + " mix"
-          : mix && seeds.length
-            ? "Daily mix"
-            : "Song picks";
+  const heading = on ? "Playing suggestions" : discover ? "Discover weekly"
+    : mood === "replay" ? "On repeat" : selected ? selected.artist + " mix"
+    : style ? styleName(style) + " mix" : "Daily mix";
+  const note = on ? music.state.track.title + " · " + music.state.track.artist
+    : pending ? "Finding songs for you…"
+    : fallback ? "Related songs are unavailable. Showing picks from this device."
+    : mood === "replay" ? "Your most played songs from the past 30 days"
+    : style ? "A selection of " + styleName(style) + " songs"
+    : seeds.length ? (discover ? "New picks every Monday · " : "") + "Inspired by " + seeds.map(s => s.artist).join(" · ")
+    : "Like songs or follow artists to personalize your mix.";
   return (
-    <>
-      <section className={"hero mix-hero " + (artist?.photo ?? "mix-art")}>
-        <img draggable={false}
-          className="hero-img"
-          src={
-            artist
-              ? "/art/" + artist.photo + ".jpg"
-              : cover?.coverUrl || "/art/records.jpg"
-          }
-          alt=""
-        />
-        <div className="hero-body">
-          <div className="eyebrow">
-            <AudioLines size={18} />
-            {seeds.length ? "Picked for you" : "Start listening"}
+    <MixBrowser key={owner} seeds={seeds} songs={list} pending={pending} profile={profile} rotation={rotation}>
+      <div className="mix-feature">
+      <section className={"mix-stage" + (discover ? " weekly" : mood === "replay" ? " replay" : "")}>
+        <div className="mix-sleeves" aria-hidden="true">
+          {covers.map((track, i) => <Artwork key={i} track={track} />)}
+        </div>
+        <div className="mix-copy">
+          <div className="eyebrow"><AudioLines />{on ? "Now playing" : "Made for you"}</div>
+          <h2 className={heading.length > 18 ? "long" : ""}>{heading}</h2>
+          <p role="status">{note}</p>
+          <div className="mix-actions">
+            <button role="switch" aria-checked={on} aria-label="Play suggestions" disabled={!list.length || pending}
+              onClick={() => on ? music.apply({ playing: false, suggestions: false }) : music.play(list[0]!, list, true, false)}>
+              {on ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}{on ? "Pause" : "Play mix"}
+            </button>
+            {!on && mood !== "replay" && (
+              <button disabled={pending} title="Refresh" aria-label="Refresh" onClick={() => refresh(r => r + 1)}>
+                <RefreshCw className={pending ? "buffering" : ""}/>
+              </button>
+            )}
+            {!pending && <ShareButton item={{ kind: "mix", title: heading, tracks: list }} />}
           </div>
-          <h1>Suggestions</h1>
-          <button
-            className="suggest-toggle"
-            role="switch"
-            disabled={!list.length || pending}
-            aria-label="Play suggestions"
-            aria-checked={on}
-            onClick={() =>
-              on
-                ? music.apply({ playing: false, suggestions: false })
-                : music.play(list[0]!, list, true)
-            }
-          >
-            <span /> Play suggestions
-          </button>
         </div>
       </section>
-      <MixBrowser
-        key={owner}
-        seeds={seeds}
-        songs={list}
-        pending={pending}
-        profile={profile}
-        rotation={rotation}
-      >
-        <div className="section-title">
-          <h2>{heading}</h2>
-          {!pending && (
-            <ShareButton item={{ kind: "mix", title: heading, tracks: list }} />
-          )}
-          {!on && mix && (
-            <button disabled={pending} onClick={() => refresh((r) => r + 1)}>
-              <RefreshCw /> Refresh
+      <StationList songs={list}/>
+      </div>
+      <div className="mix-tools">
+        <div className="mix-filters" role="group" aria-label="Choose a mix">
+          {[
+            ["", "For you"],
+            ["discover", "Discover"],
+            ...(library.listens?.length ? [["replay", "Replay"]] : []),
+            ...artists.filter((a, i) => i < 4 || a === selected).map(a => ["artist/" + a.name, a.artist + " mix", profile.familiar.get(a.id)?.coverUrl]),
+          ].map(([item, label, photo]) => (
+            <button aria-pressed={mood === item} key={item} onClick={() => select(item!)}>
+              {photo && <img alt="" src={photo} draggable={false} />}<span>{label}</span>
             </button>
-          )}
+          ))}
         </div>
-        {!on && (
-          <div className="compact filters mix-filters">
-            {[
-              ["", "For you"],
-              ["discover", "Discover"],
-              ...(library.listens?.length ? [["replay", "Replay"]] : []),
-              ...artists
-                .filter((a, i) => i < 4 || a === selected)
-                .map((a) => ["artist/" + a.name, a.artist + " mix"]),
-              ...["pop", "rock", "mellow", "rnb", "rap", "upbeat", "dance"].map(
-                (m) => [m, m === "rnb" ? "R&B" : m],
-              ),
-            ].map(([item, label]) => (
-              <button
-                aria-pressed={mood === item}
-                key={item}
-                onClick={() => choose(item!)}
-              >
-                {label}
-              </button>
-            ))}
+        <StylePicker value={style} onChange={select} />
+      </div>
+      {pending ? <Searching kind="song"/> : list.length ? (
+        <>
+          <div className="mix-list-title"><h2>{on ? "Your queue" : "In this mix"}</h2>
+            <span>{list.length.toLocaleString()} {list.length === 1 ? "song" : "songs"}</span>
           </div>
-        )}
-        {!on && mix && (
-          <div className="mix-note" role="status">
-            {pending
-              ? "Finding songs for you…"
-              : fallback
-                ? "Related songs are unavailable. Showing picks from this device."
-                : seeds.length
-                  ? (discover ? "New picks every Monday · " : "") +
-                    "Inspired by " +
-                    seeds.map((s) => s.artist).join(" · ")
-                  : "Like songs or follow artists to personalize your mix."}
-          </div>
-        )}
-        {!pending && !list.length && (
-          <p>No songs here yet. Try a different filter.</p>
-        )}
-        {!pending && <SongList list={list} />}
-      </MixBrowser>
-    </>
+          <SongList list={list} />
+        </>
+      ) : <p role="status">No songs here yet. Try a different filter.</p>}
+    </MixBrowser>
   );
 }
 

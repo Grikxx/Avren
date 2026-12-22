@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Ellipsis,
   LoaderCircle,
+  Radio, Sparkles,
 } from "lucide-react";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
@@ -126,6 +127,8 @@ export function NowPlaying() {
         <small>
           {music.buffering
             ? "Loading audio…"
+            : music.state.station
+              ? music.state.station.name + " station" + (music.jam.session ? " · Jam" : "")
             : music.jam.session
               ? "Avren Jam · @" + music.jam.session.host
               : music.remote
@@ -138,6 +141,7 @@ export function NowPlaying() {
         <div className="theater-controls"><Timeline/><Transport/></div>
         <div className="record-actions">
           {!isLocal(track) && <Like track={track}/>}
+          {!isLocal(track) && <button title="Song mixes and stations" onClick={() => menu(track,"mix")}><Sparkles /></button>}
           <button title="Lyrics" onClick={() => open("lyrics")}>
             <MicVocal />
           </button>
@@ -198,7 +202,7 @@ export function Recovery() {
 }
 
 export function Player() {
-  const { music, open, navigate, panel } = useStudio();
+  const { music, open, navigate, panel, menu } = useStudio();
   const { track, volume } = music.state;
   const lastVolume = useRef(76);
   const expanded=music.expanded;
@@ -232,6 +236,13 @@ export function Player() {
           </button>
         )}
         {track.id && !isLocal(track) && <Like track={track} />}
+        {track.id && !isLocal(track) && (
+          <button className={"mix-shortcut" + (music.state.station ? " accent" : "")}
+            aria-label="Song mixes and stations" title={music.state.station ? music.state.station.name + " station" : "Song mixes and stations"}
+            onClick={() => menu(track,"mix")}>
+            {music.state.station ? <Radio/> : <Sparkles/>}
+          </button>
+        )}
       </div>
       <div className="center">
         <Transport />

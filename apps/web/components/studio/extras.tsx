@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { JamButton, ShareButton } from "./social";
+import { StationControls } from "./song-mixes";
 import { SongInfo } from "./artists";
 import { ContinuousList } from "./list-tools";
 import { isLocal } from "@/lib/local-audio";
@@ -62,6 +63,7 @@ export function Queue() {
   return (
     <>
       <h2>Play queue</h2>
+      <StationControls/>
       <Transport />
       <Timeline />
       <div className="compact">
@@ -210,7 +212,7 @@ export function Queue() {
         ) : (
           <button
             onClick={() =>
-              music.apply({ queue: [track], suggestions: false, order: [] })
+              music.apply({ queue: [track], station: null, mix: null, suggestions: false, order: [] })
             }
           >
             Clear others

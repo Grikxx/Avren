@@ -44,6 +44,30 @@ export async function initialize() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS friend_pair ON friendships(min(sender,recipient),max(sender,recipient));
     CREATE INDEX IF NOT EXISTS requests ON friendships(recipient);
+    CREATE TABLE IF NOT EXISTS challenges(
+      id TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES users(id), recipient TEXT NOT NULL REFERENCES users(id),
+      metric TEXT NOT NULL CHECK(metric IN ('songs','completed','time')), started INTEGER, CHECK(sender <> recipient)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS challenge_pair ON challenges(min(sender,recipient),max(sender,recipient));
+    CREATE INDEX IF NOT EXISTS challenge_sender ON challenges(sender);
+    CREATE INDEX IF NOT EXISTS challenge_recipient ON challenges(recipient);
+    CREATE TABLE IF NOT EXISTS comparisons(
+      id TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES users(id), recipient TEXT NOT NULL REFERENCES users(id),
+      started INTEGER, CHECK(sender <> recipient)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS comparison_pair ON comparisons(min(sender,recipient),max(sender,recipient));
+    CREATE INDEX IF NOT EXISTS comparison_sender ON comparisons(sender);
+    CREATE INDEX IF NOT EXISTS comparison_recipient ON comparisons(recipient);
+    CREATE TRIGGER IF NOT EXISTS remove_comparison AFTER DELETE ON friendships
+    BEGIN
+      DELETE FROM comparisons WHERE (sender=OLD.sender AND recipient=OLD.recipient)
+        OR (sender=OLD.recipient AND recipient=OLD.sender);
+    END;
+    CREATE TRIGGER IF NOT EXISTS remove_challenge AFTER DELETE ON friendships
+    BEGIN
+      DELETE FROM challenges WHERE (sender=OLD.sender AND recipient=OLD.recipient)
+        OR (sender=OLD.recipient AND recipient=OLD.sender);
+    END;
     CREATE TABLE IF NOT EXISTS shares(
       id TEXT PRIMARY KEY, author TEXT NOT NULL REFERENCES users(id),
       recipient TEXT REFERENCES users(id), expires INTEGER, music TEXT NOT NULL
@@ -136,8 +160,11 @@ export const library = z.object({
   listens: z
     .array(
       track.pick({ id: true, artist: true, title: true }).extend({
-        at: z.int().min(0),
+        at: z.int().min(0).max(8640000000000000),
         feedback: z.enum(["skipped", "completed"]).optional(),
+        seconds: z.number().nonnegative().optional(),
+        source: z.enum(["queue", "suggestions", "artist", "style", "station"]).optional(),
+        jam: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -177,6 +204,8 @@ export const library = z.object({
     ),
 });
 export const playback = z.object({
+  station: z.object({ name: z.string().trim().min(1).max(120), id: channelId.optional() }).nullable().optional(),
+  mix: z.enum(["artist", "style"]).nullable().optional(),
   trail: z.object({ past: z.array(videoId), future: z.array(videoId) }).optional(),
   buffering: z.boolean().optional(),
   counted: z.boolean().optional(),

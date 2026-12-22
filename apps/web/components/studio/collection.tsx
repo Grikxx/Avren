@@ -28,6 +28,7 @@ import { ShareButton } from "./social";
 import {PlaylistArt,CoverEditor} from "./artwork";
 import {ArtistLinks,Artists,FollowButton} from "./artists";
 import { SongList } from "./browse";
+import { StationButton } from "./song-mixes";
 
 function byPin(a: Playlist, b: Playlist) {
   return Number(!!b.pinned) - Number(!!a.pinned);
@@ -115,7 +116,7 @@ export function Collection() {
           </button>
           <button onClick={() => navigate("eps")}><DiscAlbum /> EPs <small>{library.playlists.filter(p=>p.kind==="ep").length}</small></button>
           <button onClick={() => navigate("podcasts")}><Podcast /> Podcasts <small>{library.playlists.filter(p=>collectionKind(p)==="podcast").length}</small></button>
-          <button onClick={() => open("stats")}>
+          <button onClick={() => navigate("stats")}>
             <ChartNoAxesColumn /> Stats
           </button>
           <button onClick={() => navigate("downloads")}>
@@ -286,6 +287,7 @@ function Release() {
                 <Play /> Play all
               </button>
             )}
+            {artist && <StationButton artist={{name:artist.name,id:source}} songs={list}/>}
             {artist ? (
               <FollowButton profile={{name:artist.name,id:source,coverUrl:artist.coverUrl || list[0]?.coverUrl}}/>
             ) : saved ? (
@@ -413,7 +415,7 @@ function TrackCollection({
             {!saved && <><DownloadButton tracks={entry.tracks}/><ShareButton item={{kind:"playlist",title:entry.name,tracks:entry.tracks}}/></>}
             {entry.id === "history" && (
               <>
-                <button className="text-btn" onClick={() => open("stats")}>
+            <button className="text-btn" onClick={() => navigate("stats")}>
                   Stats
                 </button>
                 <button

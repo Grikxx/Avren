@@ -197,8 +197,8 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
     return (shows.contents ?? []).flatMap(shelf => (shelf.contents ?? []).flatMap(item =>
       item instanceof YTNodes.MusicResponsiveListItem && item.item_type === "podcast_show" &&
       item.id && /^MPSPPL[\w-]{6,84}$/.test(item.id) && item.title ? [{
-        id: item.id, title: item.title, artist: item.flex_columns[1]?.title.text ?? "Podcast",
-        coverUrl: artwork(item.thumbnails.at(-1)?.url),
+        id: item.id, kind, title: item.title, artist: item.flex_columns[1]?.title.text ?? "Podcast",
+        coverUrl: artwork(item.thumbnails[0]?.url),
       }] : []));
   }
   const type = kind === "ep" ? "album" : kind;
@@ -229,7 +229,7 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
     } else if(item.id) {
       const release = releaseType(item.flex_columns[1]?.title.text);
       if ((kind === "ep" && release !== "ep") || (kind === "album" && release === "ep")) continue;
-      const cover = item.thumbnails.at(-1)?.url ?? "";
+      const cover = item.thumbnails[0]?.url ?? "";
       const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
       rows.push({
         title,
@@ -268,7 +268,7 @@ export const related = cachedLookup(relatedSongs);
 export const discover = cachedLookup(relatedCollections);
 
 type CollectionItem = {
-  kind: "artist" | "album" | "playlist";
+  kind: "artist" | "album" | "ep" | "playlist";
   id: string;
   title: string;
   subtitle: string;
@@ -279,7 +279,7 @@ type CollectionItem = {
 // Radio buttons, videos and arbitrary navigation endpoints are excluded.
 export function collectionId(kind: string, value: string) {
   if (kind === "artist" && /^UC[\w-]{22}$/.test(value)) return value;
-  if (kind === "album" && /^MPRE[\w-]{6,86}$/.test(value)) return value;
+  if ((kind === "album" || kind === "ep") && /^MPRE[\w-]{6,86}$/.test(value)) return value;
   if (kind === "playlist") {
     const id = value.replace(/^VL/, "");
     if (/^(?:PL|RDCLAK5uy_)[\w-]+$/.test(id) && sourceId.safeParse(id).success)
@@ -303,8 +303,8 @@ async function relatedCollections(id: string) {
       const id = collectionId(kind, item.id || "");
       const title = item.title.text?.trim().slice(0, 150);
       if (!id || !title || seen.has(id)) continue;
-      if (kind === "album" && /^(single|ep)\b/i.test(item.subtitle.text || ""))
-        continue;
+      const release = releaseType(item.subtitle.text);
+      if (kind === "album" && release === "single") continue;
       const subtitle =
         kind === "album"
           ? item.artists?.map((a) => a.name).join(", ") ||
@@ -313,11 +313,11 @@ async function relatedCollections(id: string) {
             ? item.author?.name || item.subtitle.text?.split(" • ")[1]
             : "";
       rows.push({
-        kind,
+        kind: kind === "album" && release === "ep" ? "ep" : kind,
         id,
         title,
         subtitle: subtitle?.trim().slice(0, 100) || "",
-        coverUrl: artwork(item.thumbnail.at(-1)?.url),
+        coverUrl: artwork(item.thumbnail[0]?.url),
       });
       seen.add(id);
     }

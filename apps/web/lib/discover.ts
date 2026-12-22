@@ -2,12 +2,13 @@ import type { Library, Track } from "./catalog";
 import { mainArtist, normalized } from "./credits";
 import { jitter, type taste } from "./recommend";
 
-export type CollectionKind = "artist" | "album" | "playlist";
+export type CollectionKind = "artist" | "album" | "playlist" | "ep" | "podcast";
 export type CollectionPick = {
   kind: CollectionKind;
   id: string;
   title: string;
   subtitle: string;
+  year?: string;
   coverUrl: string;
 };
 type Source = Pick<Track, "id" | "artist">;
@@ -70,7 +71,7 @@ export function rankCollections(
         continue;
       }
       const relevance =
-        kind === "playlist"
+        kind === "playlist" || kind === "podcast"
           ? Number(origin.length > 2 && normalized(item.title).includes(origin))
           : Math.log1p(support.get(item.id) ?? 0) +
             profile.affinity(origin, artist);
@@ -79,14 +80,14 @@ export function rankCollections(
           kind === "artist"
             ? { ...item, subtitle: "Similar to " + source.artist }
             : item,
-        topic: kind === "album" ? artist : origin,
-        score: vote + relevance + jitter(item.id, rotation) * 0.85,
+        topic: kind === "album" || kind === "ep" || kind === "podcast" ? artist : origin,
+        score: vote + relevance + (kind === "ep" && artist === origin ? 2 : 0) + jitter(item.id, rotation) * 0.85,
       });
     }
   }
   // Keep useful artist and release links from the songs if a provider shelf
   // is missing. Album artwork from the catalog takes priority.
-  if (kind !== "playlist") {
+  if (kind === "artist" || kind === "album") {
     for (const t of songs) {
       const id = kind === "artist" ? t.artistId : t.albumId;
       const title = kind === "artist" ? mainArtist(t.artist) : t.album;
@@ -126,7 +127,7 @@ export function rankCollections(
   for (const { item } of ranked.sort((a, b) => b.score - a.score)) {
     const key =
       (normalized(item.title) || item.id) +
-      (kind === "album" ? "/" + artistName(item.subtitle) : "");
+      (kind === "album" || kind === "ep" || kind === "podcast" ? "/" + artistName(item.subtitle) : "");
     if (unique.has(key)) continue;
     unique.add(key);
     result.push(item);

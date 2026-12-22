@@ -7,12 +7,15 @@ import { Home, Suggestions, Results } from "./browse";
 import { Panels } from "./panels";
 import { StudioProvider, useStudio } from "@/lib/studio";
 import { Downloads } from "./downloads";
+import { Stats } from "./stats";
 import { SharedPage } from "./social";
 import { Chat, Admin } from "./community";
 import "./community.css";
 import "./studio.css";
 import "./dialogs.css";
 import "./design.css";
+import "./discovery.css";
+import "./stats.css";
 import { LocalFiles } from "./sound";
 
 function Screen() {
@@ -38,7 +41,9 @@ function Screen() {
             {page === "home" ? (
               <Home />
             ) : page === "suggestions" ? (
-              <Suggestions />
+              <Suggestions key={owner} />
+            ) : page === "stats" ? (
+              <Stats key={owner}/>
             ) : page === "search" ? (
               <Results />
             ) : page === "chat" ? (

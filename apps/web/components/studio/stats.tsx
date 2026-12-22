@@ -1,180 +1,259 @@
 import { useMemo, useState } from "react";
 import {
-  CalendarDays, ChartNoAxesColumn, Clock3, Download, Headphones,
-  ListPlus, Pause, Play, UserRound,
+  Activity, CalendarDays, ChartNoAxesColumn,
+  Clock3, Download, Flame, Headphones, History, LibraryBig, ListPlus, Pause,
+  Play, Radio, Sparkles, Users, Waves, Trophy, ArrowLeftRight,
 } from "lucide-react";
-import { type ArtistProfile, type Library, type Track } from "@/lib/catalog";
-import { songArtists } from "@/lib/credits";
-import { localDay, ranked, topSongs } from "@/lib/listening";
 import { useStudio } from "@/lib/studio";
+import { localDay } from "@/lib/listening";
+import {
+  statistics, libraryStats, weekdays, hourName,
+  type Statistics,
+} from "@/lib/statistics";
 import { Artwork } from "./artwork";
 import { SongInfo } from "./artists";
 import { exportJSON } from "./extras";
 import { ContinuousList } from "./list-tools";
+import { Challenges, useChallenges } from "./challenges";
+import { ActivityChart, Favorite, Figures, amount, timing, duration, describe, dateLabel, playLabel, percent } from "./stats-overview";
+import { Compare, useComparisons } from "./compare";
 
-const views = ["Artists", "Songs", "Days", "Hours"] as const;
-type View = (typeof views)[number];
-type Rank = {
-  id: string;
-  label: string;
-  count: number;
-  track?: Track;
-  artist?: ArtistProfile;
-};
+const periods = [[1, "Today"], [7, "7 days"], [30, "30 days"], [365, "1 year"], [0, "All time"], [-1, "Custom"]] as const;
+const views = ["Songs", "Artists", "Albums", "Collaborations", "Genres", "Moods", "Hours", "Days", "Weekdays", "Months"] as const;
 
-function summarize(library: Library, days: number, from: string, to: string) {
-  const today = new Date();
-  const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1).getTime();
-  const events = (library.listens ?? []).filter((e) =>
-    days ? e.at >= cutoff : (!from || localDay(e.at) >= from) && (!to || localDay(e.at) <= to),
-  );
-  const songs = topSongs(events, library);
-  const list = songs.map((s) => s.track);
-  const profiles = new Map(library.artistProfiles?.map((p) => [p.name, p]));
-  const totals = new Map<string, number>();
-  for (const { track, count } of songs) {
-    for (const { name, id } of songArtists(track)) {
-      const known = profiles.get(name);
-      profiles.set(name, { name, id: known?.id ?? id, coverUrl: known?.coverUrl ?? track.coverUrl });
-      totals.set(name, (totals.get(name) ?? 0) + count);
-    }
+function Rankings({ data }: {data: Statistics}) {
+  const { music, library, navigate, update, viewArtist } = useStudio();
+  const [view, choose] = useState<typeof views[number]>("Songs");
+  const [byTime, sort] = useState(false);
+  const [expanded, expand] = useState(false);
+  const metric = byTime ? "seconds" : "count";
+  const sorted = useMemo(() => byTime
+    ? data.rankings[view].filter(row => row.timed).sort((a,b) => b.seconds - a.seconds)
+    : data.rankings[view], [byTime, data, view]);
+  const rows = expanded ? sorted : sorted.slice(0, 6);
+  const list = useMemo(() => (view === "Songs" ? sorted : data.rankings.Songs).map(r => r.track!), [data, sorted, view]);
+  async function save() {
+    const id = "list-" + Date.now();
+    const name = "Replay · " + data.from + " – " + data.to;
+    if (await update({ ...library, playlists: [{ id, name, tracks: list }, ...library.playlists] })) navigate(id);
   }
-  const artists = Array.from(totals).sort((a, b) => b[1] - a[1]);
-  const dates = ranked(events.map((e) => localDay(e.at)));
-  const hours = ranked(events.map((e) => String(new Date(e.at).getHours()).padStart(2, "0") + ":00"));
-  const counts = new Map(hours);
-  const distribution = Array.from({ length: 24 }, (_, hour) => {
-    const label = String(hour).padStart(2, "0") + ":00";
-    return { label, count: counts.get(label) ?? 0 };
-  });
-  return { plays: events.length, artists, songs, dates, hours, distribution, profiles, list };
+  const current = music.state.track.id;
+  const top = sorted[0]?.[metric] || 1;
+  return <section className="stat-card top-charts">
+    <header>
+      <h2>Top charts</h2>
+      <div className="rank-sort">
+        <button aria-pressed={!byTime} onClick={() => sort(false)}>Plays</button>
+        <button aria-pressed={byTime} disabled={!data.current.timed} onClick={() => sort(true)}>Time</button>
+      </div>
+    </header>
+    <div className="rank-views" role="group" aria-label="Rank by">
+      {views.map(key => <button key={key} aria-pressed={view === key} onClick={() => {
+        choose(key); expand(false);
+      }}>{key}</button>)}
+    </div>
+    {(view === "Genres" || view === "Moods") && (
+      <p className="data-note">Tags and release titles matched {view === "Genres" ? data.genresKnown : data.moodsKnown} of {data.current.count} plays. A song can have multiple labels.</p>
+    )}
+    <div className="stat-rankings" data-list-scroll key={view + metric}>
+      <ContinuousList items={rows} height={60}>{(row, i) => {
+        const { track, artist } = row;
+        const label = view === "Days" ? dateLabel(row.id, true) : row.label;
+        const active = track?.id === current;
+        return <div className="stat-line" key={row.id}>
+          <span>{i + 1}</span>
+          {view === "Songs" && track ? (
+            <SongInfo track={track} active={active}
+              onClick={() => active ? music.toggle() : music.play(track, list, false, false)}>
+              <span className="thumbnail">
+                <Artwork track={track}/>
+                {active && music.state.playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}
+              </span>
+            </SongInfo>
+          ) : artist ? (
+            <button className="rank-item" onClick={() => viewArtist(artist.name, artist.id)}>
+              <img src={artist.coverUrl} alt="" loading="lazy"/><b>{artist.name}</b>
+            </button>
+          ) : view === "Albums" && track ? (
+            <button className="rank-item" disabled={!row.album} onClick={() => navigate("album-" + row.album)}>
+              <Artwork track={track}/><span className="labels"><b>{label}</b><small>{row.subtitle}</small></span>
+            </button>
+          ) : <span className="rank-item">{view === "Hours" ? <Clock3/> : ["Days","Months","Weekdays"].includes(view) ? <CalendarDays/> : <Waves/>}<b>{label}</b></span>}
+          <span className="stat-meter"><i style={{width: 100 * row[metric] / top + "%"}}/></span>
+          <span className="rank-values" title={describe(row)}>
+            <b>{byTime ? timing(row) : amount(row.count)}</b>
+            <small>{byTime ? playLabel(row.count) : timing(row)}</small>
+          </span>
+        </div>;
+      }}</ContinuousList>
+      {!rows.length && <p>No {view.toLowerCase()} with matching data in this period.</p>}
+    </div>
+    {sorted.length > 6 && <button className="all-ranks" onClick={() => expand(!expanded)}>
+      {expanded ? "Show top 6" : "View all " + amount(sorted.length)}
+    </button>}
+    <div className="rank-actions">
+      <button className="primary" disabled={!list.length} onClick={() => music.play(list[0]!, list, false, false)}><Play fill="currentColor"/>Replay top songs</button>
+      <button className="secondary" disabled={!list.length} onClick={save} title="Save as playlist"><ListPlus/><span>Save as playlist</span></button>
+    </div>
+  </section>;
+}
+
+function Rhythm({ data }: {data: Statistics}) {
+  const [selected, select] = useState("");
+  const peak = Math.max(1, ...data.heatmap.flat().map(t => t.count));
+  const { Hours, Weekdays, Days } = data.rankings;
+  return <section className="stat-card rhythm">
+    <h2>Listening patterns</h2>
+    <p>{selected || "Plays by day and hour · Local time"}</p>
+    <div className="heatmap" onPointerLeave={() => select("")} onBlur={() => select("")}>
+      {data.heatmap.map((row, d) => <div key={d}>
+        <span>{weekdays[d]}</span>
+        {row.map((cell, hour) => {
+          const text = weekdays[d] + " · " + hourName(hour) + " · " + describe(cell);
+          return <button key={hour} aria-label={text} tabIndex={cell.count ? 0 : -1}
+            onClick={() => select(text)} onFocus={() => select(text)} onPointerEnter={() => select(text)}
+            style={cell.count ? { background: "color-mix(in srgb, var(--accent) " + (25 + 75 * Math.sqrt(cell.count / peak)) + "%,var(--bar))" } : {}}/>;
+        })}
+      </div>)}
+      <div className="heat-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
+    </div>
+    <Figures items={[
+      ["Peak hour", Hours[0]?.label], ["Top weekday", Weekdays[0]?.label], ["Weekend", percent(data.weekend, data.current.count)],
+    ]}/>
+    <div className="stat-best"><Flame/><div><b>{playLabel(Days[0]!.count)}</b><p>Biggest day · {dateLabel(Days[0]!.label,true)}</p></div></div>
+    <Figures items={[
+      ["End streak", data.streak + "d"], ["Best streak", data.bestStreak + "d"], ["Active days", percent(data.activeDays,data.span)],
+    ]}/>
+  </section>;
+}
+
+function Habits({ data }: {data: Statistics}) {
+  const { current, completed, skipped, unfinished, sessions } = data;
+  const { count, timed, seconds } = current;
+  const opened = data.rankings.Sources.reduce((sum,r) => sum + r.count, 0);
+  const outcomes = [
+    ["Completed", completed, "var(--accent)"],
+    ["Early skips", skipped, "#f2ae60"],
+    ["Other plays", unfinished, "var(--muted)"],
+  ] as const;
+  return <>
+    <div className="stats-pair">
+      <section className="stat-card">
+        <h2><Activity/>Play outcomes</h2>
+        <div className="outcome-bar" aria-hidden="true">
+          {outcomes.map(([key,n,color]) => n ? <i key={key} style={{flex:n, background:color}}/> : null)}
+        </div>
+        {outcomes.map(([key,n,color]) => <div className="outcome-row" key={key}>
+          <i style={{background:color}}/>{key}<b>{amount(n)}</b><span>{percent(n,count)}</span>
+        </div>)}
+        <Figures items={[
+          ["Plays / day", amount(count / data.span)], ["Per active day", amount(count/data.activeDays)], ["Plays / song", amount(count / data.songCount)],
+          ["Avg. listen", timed ? duration(seconds / timed) : "—"], ["Median listen", timed ? duration(data.median) : "—"], ["Longest listen", data.longestPlay ? duration(data.longestPlay.seconds!) : "—"],
+        ]}/>
+      </section>
+      <section className="stat-card">
+        <h2><Sparkles/>Discovery & replays</h2>
+        <div className="discovery-ring">
+          <div style={{background: "conic-gradient(var(--accent) " + data.discoveries * 100 / count + "%,var(--lift) 0)"}}>
+            <b>{percent(data.discoveries, count)}</b>
+          </div>
+          <div><strong>{amount(data.discoveries)} first plays</strong><p>{amount(data.replays)} return visits</p></div>
+        </div>
+        <Figures items={[
+          ["Played once", amount(data.oneOffs)], ["Back-to-back", amount(data.repeated)], ["Longest run", amount(data.longestRun)],
+          ["Liked plays", percent(data.favorites,count)], ["Followed artists", percent(data.followedPlays,count)], ["Collaborations", percent(data.collaborations,count)],
+        ]}/>
+      </section>
+      <section className="stat-card">
+        <h2><Clock3/>Sessions</h2>
+        <Figures items={[
+          ["Sessions", amount(sessions)], ["Avg. plays", amount(count/sessions)], ["Most plays", amount(data.longestSession)],
+          ["Total time", timing(current)], ["Time / session", timed === count ? duration(seconds/sessions) : "—"], ["Longest session", timed === count ? duration(data.longestSessionTime) : "—"],
+        ]}/>
+        <p className="data-note">A new session starts after a 30-minute gap.</p>
+        {[data.firstPlay!, data.lastPlay!].map((t,i) => <div key={i} className="stat-moment">
+          <span>{i ? "Last" : "First"} play</span><b>{t.title}</b><time>{new Date(t.at).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time>
+        </div>)}
+      </section>
+      <section className="stat-card">
+        <h2><Radio/>Where plays started</h2>
+        {data.rankings.Sources.map(row => <div className="source-row" key={row.id}>
+          {row.label}<b>{playLabel(row.count)}</b><span className="stat-meter"><i style={{width:100 * row.count / opened + "%"}}/></span>
+        </div>)}
+        <div className="stat-best"><Users/><div><b>{opened ? playLabel(data.jam) : "—"}</b><p>Started in a Jam</p></div></div>
+        {opened < count && <p className="data-note">{playLabel(count - opened)} predate source tracking.</p>}
+      </section>
+    </div>
+  </>;
 }
 
 export function Stats() {
-  const { library, music, open, update, navigate, viewArtist, incognito } = useStudio();
-  const [days, range] = useState(30);
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [view, choose] = useState<View>("Artists");
-  const stats = useMemo(() => summarize(library, days, from, to), [library, days, from, to]);
-  const { plays, artists, songs, dates, hours, distribution, list } = stats;
-  const rows = useMemo<Rank[]>(() => {
-    if (view === "Songs") return stats.songs.map(({ track, count }) =>
-      ({ id: track.id, label: track.title, track, count }));
-    if (view === "Artists") return stats.artists.map(([name, count]) =>
-      ({ id: name, label: name, count, artist: stats.profiles.get(name) }));
-    const data = view === "Days" ? stats.dates : stats.hours;
-    return data.map(([id, count]) => ({ id, count, label: view === "Days"
-      ? new Date(id + "T12:00:00").toLocaleDateString(undefined, { dateStyle: "medium" })
-      : id }));
-  }, [stats, view]);
-  const label = days ? days + " days" : from || to
-    ? [from || "Start", to || "Today"].join(" – ") : "All plays";
-  async function save() {
-    const id = "list-" + Date.now();
-    if (await update({
-      ...library,
-      playlists: [{ id, name: "Replay · " + label, tracks: list }, ...library.playlists],
-    })) navigate(id);
-  }
-  const current = music.state.track.id;
-  const KeyIcon = view === "Days" ? CalendarDays : Clock3;
-  return (
-    <section className="listening-stats">
-      <h2><ChartNoAxesColumn />Listening stats</h2>
-      <div className="stat-period" role="group" aria-label="Listening period">
-        {[7, 30, 365, 0].map((d) => (
-          <button aria-pressed={d === days} key={d} onClick={() => range(d)}>
-            {d ? d + " days" : "Custom"}
-          </button>
-        ))}
+  const { library, incognito, open, navigate, downloads } = useStudio();
+  const [tab, selectTab] = useState("overview");
+  const contests = useChallenges(tab === "challenges");
+  const comparisons = useComparisons(tab === "compare");
+  const [period, change] = useState({days: 30, from: "", to: ""});
+  const today = localDay(Date.now());
+  const data = useMemo(() => statistics(library, period, new Date(today + "T23:59:59.999").getTime()), [library, period, today]);
+  const saved = useMemo(() => libraryStats(library), [library]);
+  const { days, from, to } = period;
+  const invalid = days < 0 && from && to && from > to;
+  const count = data.current.count;
+  const downloaded = downloads.items.filter(i => i.pinned).length;
+  return <div className="listening-stats">
+    <header className="stats-header">
+      <h1>Listening stats</h1>
+      <div>
+        <button onClick={() => exportJSON("Avren-listening", {...data, library: saved, downloaded})} title="Export stats">
+          <Download/><span>Export stats</span>
+        </button>
       </div>
-      {!days && (
-        <div className="stat-dates">
-          <label>From<input aria-label="Start date" type="date" max={to} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-          <label>To<input aria-label="End date" type="date" min={from} value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        </div>
-      )}
-      {plays ? (
-        <>
-          <div className="stat-summary">
-            <div className="stat-total">
-              <b>{plays.toLocaleString()}</b>
-              {plays === 1 ? "Recorded play" : "Recorded plays"}
-            </div>
-            <figure className="stat-graph" aria-label="Plays by hour of the day">
-              <div>
-                {distribution.map(({ label, count }, i) => (
-                  <i
-                    key={label}
-                    title={label + " · " + count + (count === 1 ? " play" : " plays")}
-                    className={count ? "has-plays" : undefined}
-                    style={{ height: (100 * count) / hours[0]![1] + "%", animationDelay: i * 14 + "ms" }}
-                  />
-                ))}
-              </div>
-              <figcaption><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></figcaption>
-            </figure>
-            <dl>
-              <div><dt>Artists</dt><dd>{artists.length.toLocaleString()}</dd></div>
-              <div><dt>Songs</dt><dd>{songs.length.toLocaleString()}</dd></div>
-              <div><dt>Active days</dt><dd>{dates.length.toLocaleString()}</dd></div>
-            </dl>
-          </div>
-          <div className="stat-views" role="group" aria-label="Rank by">
-            {views.map((item) => (
-              <button key={item} aria-pressed={view === item} onClick={() => choose(item)}>{item}</button>
-            ))}
-          </div>
-          <div className="stat-rankings" data-list-scroll key={view + label}>
-            <ContinuousList items={rows} height={58}>{(row, i) => {
-              const { track, artist, count } = row;
-              return (
-                <div className="stat-line" key={row.id}>
-                  <span className="rank-no">{i + 1}</span>
-                  {track ? (
-                    <SongInfo track={track} active={current === track.id} onClick={() =>
-                      current === track.id ? music.toggle() : music.play(track, list, false, false)}>
-                      <span className="thumbnail">
-                        <Artwork track={track} />
-                        {current === track.id && music.state.playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
-                      </span>
-                    </SongInfo>
-                  ) : artist ? (
-                    <button className="stat-artist" onClick={() => viewArtist(artist.name, artist.id)}>
-                      {artist.coverUrl ? <img draggable={false} src={artist.coverUrl} alt="" loading="lazy"/> : <UserRound />}
-                      <b>{artist.name}</b>
-                    </button>
-                  ) : (
-                    <span className="stat-label"><KeyIcon />{row.label}</span>
-                  )}
-                  <span className="stat-meter" aria-hidden="true"><i style={{ width: (100 * count) / rows[0]!.count + "%" }} /></span>
-                  <b title={count + (count === 1 ? " play" : " plays")}>{count.toLocaleString()}</b>
-                </div>
-              );
-            }}</ContinuousList>
-          </div>
-          <div className="stat-actions">
-            <button className="primary" onClick={() => { music.play(list[0]!, list, false, false); open(""); }}>
-              <Play fill="currentColor" />Replay top songs
-            </button>
-            <button className="secondary" title="Save as playlist" onClick={save}><ListPlus /><span>Save as playlist</span></button>
-            <button className="secondary" title="Export stats" onClick={() =>
-              exportJSON("Avren-listening", { period: label, artists, songs, dates, hours })}>
-              <Download />
-            </button>
-          </div>
-        </>
-      ) : (
-        <div className="stats-empty">
-          <Headphones />
-          <h3>{incognito ? "Listening history is paused" : "No plays in this period"}</h3>
-          <p>{incognito ? "Turn history back on in Settings to record new plays." : "Choose a different date range or play some music to see your rankings here."}</p>
-          <button className="secondary" onClick={() => incognito ? open("settings") : navigate("search")}>
-            {incognito ? "Open settings" : "Find music"}
-          </button>
-        </div>
-      )}
+    </header>
+    <div className="stats-switch">
+      <button aria-pressed={tab==="overview"} onClick={() => selectTab("overview")}><ChartNoAxesColumn/>Overview</button>
+      <button aria-pressed={tab==="compare"} onClick={() => selectTab("compare")}><ArrowLeftRight/>Compare{!!comparisons.invites && <i>{comparisons.invites}</i>}</button>
+      <button aria-pressed={tab==="challenges"} onClick={() => selectTab("challenges")}><Trophy/>Challenges{!!contests.invites && <i>{contests.invites}</i>}</button>
+      <button className="stats-history" onClick={() => navigate("history")} title="Open history"><History/><span>History</span></button>
+    </div>
+    {tab === "compare" ? <Compare {...comparisons}/> : tab === "challenges" ? <Challenges {...contests}/> : <>
+    <div className="stat-period" role="group" aria-label="Listening period">
+      {periods.map(([d, name]) => <button key={d} aria-pressed={days === d} onClick={() => change({...period, days:d})}>{name}</button>)}
+    </div>
+    {days < 0 && <div className="stat-dates">
+      <label>From<input aria-label="Start date" type="date" max={to || today} value={from} onChange={e => change({...period,from:e.target.value})}/></label>
+      <label>To<input aria-label="End date" type="date" min={from} max={today} value={to} onChange={e => change({...period,to:e.target.value})}/></label>
+    </div>}
+    {incognito && <button className="history-paused" onClick={() => open("settings")}>Listening history is paused · Open settings</button>}
+    {invalid ? <p role="alert">Choose an end date on or after the start date.</p> : count ? <>
+      <div className="stat-overview">
+        <ActivityChart key={data.from + data.to} data={data} compare={days !== 0}/>
+        <Favorite data={data}/>
+      </div>
+      {data.current.timed < count && <p className="data-note">Listening time covers {amount(data.current.timed)} of {playLabel(count)}. Older plays have no recorded duration.</p>}
+      <div className="stats-pair">
+        <Rankings data={data} key={data.from + data.to}/>
+        <Rhythm data={data}/>
+      </div>
+      <Habits data={data}/>
+    </> : (
+      <section className="stats-empty stat-card">
+        <Headphones/><h2>No plays in this period</h2>
+        <p>{incognito ? "Turn history back on to record new plays." : "Play music to see your charts, listening patterns and streaks."}</p>
+        <button className="primary" onClick={() => incognito ? open("settings") : library.listens?.length ? change({...period,days:0}) : navigate("suggestions")}>
+          {incognito ? "Open settings" : library.listens?.length ? "See all time" : "Explore suggestions"}
+        </button>
+      </section>
+    )}
+    <section className="stat-card library-stats">
+      <h2><LibraryBig/>Library snapshot</h2>
+      <p className="data-note">Current library across all dates · {duration(saved.seconds)} of known track lengths</p>
+      <Figures items={[
+        ["Saved tracks", saved.tracks], ["Never played", saved.unplayed], ["Likes", saved.liked], ["Following", saved.followed],
+        ["Playlists", saved.playlist], ["Pinned", saved.pinned], ["Albums", saved.album], ["Singles", saved.single],
+        ["EPs", saved.ep], ["Podcasts", saved.podcast], ["Hidden songs", saved.hidden], ["Downloads", downloaded],
+      ]}/>
     </section>
-  );
+    <p className="data-note">Charts use recorded online plays on this account. Private listening and local files are excluded. Each credited artist gets one play. Times are measured during playback, excluding pauses and seeks.</p>
+    </>}
+  </div>;
 }

@@ -68,7 +68,6 @@ dialog:not(.lyrics-dialog) .panel h2 {
 .panel .stack .motion-toggle { padding-inline: 14px; }
 @media(min-width:741px) {
   dialog:not(.lyrics-dialog) { width: min(452px, 92vw); border-radius: 24px; }
-  dialog[data-panel="stats"] { width: min(560px, 92vw); }
   dialog:is([data-panel="queue"],[data-panel="import"],[data-panel="sound"]) { width: min(500px, 92vw); }
   .motion dialog:not(.lyrics-dialog)[open] { animation: open-panel .26s var(--ease); }
 }
@@ -76,110 +75,12 @@ dialog:not(.lyrics-dialog) .panel h2 {
   from { opacity: 0; transform: translateY(12px) scale(.97); }
 }
 
-.listening-stats { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
-.panel .listening-stats h2 { margin-bottom: 2px; }
-.stat-period, .stat-views { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
-.stat-period {
-  background: color-mix(in srgb, var(--bg) 65%, var(--line));
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-.stat-period button, .stat-views button {
-  min-height: 35px;
-  font-size: 13px;
-  color: var(--muted);
-  font-weight: 570;
-}
-.stat-period button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--surface), var(--text) 7%);
-  box-shadow: 0 2px 7px #0002;
-  border-radius: 10px;
-  color: var(--text);
-}
-.stat-dates { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
-.stat-dates label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
-.stat-dates input { width: 100%; min-width: 0; background: var(--soft); border: 1px solid var(--line); color: var(--text); padding: 9px; border-radius: 10px; }
-.stat-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  align-items: center;
-  gap: 18px;
-  padding: 20px 22px 18px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: radial-gradient(ellipse at top right, color-mix(in srgb,var(--accent) 19%,transparent), transparent 78%), var(--soft);
-  font-variant-numeric: tabular-nums;
-}
-.stat-total, .stat-summary dt, .stat-graph figcaption { font-size: 12px; color: var(--sub); }
-.stat-total b { display: block; color: var(--text); font-size: clamp(30px,8vw,46px); letter-spacing: -.065em; line-height: 1.1; margin-bottom: 4px; }
-.stat-graph { margin: 0; }
-.stat-graph > div { height: 53px; display: flex; align-items: end; gap: 3px; }
-.stat-graph i { min-height: 3px; flex: 1; border-radius: 4px; background: color-mix(in srgb,var(--accent) 25%,transparent); }
-.stat-graph .has-plays { background: linear-gradient(color-mix(in srgb,var(--accent) 70%,white), var(--cta)); }
-.stat-graph i:hover { background: var(--text); }
-.stat-graph figcaption { display: flex; justify-content: space-between; font-size: 10px; margin-top: 6px; }
-.stat-summary dl { display: flex; border-top: 1px solid color-mix(in srgb,var(--text) 11%,transparent); padding-top: 14px; margin: 0; grid-column: 1/-1; justify-content: space-between; }
-.stat-summary dl div { display: flex; flex-direction: column-reverse; gap: 3px; }
-.stat-summary dd { margin: 0; font-size: 20px; font-weight: 660; letter-spacing: -.045em; }
-.stat-views { border-bottom: 1px solid var(--line); }
-.stat-views button { position: relative; min-height: 38px; }
-.stat-views button[aria-pressed=true] { color: var(--accent); }
-.stat-views button[aria-pressed=true]::after { content: ""; position: absolute; inset: auto 12% -1px; height: 2px; border-radius: 4px; background: var(--accent); }
-.stat-rankings { overflow-y: auto; max-height: min(290px, 32dvh); margin-block: -8px; }
-.stat-line {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) 22% minmax(32px, auto);
-  gap: 10px;
-  height: 58px;
-  align-items: center;
-  padding-right: 6px;
-  font-variant-numeric: tabular-nums;
-}
-.stat-line > b { font-size: 13px; font-weight: 600; text-align: right; }
-.rank-no { color: var(--muted); font-size: 12px; text-align: center; }
-.stat-artist, .stat-label { display: flex; align-items: center; gap: 12px; min-width: 0; justify-content: flex-start; }
-.stat-artist b { font-weight: 560; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.stat-artist:hover { text-decoration: underline; }
-.stat-artist img, .stat-line .thumbnail { width: 39px; height: 39px; flex: none; }
-.stat-artist img { border-radius: 50%; }
-.stat-label svg { width: 18px; color: var(--muted); }
-.stat-meter { height: 5px; border-radius: 5px; background: var(--lift); }
-.stat-meter i { display: block; height: 100%; min-width: 3px; border-radius: inherit; background: var(--accent); }
-.stat-actions { display: flex; gap: 8px; border-top: 1px solid var(--line); padding-top: 16px; }
-.stat-actions button { flex: 1; padding: 0 12px; font-size: 13px; }
-.stat-actions button:last-child { flex: none; width: 44px; }
-.stat-actions svg { width: 18px; height: 18px; }
-.stats-empty { text-align: center; padding: 25px 10px 16px; }
-.stats-empty > svg { width: 48px; height: 48px; color: var(--accent); }
-.stats-empty h3 { margin-top: 18px; font-size: 19px; letter-spacing: -.04em; }
-.stats-empty p { margin: 8px auto 18px; max-width: 290px; }
-.motion .stat-graph .has-plays { animation: chart-rise .46s var(--ease) backwards; transform-origin: bottom; }
-.motion .stat-meter i, .motion .stat-views button[aria-pressed=true]::after { animation: bar-grow .32s var(--ease); transform-origin: left; }
-@keyframes chart-rise { from { transform: scaleY(.03); } }
-@keyframes bar-grow { from { transform: scaleX(0); } }
 @media(max-width:740px) {
   dialog:not(.lyrics-dialog) { max-height: 94dvh; }
   dialog:not(.lyrics-dialog) .panel { padding-top: 26px; max-height: 93dvh; }
-  .listening-stats { gap: 12px; }
-  .stat-summary { padding: 16px; gap: 14px; }
-  .stat-graph > div { height: 42px; gap: 2px; }
-  .stat-summary dl { padding-top: 11px; }
-  .stat-summary dd { font-size: 18px; }
-  .stat-rankings { margin-block: -5px; }
-  .stat-line { gap: 7px; grid-template-columns: 20px minmax(0,1fr) 17% minmax(22px,auto); }
-  .stat-artist, .stat-line .song-info { gap: 9px; }
-  .stat-period button, .stat-views button { font-size: 12px; }
-}
-@media(max-width:480px) {
-  .stat-actions button.secondary { width: 44px; flex: none; }
-  .stat-actions button span { display: none; }
 }
 @media(max-width:355px) {
   dialog:not(.lyrics-dialog) { --edge: 14px; }
-  .stat-meter { display: none; }
-  .stat-line { grid-template-columns: 18px minmax(0,1fr) auto; }
-  .stat-total, .stat-summary dt { font-size: 11px; }
 }
 
 /* The preview inherits the candidate palette, the label inherits the active theme. */

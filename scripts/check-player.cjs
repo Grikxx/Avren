@@ -808,6 +808,110 @@ async function devices(browser, url) {
   await title(foot(b), "Pause").click();
 }
 
+async function sharedStatsAndStations(host, guest) {
+  await button(foot(host),"Song mixes and stations").click();
+  await dialog(host).getByText("Start station").click();
+  await dialog(host).getByText("The Echoes station").waitFor();
+  await dialog(host).getByText("Fourth", {exact:true}).waitFor();
+  await button(dialog(host),"Listen together").click();
+  await button(host,"Start a Jam").click();
+  await dialog(host).getByText("Invite",{exact:true}).click();
+  await guest.locator(".jam-button:visible").click();
+  await button(guest,"Join Jam").click();
+  await dialog(guest).getByText("The Echoes station").waitFor();
+  await button(guest,"Open shared queue").click();
+  await button(host,"Open shared queue").click();
+  await host.locator(".queue-row").first().waitFor();
+  assert.deepEqual(await guest.locator(".queue-row b").allInnerTexts(),await host.locator(".queue-row b").allInnerTexts());
+  await close(guest);
+  await close(host);
+  const initial = await foot(host).locator(".song-hit").innerText();
+  await title(foot(guest),"Next").click();
+  await foot(host).getByText(initial,{exact:true}).waitFor({state:"hidden"});
+  const next = await foot(host).locator(".song-hit").innerText();
+  await foot(guest).getByText(next,{exact:true}).waitFor();
+  await title(foot(host),"Pause").click();
+  await title(host,"Open Jam").click();
+  await button(host,"End Jam").click();
+  await close(host);
+  await title(foot(host),"Queue").click();
+  await button(dialog(host),"End station").click();
+  await dialog(host).getByText("The Echoes station").waitFor({state:"hidden"});
+  await close(host);
+  for (const page of [host,guest]) {
+    await button(page,"Stats").click();
+    await button(page,"Compare").click();
+    await page.getByText("Listening trends").waitFor();
+    await button(page,"Friends").click();
+  }
+  await button(host,"Invite @guest_avren").click();
+  await button(guest,"Accept comparison").click();
+  await host.getByText("Last 30 days · UTC").waitFor();
+  await guest.getByText("Last 30 days · UTC").waitFor();
+  await button(guest,"Stop sharing with @host_avren").click();
+  await host.getByText("Last 30 days · UTC").waitFor({state:"hidden"});
+  await button(host,"Challenges").click();
+  await button(guest,"Challenges").click();
+  await button(host,"Invite @guest_avren").click();
+  await button(guest,"Accept challenge").click();
+  await button(host,"Leave challenge").waitFor();
+  await guest.locator(".match-score").waitFor();
+  await title(foot(host),"Next").click();
+  await bar(host).getByText("0:01").waitFor();
+  await title(foot(host),"Pause").click();
+  await button(guest,"Refresh scores").click();
+  await guest.locator(".duel-result").getByText("@host_avren leads by 1").waitFor();
+  assert.equal(await guest.locator("main").evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  guest.once("dialog",d=>d.accept());
+  await button(guest,"Leave challenge").click();
+  await host.locator(".match-score").waitFor({state:"hidden"});
+  await button(host,"Chat").click();
+}
+
+async function newMixes(browser,url) {
+  const {page} = await client(browser,url,390);
+  const second = {...songs[1],artist:"The Echoes, Lake",artists:[{name:"The Echoes"},{name:"Lake"}]};
+  const lake = {...songs[0],artist:"Lake",title:"Tides",id:"01234567897"};
+  const ep={id:"MPREb_123456",kind:"ep",title:"Fresh EP",artist:"Lake",coverUrl:songs[1].coverUrl};
+  const show={id:"MPSPPL12345678901234567890",kind:"podcast",title:"Fresh podcast",artist:"Echo",coverUrl:songs[0].coverUrl};
+  await page.route("**/api/discover",r=>r.fulfill({json:[]}));
+  await page.route("**/api/search",r=>{
+    const {kind,query} = r.request().postDataJSON();
+    return r.fulfill({json:kind==="ep"?[ep]:kind==="podcast"?[show]:query==="Lake"?[lake]:[songs[0],second,songs[2]]});
+  });
+  await page.route("**/api/playlist",r=>{
+    const item = r.request().postDataJSON().source===ep.id ? ep : show;
+    return r.fulfill({json:{name:item.title,kind:item.kind,source:item.id,tracks:songs}});
+  });
+  await button(page,"Suggestions").click();
+  await title(page,"Mood and genre").click();
+  await button(page,"Rock").click();
+  await page.getByRole("heading",{name:"Rock mix"}).waitFor();
+  assert.equal(await page.locator(".style-popup:visible").count(),0);
+  for(const [label,item] of [["EPs",ep],["Podcasts",show]]) {
+    await button(page.locator(".mix-tabs"),label).click();
+    await page.locator(".mix-pick").getByText(item.title).click();
+    await page.getByRole("heading",{name:item.title}).waitFor();
+    await button(page,"Suggestions").click();
+  }
+  await button(page,"Search").click();
+  await page.getByLabel("Search music").fill("Echo");
+  await page.locator("main .song-art").nth(1).click();
+  await bar(page).getByText("0:01").waitFor({state:"attached"});
+  await button(foot(page),"Song mixes and stations").click();
+  await dialog(page).getByText("Artist mix",{exact:true}).click();
+  await page.locator(".mix-mode").first().waitFor({state:"hidden"});
+  await button(page,"Open play queue").click();
+  const names = await dialog(page).locator(".queue-row .artist-links").allInnerTexts();
+  assert.deepEqual(names,["The Echoes","Lake","The Echoes"]);
+  await close(page);
+  await page.route("**/api/related", r => r.fulfill({json:[{...songs[0],title:"Fourth",id:"01234567893"}]}));
+  await button(foot(page),"Song mixes and stations").click();
+  await dialog(page).getByText("Mood & genre mix").click();
+  await foot(page).getByText("Fourth",{exact:true}).waitFor();
+  await page.close();
+}
+
 async function friendsAndJam(browser, url) {
   const { page: host } = await client(browser, url);
   const { page: guest } = await client(browser, url);
@@ -883,6 +987,8 @@ async function friendsAndJam(browser, url) {
   await close(host);
   await button(guest, "Chat").click();
   await button(guest, "Jam with friends").waitFor();
+  await sharedStatsAndStations(host,guest);
+  await button(guest,"Chat").click();
   await guest.locator(".contacts .avatar").click();
   guest.once("dialog", (d) => d.accept());
   await button(guest, "Remove friend").click();
@@ -1091,10 +1197,18 @@ async function studio(browser, url) {
   await page.locator(".avren.Iris.player-floating.artwork-sleeve.density-roomy").waitFor();
   await button(page,"Library").click();
   await button(main,"Stats").click();
-  await dialog(page).getByText("Recorded plays").waitFor();
-  await button(dialog(page),"Hours").click();
-  await dialog(page).locator(".stat-line").first().waitFor();
-  await close(page);
+  await main.getByText("Recorded plays").waitFor();
+  await button(main,"Hours").click();
+  await main.locator(".stat-line").first().waitFor();
+  await button(main,"Custom").click();
+  await main.getByLabel("End date").fill("2000-01-01");
+  await main.getByText("No plays in this period").waitFor();
+  await button(main,"All time").click();
+  await main.getByText("Listening patterns").waitFor();
+  await button(main,"Songs").click();
+  await button(main,"Time").click();
+  await main.locator(".stat-line").first().waitFor();
+  assert.equal(await main.evaluate(el => el.scrollWidth - el.clientWidth), 0);
   await title(page,"Settings").click();
   await button(dialog(page),"Customize interface").click();
   await button(dialog(page),"Reset layout & style").click();
@@ -1137,6 +1251,8 @@ async function run() {
       headless: true,
       executablePath: process.env.CHROME_BIN,
     });
+    await newMixes(browser,url);
+    console.log("Mood picker, EP and podcast discovery, multi-artist and song-style mixes passed.");
     await studio(browser, url);
     console.log("Play history, artwork, artist links, filters, EPs, podcasts, stats and layout settings passed.");
     await localLossless(browser, url);

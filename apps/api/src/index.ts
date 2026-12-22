@@ -24,6 +24,7 @@ import { spotify, matchSongs } from "./spotify";
 import { lyrics } from "./lyrics";
 import { qualities, streamAudio } from "./audio";
 import { broadcast, connect, control, revoke, jam } from "./live";
+import { challenges, comparisons, compare, changeMatch } from "./challenges";
 import {
   changeFriend,
   friend,
@@ -141,13 +142,17 @@ type User = NonNullable<Awaited<ReturnType<typeof session>>>;
 async function account(id?: string) {
   const row = id
     ? await one(
-        "SELECT id,name,admin,library FROM users WHERE id=? AND disabled=0",
+        `SELECT id,name,admin,library,(
+          EXISTS(SELECT 1 FROM challenges WHERE recipient=users.id AND started IS NULL) OR
+          EXISTS(SELECT 1 FROM comparisons WHERE recipient=users.id AND started IS NULL)
+        ) AS invited FROM users WHERE id=? AND disabled=0`,
         id,
       )
     : undefined;
   const settings = await one("SELECT * FROM settings");
   return {
     user: row ? { id: row.id, name: row.name, admin: !!row.admin } : null,
+    challengeInvite: !!row?.invited,
     library: row
       ? JSON.parse(String(row.library))
       : { likes: [], history: [], playlists: [] },
@@ -307,6 +312,21 @@ api.get("/contacts", async (_req, res) =>
   res.json((await friends(member(res))).friends),
 );
 api.get("/friends", async (_req, res) => res.json(await friends(member(res))));
+api.get("/challenges", limit(60), async (_req, res) =>
+  res.json(await challenges(member(res).id)),
+);
+api.post("/challenges", limit(24), async (req, res) =>
+  res.json(await changeMatch(member(res), req.body, "challenges")),
+);
+api.get("/comparisons", async (_req, res) =>
+  res.json(await comparisons(member(res).id)),
+);
+api.get("/comparisons/:id", limit(60), async (req, res) =>
+  res.json(await compare(member(res).id, req.params.id)),
+);
+api.post("/comparisons", limit(24), async (req, res) =>
+  res.json(await changeMatch(member(res), req.body, "comparisons")),
+);
 api.get("/friends/search", limit(20), async (req, res) =>
   res.json(await searchFriend(member(res).id, req.query.name)),
 );

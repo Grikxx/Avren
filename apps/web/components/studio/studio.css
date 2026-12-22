@@ -232,12 +232,11 @@ img[src*="i.ytimg.com/vi/"][src$="/hqdefault.jpg"] {object-view-box:inset(12.5% 
 .explore-grid svg {width:18px;height:18px;flex:none}
 .motion .explore-grid img,.motion .release-art img {transition:transform .55s var(--ease)}
 .motion :is(.explore-grid,.release-grid) button:hover img {transform:scale(1.07)}
-.mix-tabs,.compact.search-filters {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.mix-tabs button,.search-filters button {flex:none}
+.compact.search-filters {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.search-filters button {flex:none}
 .search-filters button {text-transform:none}
 @media(max-width:740px){
   .compact.search-filters {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-  .mix-tabs {gap:17px}
   .explore-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
   .explore-grid button {border-radius:12px}
 }

@@ -49,7 +49,7 @@ export type Panel =
   | "add"
   | "options"
   | "import"
-  | "stats"
+  | "mix"
   | "lyrics"
   | "backup"
   | "sound"
@@ -136,6 +136,7 @@ function useStudioState(start: string) {
   });
   const [incoming, setIncoming] = useState<Message | null>(null);
   const [unread, setUnread] = useState(false);
+  const [challengeInvite, invite] = useState(false);
   const [sharing, setSharing] = useState<Track | SharedMusic | null>(null);
   const [shareItem, setShareItem] = useState<SharedMusic | null>(null);
   const [friendRevision, refreshFriends] = useState(0);
@@ -156,6 +157,7 @@ function useStudioState(start: string) {
     if (view !== "search") {setQuery("");setCategory("song");}
     if (view === "chat") setUnread(false);
     else setSharing(null);
+    if (view === "stats") invite(false);
     if (view !== page) {
       const next=++cursor.current;
       visits.current.splice(next,Infinity,{view,top:0,query:"",category:"song"});
@@ -218,6 +220,7 @@ function useStudioState(start: string) {
       storeRecent([]);
     }
     setReady(true);
+    invite(!!data.challengeInvite && location.hash !== "#stats");
     setAccount(data);
   }
   useEffect(() => {
@@ -295,6 +298,7 @@ function useStudioState(start: string) {
       setQuery(past?.query ?? "");
       setCategory(past?.category ?? "song");
       if (path === "chat") setUnread(false);
+      if (path === "stats") invite(false);
       open("");
       content.current?.scrollTo(0, 0);
     };
@@ -541,19 +545,21 @@ function useStudioState(start: string) {
     if (!user && pending.current?.listens === library.listens)
       pending.current = undefined;
   }, [user, library.listens]);
-  function record(t: Track, value?: Listen["feedback"]) {
+  function record(t: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback">) {
     if (incognito || offlineOwner) return;
     const generation = loadId.current;
     const previous =
       pending.current?.generation === generation ? pending.current : undefined;
     let history = previous?.history ?? library.history;
     let listens = previous?.listens ?? library.listens ?? [];
-    if (value) {
+    if (!data.source) {
       const last = listens[0];
       if (last?.id !== t.id || last.feedback) return;
-      listens = [{ ...last, feedback: value }, ...listens.slice(1)];
+      const seconds = Math.round(((last.seconds ?? 0) + (data.seconds ?? 0)) * 10) / 10;
+      listens = [{ ...last, seconds, feedback: data.feedback }, ...listens.slice(1)];
     } else {
       const listen = {
+        ...data,
         id: t.id,
         title: t.title,
         artist: t.artist,
@@ -574,6 +580,12 @@ function useStudioState(start: string) {
   function receive(event: string, data: unknown) {
     if (event === "friends" || event === "connected") {
       refreshFriends((n) => n + 1);
+      const challenge = (data as {challenge?:string} | null)?.challenge;
+      if (challenge && page !== "stats") {
+        invite(true);
+        notify("@" + challenge + ((data as {comparing?: boolean}).comparing
+          ? " invited you to compare listening stats." : " challenged you. Open Stats to join."));
+      }
       const sender = (data as { request?: string })?.request;
       if (sender && page !== "chat") {
         setUnread(true);
@@ -599,11 +611,12 @@ function useStudioState(start: string) {
     userId: user?.id,
     username: user?.name,
     fileOwner: owner,
+    library,
+    candidates,
     ready,
     incognito,
     frequent: (id) => library.listens?.some((t) => t.id === id) ?? false,
     remember: record,
-    feedback: record,
     notify,
     findMusic: () => navigate("search"),
     receive,
@@ -700,6 +713,7 @@ function useStudioState(start: string) {
     incoming,
     setIncoming,
     unread,
+    challengeInvite,
     setUnread,
   };
 }

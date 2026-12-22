@@ -195,6 +195,7 @@ export function JamPanel() {
   return (
     <div className="stack">
       <h2>Avren Jam</h2>
+      {music.state.station && <b className="accent">{music.state.station.name} station</b>}
       {toast && <p role="status">{toast}</p>}
       {session ? (
         <>

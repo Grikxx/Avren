@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Check, Palette, Play, SkipBack, SkipForward, AudioLines, EyeOff,
-  Heart, CircleMinus,
+  Heart, CircleMinus, Sparkles,
   ListPlus,
   LogOut,
   MessageCircle,
@@ -21,7 +21,7 @@ import { songArtists } from "@/lib/credits";
 import { CoverEditor } from "./artwork";
 import { Backups, Queue } from "./extras";
 import { Customize, CustomizeButton } from "./customize";
-import { Stats } from "./stats";
+import { SongMixes } from "./song-mixes";
 import "./extras.css";
 import { DownloadButton } from "./downloads";
 import { ExternalShare, JamButton, JamPanel, SharePanel } from "./social";
@@ -362,6 +362,9 @@ function Choices() {
           ? "Remove from liked songs"
           : "Like song"}
       </button>
+      <button className="action" onClick={() => open("mix")}>
+        <Sparkles/> Song mixes and stations
+      </button>
       <button
         className="action"
         onClick={() => {
@@ -503,7 +506,7 @@ function Devices() {
 }
 
 export function Panels() {
-  const { panel, open, library, update, owner,toast } = useStudio();
+  const { panel, open, library, update, owner,toast,selected } = useStudio();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (panel) {
@@ -517,7 +520,7 @@ export function Panels() {
       className={panel === "lyrics" ? "lyrics-dialog" : undefined}
       onCancel={() => open("")}
       data-panel={panel}
-      aria-label={panel === "stats" ? "Listening stats" : panel}
+      aria-label={panel === "mix" ? "Song mixes" : panel}
       onClick={(e) => {
         if (e.target === ref.current) open("");
       }}
@@ -583,8 +586,8 @@ export function Panels() {
           <Queue />
         ) : panel === "lyrics" ? (
           <Lyrics />
-        ) : panel === "stats" ? (
-          <Stats />
+        ) : panel === "mix" && selected ? (
+          <SongMixes track={selected} />
         ) : panel === "backup" ? (
           <Backups />
         ) : panel && panel !== "import" ? (

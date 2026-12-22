@@ -350,6 +350,8 @@ export function jam(
     change &&
     current.guests.get(me.id)?.device === id
   ) {
+    if ("station" in change && change.station)
+      throw new HttpError(403, "Only the host can start a station.");
     const host = rooms.get(current.host.id)?.streams.get(current.host.device);
     if (!host) throw new HttpError(409, "The host is offline.");
     push(

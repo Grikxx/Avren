@@ -73,7 +73,7 @@ export function adjacent(s: Playback, dir: number, ended = false) {
   if (dir < 0) return s.track;
   const list = playOrder(s);
   const index = list.findIndex((t) => t.id === s.track.id);
-  if (ended && !s.repeat && index === list.length - 1) return;
+  if (ended && !s.repeat && !s.station && index === list.length - 1) return;
   return list[(index + dir + list.length) % list.length] ?? s.track;
 }
 
@@ -141,6 +141,11 @@ export function restore(
     return {
       track,
       queue,
+      station: !onDevice && typeof value.station?.name === "string" &&
+        value.station.name.trim() && value.station.name.length <= 120 &&
+        (value.station.id === undefined || /^UC[\w-]{22}$/.test(value.station.id))
+          ? {name: value.station.name, id: value.station.id} : null,
+      mix: value.mix === "artist" || value.mix === "style" ? value.mix : null,
       trail: {
         past: validTrail(value.trail?.past),
         future: validTrail(value.trail?.future),

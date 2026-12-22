@@ -1,7 +1,7 @@
 import {
   Compass, Heart, History, House, Library, MessageCircle, Palette, Plus,
   Search, Settings2, Shield, UserRound, X, MonitorSpeaker, Disc3, DiscAlbum, Podcast,
-  Download, Users, ChevronLeft, ChevronRight, Import, Pin, AudioLines
+  Download, Users, ChevronLeft, ChevronRight, Import, Pin, AudioLines, ChartNoAxesColumn
 } from "lucide-react";
 import { useStudio } from "@/lib/studio";
 import { isPlaylist } from "@/lib/catalog";
@@ -18,6 +18,7 @@ const main = [
   { id:"home", label:"Home", Icon:House },
   { id:"suggestions", label:"Suggestions", Icon:Compass },
   { id:"chat",label:"Chat",Icon:MessageCircle },
+  { id:"stats",label:"Stats",Icon:ChartNoAxesColumn },
 ];
 const collection = [
   { id:"library",label:"Library",Icon:Library },
@@ -30,13 +31,14 @@ const collection = [
   { id:"history",label:"History",Icon:History },
 ];
 export function Navigation() {
-  const { page, navigate, open, user, library, select, unread, music, importPlaylist, downloads } = useStudio();
+  const { page, navigate, open, user, library, select, unread, music, importPlaylist, downloads, challengeInvite } = useStudio();
   const lists=library.playlists.filter(isPlaylist).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));
   function link({id,label,Icon}:typeof main[number]){
     const active=page===id;
     return <button key={id} className={"nav-button "+(active?"current":"")} aria-current={active?"page":undefined} aria-label={label} title={label} onClick={()=>navigate(id)}>
       <Icon/><span className="nav-name">{label}</span>
       {id==="chat" && (unread || !!music.jam.invitations.length) && <i className="dot"/>}
+      {id==="stats" && challengeInvite && <i className="dot"/>}
       {id==="downloads" && downloads.progress && <i className="dot"/>}
     </button>;
   }
@@ -63,7 +65,7 @@ export function Navigation() {
         <button className="nav-button" aria-label="Settings" onClick={()=>open("settings")}><Settings2/>Settings</button>
       </div>
     </aside>
-    <nav className="tabs" aria-label="Navigation">{[main[0]!,main[1]!,collection[0]!,collection.find(item=>item.id==="history")!,main[2]!].map(link)}</nav>
+    <nav className="tabs" aria-label="Navigation">{[main[0]!,main[1]!,collection[0]!,main[3]!,collection.find(item=>item.id==="history")!,main[2]!].map(link)}</nav>
   </>;
 }
 

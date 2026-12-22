@@ -298,7 +298,55 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   const joinJam = { device: "device-other", type: "join", username: "alice" };
   await call("jam", b, host);
   await call("jam", b, invite, 403);
+  const challenge = { action: "invite", username: "chris", metric: "songs" };
+  await call("challenges", "", undefined, 401);
+  await call("challenges", a, challenge, 403);
+  await call("comparisons", a, request, 400);
+  await call("comparisons", a, challenge, 403);
   await call("friends", c, { action: "accept", username: "ALICE" });
+  await call("challenges", a, { ...challenge, metric: "invalid" }, 400);
+  await call("challenges", a, challenge);
+  const [pending] = (await call("challenges", c)).data;
+  await call("comparisons", a, { action:"invite", username:"chris" });
+  const [comparison] = (await call("comparisons", c)).data;
+  assert.equal(comparison.status, "received");
+  const comparePath = "comparisons/" + comparison.id;
+  await call(comparePath, a, undefined, 404);
+  await call("comparisons", a, {action:"accept", id:comparison.id},404);
+  await call("comparisons", c, {action:"accept", id:comparison.id});
+  const {data:report} = await call(comparePath,c);
+  assert.equal(report.totals[0].plays,0);
+  assert.equal(report.totals[1].songs,1);
+  assert.equal(report.totals[1].completed,1);
+  assert.equal(report.totals[1].plays,2);
+  assert.equal(report.totals[1].timed,0);
+  assert(!JSON.stringify(report).includes(listen.id));
+  assert.equal((await call(comparePath,b)).data.totals[0].plays,2);
+  await call("comparisons", a, {action:"leave",id:comparison.id});
+  await call(comparePath,c,undefined,404);
+  await call("comparisons", a, {action:"invite",username:"chris"});
+  assert.equal(pending.status, "received");
+  assert.equal(pending.theirs, null);
+  assert.equal(pending.mine, null);
+  assert.equal((await call("me", c)).data.challengeInvite, true);
+  await call("challenges", a, { action: "accept", id: pending.id }, 404);
+  await call("challenges", c, { action: "accept", id: pending.id });
+  await call("challenges", c, { ...challenge, username: "alice" }, 409);
+  const stamp = Date.now();
+  await call("library", c, { listens: [
+    { ...tracks[1], at: stamp, seconds: 18.4, source: "station", jam: true },
+    { ...tracks[1], at: stamp },
+    { ...tracks[2], at: stamp - 86400000 },
+    { ...tracks[3], at: stamp + 86400000 },
+  ] });
+  const [score] = (await call("challenges", b)).data;
+  assert.equal(score.status, "active");
+  assert.equal(score.mine, 0);
+  assert.equal(score.theirs, 1);
+  assert(!JSON.stringify(score).includes(tracks[1]!.title));
+  await call("challenges", c, {action:"leave",id:score.id});
+  assert.deepEqual((await call("challenges", a)).data, []);
+  await call("challenges", a, challenge);
   assert.deepEqual((await call("contacts", b)).data, ["chris"]);
   await call("jam", c, joinJam, 403);
   await call("jam", b, invite);
@@ -345,6 +393,8 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   await query("UPDATE shares SET expires=0 WHERE id=?", link.id);
   await call("shares/" + link.id, "", undefined, 404);
   await call("friends", a, { action: "remove", username: "chris" });
+  assert.deepEqual((await call("challenges", c)).data, []);
+  assert.deepEqual((await call("comparisons", c)).data, []);
   await call("shares/" + attachment.id, c, undefined, 403);
   await call("messages?with=alice", c, undefined, 403);
   await call(

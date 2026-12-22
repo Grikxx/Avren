@@ -2,6 +2,7 @@ import type { Track, Library, ReleaseKind } from "./catalog";
 
 export type Member = { id: string; name: string; admin: boolean };
 export type Account = {
+  challengeInvite?: boolean;
   user: Member | null;
   library: Library;
   notice: string;

@@ -34,6 +34,9 @@ export type Listen = {
   title: string;
   at: number;
   feedback?: "skipped" | "completed";
+  seconds?: number;
+  source?: "queue" | "suggestions" | "artist" | "style" | "station";
+  jam?: boolean;
 };
 export type ArtistProfile = ArtistCredit & { coverUrl?: string };
 export type Library = {
