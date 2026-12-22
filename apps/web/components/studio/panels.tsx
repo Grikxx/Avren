@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Check,
-  Heart,
+  Check, Palette, Play, SkipBack, SkipForward, AudioLines, EyeOff,
+  Heart, CircleMinus,
   ListPlus,
   LogOut,
   MessageCircle,
@@ -16,7 +16,12 @@ import { api, message, type Account } from "@/lib/api";
 import { Recovery } from "./player";
 import { ManagePlaylist } from "./collection";
 import { Lyrics } from "./lyrics";
-import { Artists, Backups, Queue, Stats } from "./extras";
+import { ArtistLinks, PlayCount } from "./artists";
+import { songArtists } from "@/lib/credits";
+import { CoverEditor } from "./artwork";
+import { Backups, Queue } from "./extras";
+import { Customize, CustomizeButton } from "./customize";
+import { Stats } from "./stats";
 import "./extras.css";
 import { DownloadButton } from "./downloads";
 import { ExternalShare, JamButton, JamPanel, SharePanel } from "./social";
@@ -123,6 +128,25 @@ function Auth() {
     </form>
   );
 }
+function ThemePicker() {
+  const { theme, appearance } = useStudio();
+  return (
+    <div className="swatches" role="group" aria-label="Color theme">
+      {themes.map((t) => (
+        <button key={t} aria-pressed={theme === t} onClick={() => appearance(t)}>
+          <span className={"theme-preview " + t} aria-hidden="true">
+            <span className="theme-scene"><i /><i /></span>
+            <span className="theme-player">
+              <SkipBack /><Play fill="currentColor" /><SkipForward />
+            </span>
+          </span>
+          <span className="theme-name">{t}{theme === t && <Check />}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Settings() {
   const {
     incognito,
@@ -131,8 +155,6 @@ function Settings() {
     animate,
     user,
     open,
-    appearance,
-    theme,
     navigate,
     notify,
   } = useStudio();
@@ -140,19 +162,8 @@ function Settings() {
     <div className="stack">
       <h2>Settings</h2>
       <h4>Appearance</h4>
-      <div className="swatches">
-        {themes.map((t) => (
-          <button
-            key={t}
-            className={t}
-            aria-pressed={theme === t}
-            onClick={() => appearance(t)}
-          >
-            <span>{theme === t && <Check size={17} />}</span>
-            {t}
-          </button>
-        ))}
-      </div>
+      <ThemePicker />
+      <CustomizeButton/>
       <button
         className="action suggest-toggle motion-toggle"
         role="switch"
@@ -172,10 +183,10 @@ function Settings() {
         <span />
       </button>
       <button className="action" onClick={() => open("sound")}>
-        Sound settings
+        <AudioLines /> Sound settings
       </button>
       <button className="action" onClick={() => open("hidden")}>
-        Hidden songs
+        <EyeOff /> Hidden songs
       </button>
       <button className="action" onClick={() => open("backup")}>
         <ArrowDownToLine />
@@ -253,9 +264,11 @@ function Choices() {
     music,
     like,
     share,
-    setQuery,
+    viewArtist, follow,following,removeLabel,removeOne,page,
     notify,
   } = useStudio();
+  const [cover,setCover]=useState<string>();
+  const [playlistName, setPlaylistName] = useState("");
   if (panel === "new")
     return (
       <form
@@ -269,7 +282,7 @@ function Choices() {
             !(await update({
               ...library,
               playlists: [
-                { name, id, tracks: t ? [t] : [] },
+                { name, cover, id, tracks: t ? [t] : [] },
                 ...library.playlists,
               ],
             }))
@@ -279,11 +292,14 @@ function Choices() {
         }}
       >
         <h2>New playlist</h2>
+        <CoverEditor entry={{id:"new",name:playlistName,tracks:t?[t]:[]}} cover={cover} onChange={setCover}/>
         <label>
           Playlist name
           <input
             name="name"
             placeholder="Give it a name"
+            value={playlistName}
+            onChange={(e) => setPlaylistName(e.target.value)}
             maxLength={50}
             required
           />
@@ -327,10 +343,11 @@ function Choices() {
   return (
     <>
       <div className="track-info">
-        <img className="now-art" src={t.coverUrl} alt="" />
+        <img draggable={false} className="now-art" src={t.coverUrl} alt="" />
         <span className="labels">
           <b>{t.title}</b>
-          <small>{t.artist}</small>
+          <small><ArtistLinks track={t} /></small>
+          <PlayCount track={t}/>
         </span>
       </div>
       <button
@@ -370,18 +387,13 @@ function Choices() {
         <Plus />
         Add to playlist
       </button>
-      <button
-        className="action"
-        onClick={() => {
-          if (t.artistId) navigate("artist-" + t.artistId);
-          else {
-            setQuery(t.artist);
-            navigate("search");
-          }
-        }}
-      >
-        <UserPlus /> View artist
-      </button>
+      {!!removeLabel && (page==="history"?library.history:library.playlists.find(p=>p.id===page)?.tracks)?.some(item=>item.id===t.id) &&
+          <button className="action danger" onClick={()=>removeOne(t)}><CircleMinus/>{removeLabel}</button>}
+      {songArtists(t).map(({ name, id }) => (
+        <button key={id ?? name} className="action" onClick={() => viewArtist(name, id)}>
+          <UserPlus /> {songArtists(t).length === 1 ? "View artist" : "View " + name}
+        </button>
+      ))}
       {t.albumId && (
         <button
           className="action"
@@ -390,22 +402,18 @@ function Choices() {
           <Library /> {t.album || "View album"}
         </button>
       )}
-      <button
-        className="action"
-        onClick={() => {
-          const followed = library.artists ?? [];
-          update({
-            ...library,
-            artists: followed.includes(t.artist)
-              ? followed.filter((a) => a !== t.artist)
-              : [t.artist, ...followed],
-          });
-          open("");
-        }}
-      >
-        <UserPlus />
-        {library.artists?.includes(t.artist) ? "Unfollow" : "Follow"} {t.artist}
-      </button>
+      {songArtists(t).map(({ name, id }) => (
+        <button
+          key={id ?? name}
+          className="action"
+          onClick={() => {
+            void follow({ name, id, coverUrl: t.coverUrl });
+            open("");
+          }}
+        >
+          <UserPlus /> {following(name, id) ? "Unfollow" : "Follow"} {name}
+        </button>
+      ))}
       <details>
         <summary>Share and more</summary>
         <button
@@ -435,7 +443,7 @@ function Choices() {
                 ...library,
                 hidden: hidden.some((song) => song.id === t.id)
                   ? hidden.filter((song) => song.id !== t.id)
-                  : [t, ...hidden].slice(0, 500),
+                  : [t, ...hidden],
               })
             )
               open("");
@@ -495,7 +503,7 @@ function Devices() {
 }
 
 export function Panels() {
-  const { panel, open, library, update, owner } = useStudio();
+  const { panel, open, library, update, owner,toast } = useStudio();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (panel) {
@@ -508,18 +516,22 @@ export function Panels() {
       ref={ref}
       className={panel === "lyrics" ? "lyrics-dialog" : undefined}
       onCancel={() => open("")}
-      aria-label={panel}
+      data-panel={panel}
+      aria-label={panel === "stats" ? "Listening stats" : panel}
       onClick={(e) => {
         if (e.target === ref.current) open("");
       }}
     >
+      {panel && panel !== "lyrics" && (
+        <button className="dismiss" title="Close" onClick={() => open("")}>
+          <X size={19} />
+        </button>
+      )}
       <div className="panel" key={owner}>
         {panel && panel !== "lyrics" && (
           <>
-            <button className="dismiss" title="Close" onClick={() => open("")}>
-              <X size={19} />
-            </button>
             <Recovery />
+            {toast && panel!=="jam" && <small className="panel-message" role="status">{toast}</small>}
           </>
         )}
         <PlaylistImport />
@@ -527,8 +539,8 @@ export function Panels() {
           <JamPanel />
         ) : panel === "share" ? (
           <SharePanel />
-        ) : panel === "manage" ? (
-          <ManagePlaylist />
+        ) : panel === "manage" || panel === "edit" ? (
+          <ManagePlaylist key={panel}/>
         ) : panel === "hidden" ? (
           <>
             <h2>Hidden songs</h2>
@@ -555,6 +567,14 @@ export function Panels() {
           <SoundPanel />
         ) : panel === "account" ? (
           <Auth />
+        ) : panel === "customize" ? (
+          <Customize/>
+        ) : panel === "themes" ? (
+          <div className="stack">
+            <h2><Palette />Choose theme</h2>
+            <ThemePicker />
+            <CustomizeButton/>
+          </div>
         ) : panel === "settings" ? (
           <Settings />
         ) : panel === "devices" ? (
@@ -565,12 +585,10 @@ export function Panels() {
           <Lyrics />
         ) : panel === "stats" ? (
           <Stats />
-        ) : panel === "artists" ? (
-          <Artists />
         ) : panel === "backup" ? (
           <Backups />
         ) : panel && panel !== "import" ? (
-          <Choices />
+          <Choices key={panel}/>
         ) : null}
       </div>
     </dialog>

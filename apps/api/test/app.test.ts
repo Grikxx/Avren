@@ -243,6 +243,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   const state = {
     track: tracks[0],
     queue: tracks,
+    trail: { past: [tracks[1]!.id], future: [] },
     position: 12,
     playing: true,
     volume: 53,
@@ -306,6 +307,13 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   const beat = await other("beat");
   assert.equal(beat.track.id, state.track?.id);
   assert.equal(beat.volume, undefined);
+  assert.equal(beat.trail, undefined);
+  await call("jam", c, {
+    device: "device-other",
+    type: "control",
+    change: { step: -1 },
+  });
+  assert.deepEqual(await there("command"), { step: -1 });
   await call("jam", c, {
     device: "device-other",
     type: "control",

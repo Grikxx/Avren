@@ -16,7 +16,7 @@ Object.assign(process.env, {
 });
 const { app } = require("../apps/api/dist/index.js");
 const { initialize, db } = require("../apps/api/dist/db.js");
-// Four seconds of synthetic mono silence at 8 kHz, encoded with flac.
+const flac = require("./test-flac.cjs");
 const track = {
   title: "Test recording",
   artist: "Avren",
@@ -26,10 +26,7 @@ const track = {
 };
 writeFileSync(
   join(dir, track.id + ".flac"),
-  Buffer.from(
-    "ZkxhQ4AAACIQABAAAAALAAANAfQA8AAAfQDPfPmXhR+6DtuwUkhBzje9//jECAAEAAAA+FT/+MQIAQMAAACULP/4xAgCCgAAACCk//jECAMNAAAATNz/+MQIBBgAAADJsf/4xAgFHwAAAKXJ//jECAYWAAAAEUH/+HQIBwz/jAAAABST",
-    "base64",
-  ),
+  flac,
 );
 const requests = [];
 const server = http.createServer((req, res) => {
@@ -38,6 +35,7 @@ const server = http.createServer((req, res) => {
     return res
       .writeHead(200, { "Content-Type": "application/json" })
       .end(JSON.stringify([track]));
+  if (req.url.startsWith("/api/views/")) return res.end("{}");
   if (req.url.startsWith("/api/quality/"))
     return res
       .writeHead(200, { "Content-Type": "application/json" })
@@ -61,7 +59,7 @@ async function run() {
     await page.setViewportSize({ width: 1280, height: 800 });
     page.setDefaultTimeout(7000);
     await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.getByText("Downloads", { exact: true }).click();
+    await page.locator(".library-shortcuts").getByText("Downloads", { exact: true }).click();
     await page.getByRole("heading", { name: "Downloads" }).waitFor();
     console.log("Opened local downloads before configuration.");
     await page.getByTitle("Sign in", { exact: true }).click();
@@ -84,8 +82,11 @@ async function run() {
     const button = (name) => page.getByRole("button", { name, exact: true });
     await button("Settings").click();
     await button("Sound settings").click();
-    await page.getByLabel("Streaming quality").selectOption("flac");
-    await page.getByLabel("Download quality").selectOption("flac");
+    for (const name of ["Streaming quality", "Download quality"]) {
+      const details = page.locator(".quality-controls details").filter({hasText:name});
+      await details.locator("summary").click();
+      await details.getByRole("radio", {name:"Lossless · FLAC"}).check();
+    }
     await page.getByTitle("Close", { exact: true }).click();
     await button("Search").click();
     await page.getByLabel("Search music").fill("Test recording");

@@ -14,8 +14,9 @@ import { api, message, type Friends, type SharedMusic } from "@/lib/api";
 import { useStudio } from "@/lib/studio";
 import { isLocal } from "@/lib/local-audio";
 import { DownloadButton } from "./downloads";
+import { playlistArtwork } from "@/lib/playlist-art";
 import { SongList } from "./browse";
-import { usePages } from "./list-tools";
+
 
 const empty: Friends = { friends: [], received: [], sent: [] };
 export function useFriends() {
@@ -331,6 +332,10 @@ export function ExternalShare({ url, title }: { url: string; title: string }) {
   );
 }
 
+function shareArtwork(item: SharedMusic) {
+  return item.cover ?? (item.kind === "playlist" ? playlistArtwork(item.title) : item.tracks[0]?.coverUrl);
+}
+
 export function SharePanel() {
   const { user, shareItem: item, share, open } = useStudio();
   const [url, set] = useState("");
@@ -352,7 +357,7 @@ export function SharePanel() {
     <div className="stack">
       <h2>Share {item.kind}</h2>
       <div className="track-info">
-        <img className="now-art" src={item.tracks[0]?.coverUrl} alt="" />
+        <img draggable={false} className="now-art" src={shareArtwork(item)} alt="" />
         <span className="labels">
           <b>{item.title}</b>
           <small>{item.tracks.length} songs</small>
@@ -411,7 +416,7 @@ export function SharedPage() {
   const { page, music, library, update, navigate, ready } = useStudio();
   const [item, set] = useState<SharedMusic>();
   const [error, fail] = useState("");
-  const { rows, pager } = usePages(item?.tracks ?? []);
+
   useEffect(() => {
     const abort = new AbortController();
     api<SharedMusic>(
@@ -430,10 +435,10 @@ export function SharedPage() {
   return (
     <>
       <div className="collection-head">
-        <img alt="" src={list[0]?.coverUrl} />
+        <img draggable={false} alt="" src={shareArtwork(item)} />
         <div>
           <small>
-            Shared {item.kind} · {list.length} songs
+            Shared {item.kind==="ep"?"EP":item.kind} · {list.length} {item.kind==="podcast"?"episodes":"songs"}
           </small>
           <h1>{item.title}</h1>
           <div className="collection-actions">
@@ -451,8 +456,9 @@ export function SharedPage() {
                 const copy = {
                   id,
                   name: item.title.slice(0, 50),
-                  tracks: list,
-                  source: item.kind === "album" ? item.source : undefined,
+                  tracks: list, cover: item.cover,
+                  source: item.kind === "album" || item.kind === "ep" || item.kind === "single" || item.kind === "podcast" ? item.source : undefined,
+                  kind: item.kind === "ep" || item.kind === "single" || item.kind === "podcast" ? item.kind : undefined,
                 };
                 if (
                   await update({
@@ -481,8 +487,7 @@ export function SharedPage() {
           </div>
         </div>
       </div>
-      {pager}
-      <SongList list={list} rows={rows} />
+      <SongList list={list} />
     </>
   );
 }

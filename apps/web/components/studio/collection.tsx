@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   AudioLines,
   ChartNoAxesColumn,
-  Disc3,
+  Disc3, DiscAlbum, Podcast, ChevronRight,
   Download,
   Ellipsis,
   Heart,
@@ -13,18 +13,20 @@ import {
   Pin,
   Play,
   Plus,
-  Shuffle,
+  Shuffle, Share2, RefreshCw, ListChecks, Check, Pencil, Trash2, ListPlus, Copy, FileDown, ArrowLeft,
   Users,
 } from "lucide-react";
-import { type Playlist, type Track, lengthLabel } from "@/lib/catalog";
+import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
 import { api, message } from "@/lib/api";
 import { useStudio } from "@/lib/studio";
 import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
-import { usePages, useFilter } from "./list-tools";
+import { ContinuousList, useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
 import { DownloadButton } from "./downloads";
 import { ShareButton } from "./social";
+import {PlaylistArt,CoverEditor} from "./artwork";
+import {ArtistLinks,Artists,FollowButton} from "./artists";
 import { SongList } from "./browse";
 
 function byPin(a: Playlist, b: Playlist) {
@@ -39,7 +41,7 @@ export function Collection() {
     navigate,
     select,
     importPlaylist,
-    importStatus,
+    importStatus,setCategory,
     downloads,
   } = useStudio();
   const [folder, choose] = useState("");
@@ -57,18 +59,18 @@ export function Collection() {
         }
       />
     );
-  if (page.startsWith("artist-") || page.startsWith("album-"))
-    return <Release />;
+  if (/^(artist|album|ep|single|podcast)-/.test(page)) return <Release />;
+  if(page==="artists") return <Artists/>;
   const albums = page === "albums";
+  const section = albums ? "album" : page === "eps" ? "ep" : page === "podcasts" ? "podcast" : null;
+  const label = section ? releaseLabel[section] + "s" : "Playlists";
+  const catalog = library.playlists.filter(p => albums ? isAlbum(p) : section ? collectionKind(p) === section : isPlaylist(p));
   const folders = [
-    ...new Set(library.playlists.flatMap((p) => (p.folder ? [p.folder] : []))),
+    ...new Set(catalog.flatMap((p) => (p.folder ? [p.folder] : []))),
   ].sort();
-  const collections = library.playlists
+  const collections = catalog
     .filter(
       (p) =>
-        (!albums ||
-          p.source?.startsWith("MPRE") ||
-          p.source?.startsWith("spotify:album:")) &&
         (!folder || p.folder === folder) &&
         p.name.toLowerCase().includes(q.trim().toLowerCase()),
     )
@@ -79,11 +81,11 @@ export function Collection() {
   return (
     <>
       <div className="library-top">
-        <h1>{albums ? "Saved albums" : "Your library"}</h1>
-        <button className="primary" onClick={() => importPlaylist()}>
+        <h1>{section ? "Saved " + (section === "ep" ? label : label.toLowerCase()) : "Your library"}</h1>
+        {section ? <button className="primary" onClick={()=>{setCategory(section);navigate("search")}}>Find {section === "ep" ? label : label.toLowerCase()}</button> : <button className="primary" onClick={() => importPlaylist()}>
           <Import />
           Import playlist
-        </button>
+        </button>}
       </div>
       {downloads.progress && (
         <button
@@ -100,17 +102,19 @@ export function Collection() {
           <Import /> {importStatus}
         </button>
       )}
-      {!albums && (
+      {!section && (
         <div className="library-shortcuts">
           <button onClick={() => navigate("liked")}>
-            <Heart /> Liked Songs
+            <Heart /> Liked Songs <small>{library.likes.length}</small>
           </button>
-          <button onClick={() => open("artists")}>
-            <Users /> Artists
+          <button onClick={() => navigate("artists")}>
+            <Users /> Followed artists <small>{library.artists?.length??0}</small>
           </button>
           <button onClick={() => navigate("albums")}>
-            <Disc3 /> Albums
+            <Disc3 /> Albums <small>{library.playlists.filter(isAlbum).length}</small>
           </button>
+          <button onClick={() => navigate("eps")}><DiscAlbum /> EPs <small>{library.playlists.filter(p=>p.kind==="ep").length}</small></button>
+          <button onClick={() => navigate("podcasts")}><Podcast /> Podcasts <small>{library.playlists.filter(p=>collectionKind(p)==="podcast").length}</small></button>
           <button onClick={() => open("stats")}>
             <ChartNoAxesColumn /> Stats
           </button>
@@ -125,7 +129,7 @@ export function Collection() {
           </button>
         </div>
       )}
-      {!albums && (
+      {!section && (
         <div className="section-title">
           <h2>Playlists</h2>
           <button
@@ -139,14 +143,13 @@ export function Collection() {
           </button>
         </div>
       )}
-      {(library.playlists.length > 3 || !!folders.length) && (
+      {(catalog.length > 0 || !!folders.length) && (
         <div className="compact list-tools">
           <input
             value={q}
             onChange={(e) => filter(e.target.value)}
             type="search"
-            aria-label="Filter playlists"
-            placeholder="Filter playlists"
+            aria-label={"Filter " + (section === "ep" ? label : label.toLowerCase())} placeholder={"Filter " + (section === "ep" ? label : label.toLowerCase())}
           />
           {!!folders.length && (
             <select
@@ -168,43 +171,66 @@ export function Collection() {
           </button>
         </div>
       )}
-      {!collections.length && (
-        <p>
-          {folder || q
-            ? "No matches."
-            : albums
-              ? "Save an album from Search to see it here."
-              : "Create a playlist or import one from Spotify or YouTube Music."}
-        </p>
-      )}
-      <div className="collections">
+      {!collections.length && (folder || q ? <p>No matches.</p> :
+        <div className="collection-start">
+          <div aria-hidden="true">
+            {["Night train","Sunset","Into orbit"].map((name,i) => <PlaylistArt key={name} entry={{id:String(i),name,tracks:[]}}/>)}
+          </div>
+          <h2>{section ? "Your " + (section === "ep" ? "EPs" : label.toLowerCase()) : "Make your first playlist"}</h2>
+          <p>{section ? "Save " + (section==="ep"?"an EP":section==="album"?"an album":"a podcast") + " from Search to keep it here." : "Start from scratch or import a playlist you already love."}</p>
+          <button className="secondary" onClick={()=>{ if(section){setCategory(section);navigate("search")}else{select(null);open("new")} }}>
+            {section ? "Open search" : "Create playlist"}<ChevronRight/>
+          </button>
+        </div> )}
+      <div className="collections artwork-grid">
         {collections.map((p) => (
           <button key={p.id} onClick={() => navigate(p.id)}>
-            {p.tracks[0] ? (
-              <img src={p.tracks[0].coverUrl} alt="" />
-            ) : (
-              <ListMusic />
-            )}
+            <PlaylistArt entry={p}/>
             <b>
               {p.pinned && <Pin size={14} />} {p.name}
             </b>
             <small>
               {p.folder && p.folder + " · "}
-              {p.tracks.length} songs
+              {trackCount(p)}
             </small>
           </button>
         ))}
       </div>
+      {!section && <Artists preview/>}
     </>
   );
 }
 
 type Artist = {
   name: string;
+  coverUrl?: string;
   description?: string;
   tracks: Track[];
-  albums: { title: string; id: string; coverUrl: string; year?: string }[];
+  albums: { title: string; id: string; coverUrl: string; year?: string; kind?: ReleaseKind }[];
 };
+function Releases({ releases }: {releases: Artist["albums"]}) {
+  const {navigate}=useStudio();
+  const [filter, setFilter] = useState<ReleaseKind | "all">("all");
+  const kinds = (["album","ep","single"] as const).filter(k => releases.some(a=>(a.kind ?? "album")===k));
+  const visible = releases.filter(a => filter === "all" || (a.kind ?? "album") === filter)
+    .sort((a,b) => Number(b.year ?? 0) - Number(a.year ?? 0));
+  return <section className="discography">
+    <div className="section-title"><h2>Releases</h2>
+      <span>{visible.length}</span>
+    </div>
+    {kinds.length>1 && <div className="compact filters" role="group" aria-label="Release types">
+      <button aria-pressed={filter==="all"} onClick={()=>setFilter("all")}>All</button>
+      {kinds.map(k=><button key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{releaseLabel[k]}s</button>)}
+    </div>}
+    <div className="release-grid">
+      {visible.map(t => <button key={t.id} title={t.title} onClick={()=>navigate((t.kind??"album")+"-"+t.id)}>
+        <span className="release-art"><img draggable={false} loading="lazy" src={t.coverUrl} alt=""/><i><ChevronRight/></i></span>
+        <b dir="auto">{t.title}</b>
+        <small>{t.year && t.year+" · "}{releaseLabel[t.kind ?? "album"]}</small>
+      </button>)}
+    </div>
+  </section>
+}
 function Release() {
   const { page, music, navigate, library, update, notify } = useStudio();
   const [artist, setArtist] = useState<Artist>();
@@ -224,29 +250,32 @@ function Release() {
   const release = artist || album;
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
   const list = release.tracks;
+  const kind: ReleaseKind = album?.kind ?? (page.startsWith("ep-") ? "ep" : page.startsWith("podcast-") ? "podcast" : page.startsWith("single-") ? "single" : "album");
+  const type = releaseLabel[kind];
+  const noun = kind==="ep" ? type : type.toLowerCase();
   const saved = library.playlists.find((p) => p.source === source);
-  const following = library.artists?.includes(release.name);
+
   async function save() {
     const id = "list-" + Date.now();
     if (
       await update({
         ...library,
         playlists: [
-          { name: release!.name, source, id, tracks: list },
+          { name: release!.name, source, id, tracks: list, kind:kind==="album"?undefined:kind },
           ...library.playlists,
         ],
       })
     ) {
-      notify("Album saved");
+      notify(type+" saved");
       navigate(id);
     }
   }
   return (
     <>
-      <div className="collection-head">
-        {list[0] && <img src={list[0].coverUrl} alt="" />}
+      <div className={"collection-head"+(artist?" artist-head":"")}>
+        {(artist?.coverUrl || list[0]) && <img draggable={false} src={artist?.coverUrl || list[0]?.coverUrl} alt="" />}
         <div>
-          <small>{artist ? "Artist" : "Album · " + list[0]?.artist}</small>
+          <small>{artist ? "Artist" : list[0] && <>{type} · {kind==="podcast" ? list[0].artist : <ArtistLinks track={list[0]} />}</>}</small>
           <h1>{release.name}</h1>
           <div className="collection-actions">
             {!!list[0] && (
@@ -258,32 +287,20 @@ function Release() {
               </button>
             )}
             {artist ? (
-              <button
-                className="secondary"
-                onClick={() =>
-                  update({
-                    ...library,
-                    artists: following
-                      ? library.artists?.filter((a) => a !== artist.name)
-                      : [artist.name, ...(library.artists || [])],
-                  })
-                }
-              >
-                {following ? "Unfollow" : "Follow"}
-              </button>
+              <FollowButton profile={{name:artist.name,id:source,coverUrl:artist.coverUrl || list[0]?.coverUrl}}/>
             ) : saved ? (
               <button className="secondary" onClick={() => navigate(saved.id)}>
-                View saved album
+                View saved {noun}
               </button>
             ) : (
               <button className="secondary" onClick={save}>
-                Save album
+                Save {noun}
               </button>
             )}
             <DownloadButton tracks={list} />
             <ShareButton
               item={{
-                kind: artist ? "artist" : "album",
+                kind: artist ? "artist" : kind,
                 title: release.name,
                 tracks: list,
                 source,
@@ -308,23 +325,9 @@ function Release() {
           <h2>Songs</h2>
         </div>
       )}
+      {!artist && kind==="podcast" && <div className="section-title"><h2>Episodes</h2><span>{list.length}</span></div>}
       <SongList list={list} />
-      {!!artist?.albums.length && (
-        <>
-          <div className="section-title">
-            <h2>Releases</h2>
-          </div>
-          <div className="collections">
-            {artist.albums.map((t) => (
-              <button key={t.id} onClick={() => navigate("album-" + t.id)}>
-                <img loading="lazy" src={t.coverUrl} alt="" />
-                <b>{t.title}</b>
-                <small>{t.year}</small>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+      {!!artist?.albums.length && <Releases releases={artist.albums}/>}
     </>
   );
 }
@@ -336,12 +339,13 @@ function TrackCollection({
   entry: Playlist;
   saved?: boolean;
 }) {
-  const { music, library, update, open, navigate, importPlaylist } =
-    useStudio();
+  const { music, library, update, open, navigate, rowHeight } = useStudio();
+  const kind = collectionKind(entry);
   const { filtered: list, tools, custom } = useFilter(entry.tracks);
-  const { rows, pager, first } = usePages(list);
+  const duration=useMemo(()=>lengthLabel(entry.tracks.reduce((sum,t)=>sum+t.duration,0)),[entry.tracks]);
   const [selection, choose] = useState<string[] | null>(null);
-  const picked = list.filter((t) => selection?.includes(t.id));
+  const selected = useMemo(()=> new Set(selection),[selection]);
+  const picked=useMemo(()=>selected.size?list.filter(t=>selected.has(t.id)):[],[list,selected]);
   function replace(tracks: Track[]) {
     if (saved)
       return update({
@@ -368,13 +372,12 @@ function TrackCollection({
   }
   return (
     <>
-      <div className="collection-head">
-        {entry.tracks[0] && <img src={entry.tracks[0].coverUrl} alt="" />}
+      <div className="collection-head playlist-head">
+        {saved?<button className="edit-image" title="Change playlist cover" onClick={()=>open("edit")}><PlaylistArt entry={entry}/><Pencil/></button>:<PlaylistArt entry={entry}/>}
         <div>
           <small>
             {entry.folder && entry.folder + " · "}
-            {entry.tracks.length} songs ·{" "}
-            {lengthLabel(entry.tracks.reduce((sum, t) => sum + t.duration, 0))}
+            {kind!=="playlist" && releaseLabel[kind]+" · "}{trackCount(entry)}{entry.tracks.length>0 && " · "+duration}
           </small>
           <h1>{entry.name}</h1>
           <div className="collection-actions">
@@ -407,41 +410,7 @@ function TrackCollection({
                 <Ellipsis />
               </button>
             )}
-            <DownloadButton tracks={entry.tracks} />
-            <ShareButton
-              item={{
-                kind:
-                  entry.source?.startsWith("MPRE") ||
-                  entry.source?.startsWith("spotify:album:")
-                    ? "album"
-                    : "playlist",
-                title: entry.name,
-                tracks: entry.tracks,
-                source:
-                  entry.source?.startsWith("MPRE") ||
-                  entry.source?.startsWith("spotify:album:")
-                    ? entry.source
-                    : undefined,
-              }}
-            />
-            {entry.source && (
-              <button
-                className="text-btn"
-                onClick={() => importPlaylist(entry.source)}
-              >
-                Refresh from{" "}
-                {entry.source.startsWith("spotify:") ? "Spotify" : "YouTube"}
-              </button>
-            )}
-            {!!entry.unmatched?.length && (
-              <button
-                className="text-btn"
-                onClick={() => importPlaylist(entry.id)}
-              >
-                Match {entry.unmatched.length} remaining{" "}
-                {entry.unmatched.length === 1 ? "song" : "songs"}
-              </button>
-            )}
+            {!saved && <><DownloadButton tracks={entry.tracks}/><ShareButton item={{kind:"playlist",title:entry.name,tracks:entry.tracks}}/></>}
             {entry.id === "history" && (
               <>
                 <button className="text-btn" onClick={() => open("stats")}>
@@ -477,19 +446,21 @@ function TrackCollection({
         </div>
       ) : (
         <>
-          <div className="list-controls">
+          <div className="list-controls" onChange={(event) => {
+            const main = event.currentTarget.closest("main");
+            if (main) main.scrollTop = 0;
+          }}>
             {tools}
             <button
               className="text-btn"
+              aria-pressed={!!selection}
               onClick={() => choose(selection ? null : [])}
             >
+              {selection ? <Check /> : <ListChecks />}
               {selection ? "Done" : "Select"}
             </button>
-          </div>
-          {pager}
-          {selection ? (
-            <>
-              <div className="compact">
+            {selection && (
+              <div className="compact bulk-tools">
                 <button
                   onClick={() =>
                     choose(
@@ -499,7 +470,7 @@ function TrackCollection({
                     )
                   }
                 >
-                  Toggle all · {picked.length}
+                  {picked.length && picked.length === list.length ? "Clear" : "Select all"} · {picked.length}
                 </button>
                 <button
                   disabled={!picked.length}
@@ -526,16 +497,17 @@ function TrackCollection({
                 <button
                   disabled={!picked.length}
                   onClick={async () => {
+                    const removing = new Set(picked.map((track) => track.id));
                     if (
                       confirm(
                         "Remove " +
                           picked.length +
-                          " songs from " +
+                          (picked.length === 1 ? " song from " : " songs from ") +
                           entry.name +
                           "?",
                       ) &&
                       (await replace(
-                        entry.tracks.filter((t) => !picked.includes(t)),
+                        entry.tracks.filter((t) => !removing.has(t.id)),
                       ))
                     )
                       choose(null);
@@ -544,12 +516,15 @@ function TrackCollection({
                   Remove
                 </button>
               </div>
-              {rows.map((t, i) => (
+            )}
+          </div>
+          {selection ? (
+              <ContinuousList items={list} height={rowHeight} className="playlist-selection">{(t,i) => (
                 <div className="queue-row" key={t.id}>
                   <input
                     type="checkbox"
                     aria-label={"Select " + t.title}
-                    checked={selection.includes(t.id)}
+                    checked={selected.has(t.id)}
                     onChange={(e) =>
                       choose(
                         e.target.checked
@@ -560,31 +535,30 @@ function TrackCollection({
                   />
                   <span className="labels">
                     <b>{t.title}</b>
-                    <small>{t.artist}</small>
+                    <small><ArtistLinks track={t} /></small>
                   </span>
                   {saved && !custom && (
                     <>
                       <button
                         title="Move up"
-                        disabled={!(first + i)}
-                        onClick={() => move(first + i, -1)}
+                        disabled={!i}
+                        onClick={() => move(i, -1)}
                       >
                         <ArrowUp />
                       </button>
                       <button
                         title="Move down"
-                        disabled={first + i === list.length - 1}
-                        onClick={() => move(first + i, 1)}
+                        disabled={i === list.length - 1}
+                        onClick={() => move(i, 1)}
                       >
                         <ArrowDown />
                       </button>
                     </>
                   )}
                 </div>
-              ))}
-            </>
+              )}</ContinuousList>
           ) : (
-            <SongList list={list} rows={rows} />
+            <SongList list={list} numbered/>
           )}
           {!list.length && <p>No songs match this filter.</p>}
         </>
@@ -594,15 +568,17 @@ function TrackCollection({
 }
 
 export function ManagePlaylist() {
-  const { page, library, navigate, open, update, music } = useStudio();
+  const { page, library, navigate, open, update, music,panel,importPlaylist,shareOptions,notify } = useStudio();
   const entry = library.playlists.find((p) => p.id === page);
   const [name, rename] = useState(entry?.name || "");
   const [folder, move] = useState(entry?.folder || "");
   const [pinned, pin] = useState(!!entry?.pinned);
+  const [cover,change]=useState(entry?.cover);
   if (!entry) return <p>Playlist removed.</p>;
-  return (
+  if(panel==="edit") return (
     <div className="stack">
-      <h2>Playlist options</h2>
+      <h2><button title="Back to playlist options" onClick={()=>open("manage")}><ArrowLeft/></button>Edit playlist</h2>
+      <CoverEditor entry={{...entry, name}} cover={cover} onChange={change}/>
       <label>
         Playlist name
         <input
@@ -648,21 +624,28 @@ export function ManagePlaylist() {
                 p === entry
                   ? {
                       ...entry,
-                      name: name.trim(),
+                      name: name.trim(),cover,
                       folder: folder.trim(),
                       pinned,
                     }
                   : p,
               ),
             })
-          )
-            open("");
+          ) {open(""); notify("Playlist updated");}
         }}
       >
         Save changes
       </button>
-      <details>
-        <summary>More actions</summary>
+    </div>
+  );
+  return <div className="playlist-actions">
+    <div className="track-info"><PlaylistArt entry={entry}/><div className="labels"><b>{entry.name}</b><small>Playlist options</small></div></div>
+    <button className="action" onClick={()=>open("edit")}><Pencil/> Edit details</button>
+    <DownloadButton tracks={entry.tracks} menu/>
+    {!!entry.tracks.length && <button className="action" onClick={()=>shareOptions({kind:collectionKind(entry),title:entry.name,tracks:entry.tracks,cover:entry.cover,source:isPlaylist(entry)?undefined:entry.source})}><Share2/> Share {entry.kind==="ep"?"EP":collectionKind(entry)}</button>}
+    {entry.source && <button className="action" onClick={()=>importPlaylist(entry.source)}><RefreshCw/>Refresh from {entry.source.startsWith("spotify:")?"Spotify":"YouTube"}</button>}
+    {!!entry.unmatched?.length && <button className="action" onClick={()=>importPlaylist(entry.id)}><AudioLines/> Match {entry.unmatched.length} remaining {entry.unmatched.length===1?"song":"songs"}</button>}
+    {!!entry.tracks.length && (
         <button
           className="action"
           onClick={() => {
@@ -670,8 +653,8 @@ export function ManagePlaylist() {
             open("");
           }}
         >
-          Add to queue
-        </button>
+          <ListPlus/> Add to queue
+        </button>)}
         <button
           className="action"
           onClick={async () => {
@@ -683,7 +666,7 @@ export function ManagePlaylist() {
                   {
                     name: (entry.name + " copy").slice(0, 50),
                     id,
-                    tracks: uniqueTracks(entry.tracks),
+                    tracks: uniqueTracks(entry.tracks),cover:entry.cover,
                   },
                   ...library.playlists,
                 ],
@@ -692,7 +675,7 @@ export function ManagePlaylist() {
               navigate(id);
           }}
         >
-          Duplicate playlist
+          <Copy/> Duplicate playlist
         </button>
         <button
           className="action"
@@ -706,13 +689,13 @@ export function ManagePlaylist() {
             setTimeout(() => URL.revokeObjectURL(link.href), 1000);
           }}
         >
-          Export CSV
+          <FileDown/> Export CSV
         </button>
         <button
           className="action"
           onClick={() => exportJSON(entry.name, { ...entry })}
         >
-          Export JSON
+          <FileDown/> Export JSON
         </button>
         <button
           className="action"
@@ -727,9 +710,7 @@ export function ManagePlaylist() {
               navigate("library");
           }}
         >
-          Delete playlist
+          <Trash2/> Delete playlist
         </button>
-      </details>
-    </div>
-  );
+    </div>;
 }

@@ -35,7 +35,7 @@ import {
   sendMessage,
 } from "./social";
 import {
-  artistPage,
+  artistPage, publicViews,
   discover,
   related,
   youtubeLyrics,
@@ -206,6 +206,9 @@ api.post(["/register", "/login"], loginLimit, async (req, res) => {
     Date.now() + maxAge,
   );
   res.cookie(cookie, token, { ...flags, maxAge }).json(await account(id));
+});
+api.get("/views/:id", limit(45), async (req, res) => {
+  res.json(await publicViews(videoId.parse(req.params.id)));
 });
 api.get("/quality/:id", limit(32), qualities);
 api.get("/audio/:id", limit(80), streamAudio);

@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect,useRef, useState } from "react";
 import {
-  ChevronUp,
+
   ListMusic,
   Maximize2,
   Minimize2,
@@ -23,21 +23,23 @@ import {
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
 import { time } from "@/lib/catalog";
+import {Artwork,RecordDisc} from "./artwork";
+import { ArtistLinks, PlayCount, SongInfo } from "./artists";
 import { Like } from "./browse";
 
 export function Transport() {
   const { music } = useStudio();
-  const { playing, shuffle, repeat } = music.state;
+  const { playing, shuffle, repeat, track,queue } = music.state;
   return (
     <div className="transport">
       <button
-        title="Shuffle"
+        title="Shuffle" disabled={!track.id}
         aria-pressed={shuffle}
         onClick={() => music.apply({ shuffle: !shuffle })}
       >
         <Shuffle />
       </button>
-      <button title="Previous" onClick={() => music.step(-1)}>
+      <button title="Previous" disabled={!track.id} onClick={() => music.step(-1)}>
         <SkipBack fill="currentColor" />
       </button>
       <button
@@ -53,12 +55,12 @@ export function Transport() {
           <Play fill="currentColor" />
         )}
       </button>
-      <button title="Next" onClick={() => music.step(1)}>
+      <button title="Next" disabled={queue.length<2} onClick={() => music.step(1)}>
         <SkipForward fill="currentColor" />
       </button>
       <button
         title={["Repeat off", "Repeat all", "Repeat one"][repeat]}
-        aria-pressed={!!repeat}
+        disabled={!track.id} aria-pressed={!!repeat}
         onClick={() =>
           music.apply({ repeat: repeat === 2 ? 0 : repeat === 1 ? 2 : 1 })
         }
@@ -103,7 +105,7 @@ export function Timeline() {
 }
 
 export function NowPlaying() {
-  const { music, open, menu } = useStudio();
+  const { music, open, menu, design } = useStudio();
   if (!music.expanded) return null;
   const { track } = music.state;
   return (
@@ -115,11 +117,10 @@ export function NowPlaying() {
       >
         <ChevronDown />
       </button>
-      <div className="sleeve" key={track.id}>
-        <div className="vinyl-disc">
-          <div className="grooves" />
-        </div>
-        <img src={track.coverUrl} alt="" />
+      <img draggable={false} className="listening-wash" src={track.coverUrl} alt=""/>
+      <div className="record-view" key={track.id}>
+        {design.artwork !== "Vinyl" && <Artwork track={track} className="record-cover" />}
+        {design.artwork !== "Cover" && <RecordDisc track={track}/>}
       </div>
       <div className="record-details">
         <small>
@@ -132,8 +133,11 @@ export function NowPlaying() {
                 : "Now playing"}
         </small>
         <h1>{track.title}</h1>
-        <p>{track.artist}</p>
+        <p><ArtistLinks track={track} /></p>
+        <PlayCount track={track}/>
+        <div className="theater-controls"><Timeline/><Transport/></div>
         <div className="record-actions">
+          {!isLocal(track) && <Like track={track}/>}
           <button title="Lyrics" onClick={() => open("lyrics")}>
             <MicVocal />
           </button>
@@ -197,22 +201,36 @@ export function Player() {
   const { music, open, navigate, panel } = useStudio();
   const { track, volume } = music.state;
   const lastVolume = useRef(76);
+  const expanded=music.expanded;
+  const setExpanded=music.expand;
+  useEffect(()=>{
+    function shortcut(e:KeyboardEvent){
+      if(panel || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]")))return;
+      if(track.id && e.key.toLowerCase()==="l") {e.preventDefault();open("lyrics");}
+      if(e.key==="Escape" && expanded) setExpanded(false);
+    }
+    window.addEventListener("keydown",shortcut);
+    return ()=>window.removeEventListener("keydown",shortcut);
+  },[panel,open,track.id,expanded,setExpanded]);
   const target = music.live.devices.find((d) => d.id === music.live.active);
   function expand() {
     if (!track.id) return navigate("search");
     music.expand(!music.expanded);
   }
   return (
-    <footer className="player">
+    <footer className={"player"+(track.id?"":" idle")}>
       {!panel && <Recovery />}
       <div className="now">
-        <button className="track-info" onClick={expand}>
-          <img className="now-art" src={track.coverUrl} alt="" />
-          <span className="labels">
-            <b>{track.title}</b>
-            <small>{music.remote ? "On " + target?.label : track.artist}</small>
-          </span>
-        </button>
+        {track.id ? (
+          <SongInfo track={track} counts action={expanded ? "Close now playing" : "Now playing"} onClick={expand} subtitle={music.remote ? "On " + target?.label : undefined}>
+            <Artwork className="now-art" track={track} />
+          </SongInfo>
+        ) : (
+          <button className="track-info" onClick={expand}>
+            <span className="now-art idle-art"><AudioLines/></span>
+            <span className="labels"><b>Choose music</b><small>Open search</small></span>
+          </button>
+        )}
         {track.id && !isLocal(track) && <Like track={track} />}
       </div>
       <div className="center">
@@ -220,6 +238,7 @@ export function Player() {
         <Timeline />
       </div>
       <div className="tools">
+        {!!track.id && <button title="Lyrics" aria-keyshortcuts="L" className="lyrics-shortcut" aria-pressed={panel==="lyrics"} onClick={()=>open("lyrics")}><MicVocal/></button>}
         <button title="Queue" onClick={() => open("queue")}>
           <ListMusic />
         </button>
@@ -257,10 +276,10 @@ export function Player() {
         </button>
         <button
           className="mobile-queue"
-          title="Open player"
+          title="Open player" aria-label="Open play queue"
           onClick={() => open("queue")}
         >
-          <ChevronUp />
+          <ListMusic />
         </button>
       </div>
     </footer>

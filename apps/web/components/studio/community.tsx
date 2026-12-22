@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api, message, type Message } from "@/lib/api";
+import { playlistArtwork } from "@/lib/playlist-art";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
 import { FriendTools, JamButton, useFriends } from "./social";
@@ -203,15 +204,15 @@ export function Chat() {
                     className="track-info shared-music"
                     onClick={() => navigate("share-" + m.attachment!.id)}
                   >
-                    <img
+                    <img draggable={false}
                       className="now-art"
-                      src={m.attachment.coverUrl}
+                      src={m.attachment.kind==="playlist" && !m.attachment.coverUrl.startsWith("data:") ? playlistArtwork(m.attachment.title) : m.attachment.coverUrl}
                       alt=""
                     />
                     <span className="labels">
                       <b>{m.attachment.title}</b>
                       <small>
-                        {m.attachment.kind} · {m.attachment.count} songs
+                        {m.attachment.kind==="ep"?"EP":m.attachment.kind} · {m.attachment.count} {m.attachment.kind==="podcast"?"episodes":"songs"}
                       </small>
                     </span>
                   </button>

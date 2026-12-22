@@ -1,3 +1,4 @@
+import { ArtistLinks } from "./artists";
 import { useState, useEffect, useRef } from "react";
 import { ListMusic, Music2, SlidersHorizontal, Search, X } from "lucide-react";
 import { api, message } from "@/lib/api";
@@ -67,14 +68,14 @@ function LyricsScreen({ id }: { id: string }) {
 
   return (
     <div className="lyric-view">
-      <img key={songId} className="lyric-wash" alt="" src={track.coverUrl} />
+      <img draggable={false} key={songId} className="lyric-wash" alt="" src={track.coverUrl} />
       <div className="lyric-layout">
         <div className="lyric-record">
           <header className="lyric-heading">
-            <img alt="" src={track.coverUrl} />
+            <img draggable={false} alt="" src={track.coverUrl} />
             <div className="labels">
               <b dir="auto">{title}</b>
-              <small dir="auto">{artist}</small>
+              <small dir="auto"><ArtistLinks track={track} /></small>
             </div>
           </header>
           <div className="lyric-controls">

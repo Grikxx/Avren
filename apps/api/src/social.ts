@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HttpError, name, one, query, random, track } from "./db";
+import { HttpError, name, one, query, random, track, playlistCover } from "./db";
 import { broadcast, separate } from "./live";
 
 type Listener = { id: string; name: string };
@@ -105,12 +105,13 @@ export async function changeFriend(me: Listener, input: unknown) {
 }
 
 const music = z.object({
-  kind: z.enum(["playlist", "album", "artist", "queue", "mix"]),
+  kind: z.enum(["playlist", "album", "artist", "queue", "mix", "ep", "single", "podcast"]),
   title: z.string().trim().min(1).max(200),
   source: z
     .string()
-    .regex(/^(?:MPRE[\w-]{6,86}|UC[\w-]{22}|spotify:album:[A-Za-z0-9]{22})$/)
+    .regex(/^(?:(?:MPRE|MPSPPL)[\w-]{6,86}|UC[\w-]{22}|spotify:album:[A-Za-z0-9]{22})$/)
     .optional(),
+  cover: playlistCover.optional(),
   tracks: z.array(track).min(1),
 });
 async function storeShare(
@@ -135,7 +136,7 @@ async function storeShare(
     kind: data.kind,
     title: data.title,
     count: data.tracks.length,
-    coverUrl: data.tracks[0].coverUrl,
+    coverUrl: data.cover ?? data.tracks[0].coverUrl,
     expires,
   };
 }

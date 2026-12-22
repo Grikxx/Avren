@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
+  ChevronDown,
   Download,
   Check,
   HardDrive,
@@ -10,6 +11,7 @@ import {
 import { api } from "@/lib/api";
 import {
   qualities,
+  retain,
   cacheLimit,
   sizeLabel,
   type Quality,
@@ -18,16 +20,63 @@ import {
 import { type Track } from "@/lib/catalog";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
-import { useFilter, usePages } from "./list-tools";
+import { useFilter, ContinuousList } from "./list-tools";
 import { Row } from "./browse";
 
 export function QualityControls() {
-  const { music, navigate } = useStudio();
+  const { music, navigate, downloads, ready, owner } = useStudio();
   const { sound, settings } = music;
   const [info, set] = useState<AudioInfo>();
-  const id = music.state.track.id;
+  const track = music.state.track;
+  const id = track.id;
+  const active = useRef(id);
+  const [feedback, tell] = useState("");
+  const [pending, wait] = useState(false);
+  const copy = downloads.items.find(item => item.track.id === id && item.pinned);
+  const attached = copy?.quality === "flac";
+  const unavailable = !!info && !info.flac && !attached;
+  async function attach(file: File) {
+    wait(true);
+    tell("");
+    try {
+      if ((await file.slice(0, 4).text()) !== "fLaC") {
+        tell("Choose an original .flac file.");
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      const audio = document.createElement("audio");
+      try {
+        const duration = await new Promise<number>((resolve, reject) => {
+          audio.onloadedmetadata = () => resolve(audio.duration);
+          audio.onerror = () => reject(new Error("Invalid audio"));
+          audio.preload = "metadata";
+          audio.src = url;
+        });
+        if (!Number.isFinite(duration) || !duration) throw new Error("Invalid audio");
+        if (copy || (track.duration && Math.abs(duration - track.duration) > 5)) {
+          const warning = copy ? "This replaces the existing download." : "The lengths differ.";
+          if (!confirm(warning + " Use this file for “" + track.title + "”?")) return;
+        }
+        await retain(owner, track, "flac", file, Math.round(file.size * .008 / duration), true);
+        await downloads.refresh();
+        // Automatic mode prefers this pinned copy and still works on other songs.
+        if (active.current !== id) return;
+        settings({ ...sound, quality: "auto" }, true);
+        tell("Saved to Downloads. Automatic playback uses this FLAC on this device.");
+      } finally {
+        audio.removeAttribute("src");
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      tell("Couldn’t read or save that FLAC. Check the file and available space.");
+    } finally {
+      wait(false);
+    }
+  }
   useEffect(() => {
+    active.current = id;
     set(undefined);
+    tell("");
     if (!id || id.startsWith("file:") || !navigator.onLine) return;
     const abort = new AbortController();
     api<AudioInfo>("quality/" + id, undefined, abort.signal)
@@ -37,41 +86,63 @@ export function QualityControls() {
   }, [id]);
   return (
     <section className="quality-controls">
-      {(["quality", "downloadQuality"] as const).map((key) => (
-        <label key={key}>
-          {key === "quality" ? "Streaming quality" : "Download quality"}
-          <select
-            value={sound[key]}
-            onChange={(e) =>
-              settings({ ...sound, [key]: e.target.value as Quality })
-            }
-          >
-            {(Object.keys(qualities) as Quality[]).map((q) => {
-              if (q === "auto" && key === "downloadQuality") return null;
-              const source = info?.rates[q];
-              const unavailable = q === "flac" && info && !info.flac;
-              return (
-                <option
-                  key={q}
-                  value={q}
-                  disabled={!!unavailable && key === "quality"}
-                >
-                  {qualities[q]}
-                  {source
-                    ? " · " + source.rate + " kbps"
-                    : unavailable
-                      ? " · Unavailable"
-                      : ""}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-      ))}
+      {(["quality", "downloadQuality"] as const).map((key) => {
+        const name = key === "quality" ? "Streaming quality" : "Download quality";
+        const detail = (q: Quality) => {
+          const source = info?.rates[q];
+          if (q === "flac" && attached) return "On device";
+          if (q === "flac" && unavailable) return "No source";
+          return source ? source.rate + " kbps" : "";
+        };
+        return (
+          <details key={key} name="quality">
+            <summary>
+              <span>{name}</span>
+              <b>{qualities[sound[key]]}</b>
+              <small>{detail(sound[key])}</small>
+              <ChevronDown />
+            </summary>
+            <div role="radiogroup" aria-label={name}>
+              {(Object.keys(qualities) as Quality[]).map((q) =>
+                q === "auto" && key === "downloadQuality" ? null : (
+                  <label key={q}>
+                    <input
+                      type="radio"
+                      name={key}
+                      value={q}
+                      aria-label={qualities[q]}
+                      checked={sound[key] === q}
+                      disabled={key === "quality" && q === "flac" && unavailable}
+                      onChange={() => settings({ ...sound, [key]: q })}
+                    />
+                    {qualities[q]}
+                    <small>{detail(q)}</small>
+                  </label>
+                ),
+              )}
+            </div>
+          </details>
+        );
+      })}
       <small>
-        {info ? "Rates are for this song. " : ""}FLAC needs an original lossless
-        source. Downloads stay on this device.
+        {info ? "Rates are for this song. " : ""}
+        {attached ? "An original FLAC is saved on this device." :
+          unavailable ? "This stream has no lossless source. Add your own FLAC for offline playback." :
+          "Lossless playback requires an original FLAC file."}
       </small>
+      {id && ready && !isLocal(track) && !music.remote && (
+        <label className="flac-file">
+          <AudioLines />
+          {pending ? "Checking audio…" : attached ? "Replace local FLAC" : "Add FLAC for this song"}
+          <input type="file" disabled={pending} accept=".flac,audio/flac" onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void attach(file);
+          }}/>
+        </label>
+      )}
+      {!id && <button className="text-btn" onClick={()=>navigate("local")}><AudioLines/> Import local FLAC files</button>}
+      {feedback && <small role="status">{feedback}</small>}
       <button className="text-btn" onClick={() => navigate("downloads")}>
         <HardDrive /> Manage downloads and cache
       </button>
@@ -81,10 +152,10 @@ export function QualityControls() {
 
 export function DownloadButton({
   tracks,
-  song = false,
+  song = false, menu = false,
 }: {
   tracks: Track[];
-  song?: boolean;
+  song?: boolean; menu?:boolean;
 }) {
   const { downloads, music, open, ready, navigate } = useStudio();
   const quality = music.sound.downloadQuality;
@@ -104,7 +175,7 @@ export function DownloadButton({
   return (
     <button
       title={text}
-      className={song ? "action" : ""}
+      className={song || menu ? "action" : ""}
       disabled={!ready}
       onClick={() => {
         if (saved || downloads.progress) return navigate("downloads");
@@ -125,7 +196,7 @@ export function DownloadButton({
       }}
     >
       {saved ? <Check /> : <Download size={18} />}{" "}
-      {song &&
+      {(song || menu) &&
         (downloads.progress
           ? "View downloads"
           : text + " · " + qualities[quality])}
@@ -146,7 +217,7 @@ export function Downloads() {
     sizeLabel(list.reduce((sum, r) => sum + r.size, 0));
   const visible = cache ? temporary : saved;
   const { filtered, tools } = useFilter(visible.map((row) => row.track));
-  const { rows, pager } = usePages(filtered);
+
   return (
     <>
       <div className="library-top">
@@ -200,8 +271,7 @@ export function Downloads() {
             )}
             {tools}
           </div>
-          {pager}
-          {rows.map((track) => {
+          <ContinuousList items={filtered} height={110}>{(track) => {
             const info = visible.find((row) => row.track.id === track.id)!;
             return (
               <div key={track.id} className="download-row">
@@ -221,7 +291,7 @@ export function Downloads() {
                 </div>
               </div>
             );
-          })}
+          }}</ContinuousList>
         </>
       ) : (
         <div className="empty">

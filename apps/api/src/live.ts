@@ -97,6 +97,7 @@ export function connect(
     }
   });
 }
+const step = z.object({ step: z.union([z.literal(-1), z.literal(1)]) });
 const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("release"), device }),
   z.object({
@@ -105,7 +106,11 @@ const operation = z.discriminatedUnion("type", [
     state: playback.omit({ queue: true, order: true }),
   }),
   z.object({ type: z.literal("report"), device, state: playback }),
-  z.object({ type: z.literal("control"), device, change: playback.partial() }),
+  z.object({
+    type: z.literal("control"),
+    device,
+    change: step.or(playback.omit({ trail: true }).partial()),
+  }),
   z.object({
     type: z.literal("transfer"),
     device,
@@ -216,6 +221,7 @@ function beat(guest: Participant, state: Partial<Playback>) {
   delete shared.sleep;
   delete shared.counted;
   delete shared.suggestions;
+  delete shared.trail;
   push(stream, "beat", shared);
 }
 function relay(user: string, state: Partial<Playback>) {
@@ -270,15 +276,16 @@ export function separate(a: string, b: string) {
 const jamInput = z.object({
   device,
   type: z.enum(["start", "invite", "join", "leave", "decline", "control"]),
-  change: playback
+  change: step.or(playback
     .omit({
+      trail: true,
       volume: true,
       sleep: true,
       buffering: true,
       counted: true,
       suggestions: true,
     })
-    .partial()
+    .partial())
     .optional(),
 });
 export function jam(
@@ -348,7 +355,9 @@ export function jam(
     push(
       host,
       "command",
-      change.track ? { ...change, counted: false, suggestions: false } : change,
+      "track" in change && change.track
+        ? { ...change, counted: false, suggestions: false }
+        : change,
     );
     return;
   }

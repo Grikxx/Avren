@@ -10,10 +10,13 @@ import { Downloads } from "./downloads";
 import { SharedPage } from "./social";
 import { Chat, Admin } from "./community";
 import "./community.css";
+import "./studio.css";
+import "./dialogs.css";
+import "./design.css";
 import { LocalFiles } from "./sound";
 
 function Screen() {
-  const { motion, theme, content, page, toast, music, owner, panel } =
+  const { motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate } =
     useStudio();
   return (
     <div
@@ -21,7 +24,8 @@ function Screen() {
         "avren " +
         (motion ? "motion " : "still ") +
         (music.state.playing ? "spinning " : "") +
-        theme +
+        theme + " " +
+        Object.entries(design).map(([key, value]) => key + "-" + value.toLowerCase()).join(" ") +
         (music.expanded ? " theater" : "")
       }
     >
@@ -54,9 +58,11 @@ function Screen() {
         </main>
       </div>
       <Player />
-      {toast && panel !== "jam" && !music.problem && (
+      {toast && !panel && !music.problem && (
         <div role="status" className="toast">
           {toast}
+          {undoRemove && <button onClick={undoRemove}>Undo</button>}
+          {toast.startsWith("Following ") && <button onClick={()=>navigate("artists")}>View artists</button>}
         </div>
       )}
       <Panels />

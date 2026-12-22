@@ -1,4 +1,4 @@
-import type { Track, Library } from "./catalog";
+import type { Track, Library, ReleaseKind } from "./catalog";
 
 export type Member = { id: string; name: string; admin: boolean };
 export type Account = {
@@ -8,7 +8,8 @@ export type Account = {
   registration: boolean;
 };
 export type SharedMusic = {
-  kind: "playlist" | "album" | "artist" | "queue" | "mix";
+  cover?: string;
+  kind: "playlist" | ReleaseKind | "artist" | "queue" | "mix";
   title: string;
   tracks: Track[];
   source?: string;

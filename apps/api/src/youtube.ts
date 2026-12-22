@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HttpError, videoId } from "./db";
+import { artworkUrl, HttpError, videoId } from "./db";
 
 const image = (id: string) => "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
 async function metadata(address: string) {
@@ -33,7 +33,7 @@ export async function byId(id: string) {
 }
 
 export const sourceId = z.string().regex(/^[\w-]{10,90}$/);
-export const category = z.enum(["song", "album", "artist", "playlist"]);
+export const category = z.enum(["song", "album", "artist", "playlist", "ep", "podcast"]);
 type Kind = z.infer<typeof category>;
 type Client = import("youtubei.js").Innertube;
 let shared: Promise<Client> | undefined;
@@ -68,25 +68,62 @@ function song(id: string, title: string, artist: string, duration = 0) {
   };
 }
 type BasicSong = ReturnType<typeof song> & {
+  playCount?: string;
   album?: string;
   artistId?: string;
+  artists?: { name: string; id?: string }[];
   albumId?: string;
 };
 type MusicItem = InstanceType<
   typeof import("youtubei.js").YTNodes.MusicResponsiveListItem
 >;
+export function artistCredits(credits: MusicItem["artists"]) {
+  const artists = credits?.map(({ name, channel_id }) => ({
+    name: name.trim().slice(0, 120),
+    id: channel_id && /^UC[\w-]{22}$/.test(channel_id) ? channel_id : undefined,
+  })).filter((artist) => artist.name);
+  return artists?.length ? { artists, artistId: artists[0]?.id } : {};
+}
+export function releaseType(label = "") {
+  if (/^EP\b/i.test(label)) return "ep";
+  if (/^Single\b/i.test(label)) return "single";
+  return "album";
+}
+
+export function publicCount(columns: (string | undefined)[]) {
+  return columns.flatMap((c) => c?.split(/\s*[•·]\s*/) ?? [])
+    .map((s) => s.trim().replace(/\s+/g, " "))
+    .find((s) => s.length <= 32 && /^[\d.,]+[KMBT]? (?:plays?|views?)$/i.test(s));
+}
+
+// Some Music layouts expose the video and credit IDs only on the text runs.
+function musicId(item: MusicItem) {
+  const first = item.flex_columns[0]?.title.runs?.[0];
+  return item.id || (first && "endpoint" in first ? first.endpoint?.payload?.videoId as string : undefined);
+}
 function musicSong(item: MusicItem, artist?: string): BasicSong {
-  const artistId = item.artists?.[0]?.channel_id;
-  const albumId = item.album?.id;
+  const id = musicId(item) ?? "";
+  const runs = item.flex_columns.slice(1).flatMap(c => c.title.runs ?? []);
+  const linked = runs.flatMap(run => {
+    const channel_id = "endpoint" in run && run.endpoint?.payload?.browseId;
+    return typeof channel_id === "string" ? [{ name: run.text, channel_id }] : [];
+  });
+  const credits = artistCredits(item.artists?.length ? item.artists : item.authors?.length ? item.authors : linked.filter(r=>r.channel_id.startsWith("UC")));
+  const release = linked.find(r => r.channel_id.startsWith("MPRE"));
+  const albumId = item.album?.id ?? release?.channel_id;
+  const clock = runs.map(r=>r.text).find(t=>/^\d+:\d\d(?::\d\d)?$/.test(t));
+  const cover = item.thumbnails.find((t) => t.width === t.height && artworkUrl.safeParse(t.url).success);
   return {
     ...song(
-      item.id ?? "",
+      id,
       item.title ?? "",
-      item.artists?.map((a) => a.name).join(", ") || artist || "",
-      item.duration?.seconds,
+      credits.artists?.map((a) => a.name).join(", ") || artist || "",
+      item.duration?.seconds ?? clock?.split(":").reduce((t, n) => t * 60 + Number(n), 0),
     ),
-    artistId: artistId && /^UC[\w-]{22}$/.test(artistId) ? artistId : undefined,
-    album: item.album?.name?.slice(0, 200),
+    playCount: publicCount([item.views, ...item.flex_columns.slice(1).map(c=>c.title.text)]),
+    coverUrl: cover?.url ?? image(id),
+    ...credits,
+    album: (item.album?.name ?? release?.name)?.slice(0, 200),
     albumId: albumId && /^MPRE[\w-]{6,86}$/.test(albumId) ? albumId : undefined,
   };
 }
@@ -111,16 +148,18 @@ export async function artistPage(id: string) {
     title: string;
     coverUrl: string;
     year?: string;
+    kind: ReturnType<typeof releaseType>;
   }[] = [];
   for (const section of result.sections)
     for (const item of section.contents) {
       if (
         item instanceof YTNodes.MusicResponsiveListItem &&
-        item.id &&
-        videoId.safeParse(item.id).success &&
+        videoId.safeParse(musicId(item)).success &&
         item.title
       ) {
-        tracks.push({ ...musicSong(item, name), artistId: id });
+        const track = musicSong(item, name);
+        if (!track.artists && track.artist === name) track.artistId = id;
+        tracks.push(track);
       }
       if (
         item instanceof YTNodes.MusicTwoRowItem &&
@@ -131,12 +170,15 @@ export async function artistPage(id: string) {
           id: item.id,
           title: item.title.text,
           coverUrl: artwork(item.thumbnail.at(-1)?.url),
-          year: item.year,
+          year: item.year ?? item.subtitle.text?.match(/\b(?:19|20)\d{2}\b/)?.[0],
+          kind: releaseType(item.subtitle.text),
         });
       }
     }
   return {
     name,
+    coverUrl: header && "thumbnail" in header ? artwork((Array.isArray(header.thumbnail)
+      ? header.thumbnail : header.thumbnail?.contents)?.at(-1)?.url) : undefined,
     description:
       header && "description" in header
         ? header.description?.text?.slice(0, 600)
@@ -145,9 +187,22 @@ export async function artistPage(id: string) {
     albums: Array.from(new Map(albums.map((t) => [t.id, t])).values()),
   };
 }
-export async function search(query: string, kind: Kind = "song") {
+type CatalogItem = { title: string; artist: string; id: string; coverUrl: string; kind?: string; year?: string };
+export async function search(query: string, kind: Kind = "song"): Promise<(CatalogItem | BasicSong)[]> {
   const yt = await client();
-  const results = await yt.music.search(query, { type: kind });
+  if (kind === "podcast") {
+    const initial = await yt.music.search(query);
+    const shows = initial.filters.includes("Podcasts") ? await initial.applyFilter("Podcasts") : initial;
+    const { YTNodes } = await import("youtubei.js");
+    return (shows.contents ?? []).flatMap(shelf => (shelf.contents ?? []).flatMap(item =>
+      item instanceof YTNodes.MusicResponsiveListItem && item.item_type === "podcast_show" &&
+      item.id && /^MPSPPL[\w-]{6,84}$/.test(item.id) && item.title ? [{
+        id: item.id, title: item.title, artist: item.flex_columns[1]?.title.text ?? "Podcast",
+        coverUrl: artwork(item.thumbnails.at(-1)?.url),
+      }] : []));
+  }
+  const type = kind === "ep" ? "album" : kind;
+  const results = await yt.music.search(query, { type });
   const shelves = {
     song: results.songs,
     artist: results.artists,
@@ -155,23 +210,25 @@ export async function search(query: string, kind: Kind = "song") {
     playlist: results.playlists,
   };
   const shelf =
-    shelves[kind] ?? results.contents?.find((s) => s.type === "MusicShelf");
+    shelves[type] ?? results.contents?.find((s) => s.type === "MusicShelf");
   const items = shelf && "contents" in shelf ? shelf.contents : [];
   const { YTNodes } = await import("youtubei.js");
   const rows = [];
   for (const item of items ?? []) {
     if (!(item instanceof YTNodes.MusicResponsiveListItem)) continue;
     const title = item.title || item.name;
-    if (!item.id || !title) continue;
+    if (!title) continue;
     const artist =
       item.artists?.map((a) => a.name).join(", ") ||
       item.authors?.map((a) => a.name).join(", ") ||
       item.author?.name ||
       "YouTube Music";
     if (kind === "song") {
-      if (videoId.safeParse(item.id).success)
+      if (videoId.safeParse(musicId(item)).success)
         rows.push(musicSong(item, artist));
-    } else {
+    } else if(item.id) {
+      const release = releaseType(item.flex_columns[1]?.title.text);
+      if ((kind === "ep" && release !== "ep") || (kind === "album" && release === "ep")) continue;
       const cover = item.thumbnails.at(-1)?.url ?? "";
       const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
       rows.push({
@@ -179,15 +236,17 @@ export async function search(query: string, kind: Kind = "song") {
         artist,
         id,
         coverUrl: artwork(cover),
+        kind: type === "album" ? release : kind,
+        year: item.year,
       });
     }
   }
-  return rows.slice(0, 30);
+  return rows;
 }
 
 // Cache anonymous, single-song results only. No library or user IDs enter this cache.
-function cachedLookup<T>(read: (id: string) => Promise<T[]>) {
-  const cache = new Map<string, { expires: number; rows: Promise<T[]> }>();
+function cachedLookup<T>(read: (id: string) => Promise<T>) {
+  const cache = new Map<string, { expires: number; rows: Promise<T> }>();
   return (id: string) => {
     const cached = cache.get(id);
     if (cached && cached.expires > Date.now()) return cached.rows;
@@ -201,6 +260,10 @@ function cachedLookup<T>(read: (id: string) => Promise<T[]>) {
   };
 }
 
+export const publicViews = cachedLookup(async (id: string) => {
+  const { view_count } = (await (await client()).getBasicInfo(id)).basic_info;
+  return { views: Number.isSafeInteger(view_count) ? view_count : undefined };
+});
 export const related = cachedLookup(relatedSongs);
 export const discover = cachedLookup(relatedCollections);
 
@@ -344,14 +407,12 @@ async function relatedSongs(id: string) {
       artist,
       item.duration.seconds,
     );
-    const channel = item.artists?.[0]?.channel_id;
-    if (channel && /^UC[\w-]{22}$/.test(channel)) entry.artistId = channel;
+    Object.assign(entry, artistCredits(item.artists));
     if (item.album?.id && /^MPRE[\w-]{6,86}$/.test(item.album.id))
       entry.albumId = item.album.id;
     entry.album = item.album?.name?.slice(0, 200);
     result.push(entry);
     seen.add(entry.id);
-    if (result.length === 40) break;
   }
   return result;
 }
@@ -462,21 +523,22 @@ export async function playlist(source: string, signal?: AbortSignal) {
         albumId: source,
       };
     });
-    return summarize(
-      source,
-      album.header?.title?.text ?? "Album",
-      songs,
-      false,
-    );
+    const kind = releaseType(header?.subtitle?.text);
+    return {
+      ...summarize(source, header?.title?.text ?? "Album", songs, false),
+      kind: kind === "album" ? undefined : kind,
+    };
   }
   const { YTNodes } = await import("youtubei.js");
+  const podcast = /^MPSPPL[\w-]+$/.test(source);
+  const playlistId = podcast ? source.slice(4) : source;
   let page;
   try {
-    page = await yt.getPlaylist(source);
+    page = await yt.getPlaylist(playlistId);
     if (!page.items.length) throw new Error();
   } catch {
     // Some YouTube Music collections only expose a Music shelf.
-    const music = await yt.music.getPlaylist(source);
+    const music = await yt.music.getPlaylist(playlistId);
     const name =
       music.header && "title" in music.header
         ? music.header.title?.text
@@ -493,7 +555,7 @@ export async function playlist(source: string, signal?: AbortSignal) {
       (p) => p.getContinuation(),
       signal,
     );
-    return summarize(source, name || "YouTube Music", entries, false);
+    return { ...summarize(source, name || "YouTube Music", entries, false), kind: podcast ? "podcast" : undefined };
   }
   const name = page.info.title ?? "YouTube playlist";
   const entries = await collectPages(
@@ -530,5 +592,5 @@ export async function playlist(source: string, signal?: AbortSignal) {
     (p) => p.getContinuation(),
     signal,
   );
-  return summarize(source, name, entries, false);
+  return { ...summarize(source, name, entries, false), kind: podcast ? "podcast" : undefined };
 }

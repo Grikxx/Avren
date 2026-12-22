@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Disc3, ListMusic, Music2, RefreshCw, Users } from "lucide-react";
+import { Explore } from "./explore";
+import { Podcast, DiscAlbum, Disc3, ListMusic, Music2, RefreshCw, Users } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Track } from "@/lib/catalog";
 import {
@@ -16,7 +17,9 @@ const categories = [
   ["song", "Songs", Music2],
   ["artist", "Artists", Users],
   ["album", "Albums", Disc3],
+  ["ep", "EPs", DiscAlbum],
   ["playlist", "Playlists", ListMusic],
+  ["podcast", "Podcasts", Podcast],
 ] as const;
 
 export function MixBrowser({
@@ -34,8 +37,8 @@ export function MixBrowser({
   pending: boolean;
   rotation: number;
 }) {
-  const { navigate, importPlaylist, library, owner } = useStudio();
-  const [kind, choose] = useState<CollectionKind | "song">("song");
+  const { navigate, importPlaylist, library, owner, setCategory } = useStudio();
+  const [kind, choose] = useState<CollectionKind | "song" | "ep" | "podcast">("song");
   const [revision, refresh] = useState(0);
   const [response, fill] = useState<{ key: string; groups: Discovery[] }>();
   const sources = useMemo(
@@ -44,7 +47,7 @@ export function MixBrowser({
   );
   const key = JSON.stringify([owner, sources, revision]);
   const loading =
-    kind !== "song" && !pending && sources.length > 0 && response?.key !== key;
+    kind !== "song" && kind!=="ep" && kind!=="podcast" && !pending && sources.length > 0 && response?.key !== key;
   useEffect(() => {
     if (!loading) return;
     const abort = new AbortController();
@@ -72,7 +75,7 @@ export function MixBrowser({
   }, [loading, key, sources]);
   const items = useMemo(
     () =>
-      kind === "song"
+      kind === "song" || kind==="ep" || kind==="podcast"
         ? []
         : rankCollections(
             kind,
@@ -105,6 +108,14 @@ export function MixBrowser({
       </div>
       {kind === "song" ? (
         children
+      ) : kind==="ep" || kind==="podcast" ? (
+        <>
+          <div className="section-title">
+            <h2>Explore {kind==="ep"?"EPs":"podcasts"}</h2>
+            <button onClick={()=>{ setCategory(kind);navigate("search"); }}>Search {label}</button>
+          </div>
+          <Explore category={kind}/>
+        </>
       ) : (
         <>
           <div className="section-title">
@@ -138,7 +149,7 @@ export function MixBrowser({
                     else navigate(kind + "-" + item.id);
                   }}
                 >
-                  <img
+                  <img draggable={false}
                     src={item.coverUrl}
                     alt=""
                     loading="lazy"

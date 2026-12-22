@@ -1,21 +1,20 @@
 import { useState, useEffect, useMemo } from "react";
 import {
-  ArrowUpRight,
+  ArrowUpRight,CircleMinus,
   AudioLines,
   ChevronRight,
-  History,
-  Library,
+  Import, Plus, FolderOpen, ChevronLeft, Users, Compass,
   Ellipsis,
   Heart,
   ListMusic,
   Pause,
   Play,
-  Search,
+  History,
   SquarePlay,
   RefreshCw,
 } from "lucide-react";
 import {
-  spotlights,
+  isAlbum, isPlaylist, spotlights, releaseLabel, type ReleaseKind,
   time,
   tracks,
   videoId,
@@ -37,11 +36,15 @@ import {
 import { useStudio } from "@/lib/studio";
 import { api, message } from "@/lib/api";
 import { ShareButton } from "./social";
+import {ContinuousList} from "./list-tools";
+import { ArtistLinks, Artists, FollowButton, SongInfo } from "./artists";
+import {Artwork,RecordDisc,PlaylistArt} from "./artwork";
+import { Explore } from "./explore";
 import { MixBrowser } from "./mix-browser";
 
 export function Like({ track }: { track: Track }) {
-  const { like, library } = useStudio();
-  const saved = library.likes.some((i) => i.id === track.id);
+  const { like, likedIds } = useStudio();
+  const saved = likedIds.has(track.id);
   return (
     <button
       title={saved ? "Unlike" : "Like"}
@@ -57,21 +60,22 @@ export function Like({ track }: { track: Track }) {
 export function Row({
   track,
   list,
-  remove,
+  index,
 }: {
   track: Track;
   list: Track[];
-  remove?: () => void;
+  index?: number;
 }) {
-  const { music, menu, page } = useStudio();
+  const { music, menu, page, removeOne, removeLabel, navigate, design } = useStudio();
   const active = music.state.track.id === track.id;
   const playing = active && music.state.playing;
   return (
     <div className={"track-row " + (playing ? "playing" : "")}>
-      <button
-        className="track-info"
-        onPointerEnter={() => music.warm(track)}
-        onPointerLeave={() => music.warm()}
+      {index!=null && <span className="track-no" aria-hidden="true">{playing && design.numbers==="Animated"?<span className="equal-bars"><i/><i/><i/><i/></span>:index+1}</span>}
+      <SongInfo
+        track={track}
+        counts
+        onHover={music.warm}
         onClick={() =>
           active
             ? music.toggle()
@@ -79,64 +83,37 @@ export function Row({
         }
       >
         <span className="thumbnail">
-          <img alt="" src={track.coverUrl} />
+          <Artwork track={track}/>
           {playing ? (
             <Pause fill="currentColor" />
           ) : (
             <Play fill="currentColor" />
           )}
         </span>
-        <span className="labels">
-          <b>{track.title}</b>
-          <small>{track.artist}</small>
-        </span>
-      </button>
+      </SongInfo>
+      {index!=null && <div className="credits">
+        {track.albumId && track.album ? <button onClick={()=>navigate("album-"+track.albumId)}>{track.album}</button> : <span>{track.album || "—"}</span>}
+      </div>}
       <Like track={track} />
       <time>{track.duration ? time(track.duration) : "–:––"}</time>
-      {remove ? (
-        <button title="Remove song" onClick={remove}>
-          Remove
-        </button>
-      ) : (
-        <button
-          title={"Options for " + track.title}
-          onClick={() => menu(track)}
-        >
-          <Ellipsis size={18} />
-        </button>
-      )}
+      {removeLabel && index!=null && <button className="remove-track" title={removeLabel} aria-label={removeLabel+" · "+track.title} onClick={()=>removeOne(track)}><CircleMinus/></button>}
+      <button title={"Options for " + track.title} onClick={() => menu(track)}><Ellipsis size={18}/></button>
     </div>
   );
 }
 
-export function SongList({
-  list,
-  rows = list,
-  remove,
-}: {
-  list: Track[];
-  rows?: Track[];
-  remove?: (t: Track) => void;
-}) {
-  return (
-    <div className="song-list">
-      {rows.map((track) => (
-        <Row
-          key={track.id}
-          track={track}
-          list={list}
-          remove={remove ? () => remove(track) : undefined}
-        />
-      ))}
-    </div>
-  );
+export function SongList({list,numbered=false}:{list:Track[];numbered?:boolean}) {
+  const { rowHeight } = useStudio();
+  return <ContinuousList items={list} height={rowHeight} className={"song-list"+(numbered?" numbered":"")}>
+    {(track,i)=><Row key={track.id} track={track} list={list} index={numbered?i:undefined}/>}
+  </ContinuousList>;
 }
 
 function Shelf({ items }: { items: Track[] }) {
   const { music, menu } = useStudio();
   return (
     <div className="covers">
-      {items.map((t) => {
+      {items.slice(0,6).map((t) => {
         const same = music.state.track.id === t.id;
         const playing = same && music.state.playing;
         return (
@@ -148,7 +125,7 @@ function Shelf({ items }: { items: Track[] }) {
               title={t.title + " · " + t.artist}
             >
               <span className="art">
-                <img alt="" src={t.coverUrl} />
+                <Artwork track={t}/>
                 <span className={playing ? "show" : ""}>
                   {playing ? (
                     <Pause fill="currentColor" />
@@ -159,9 +136,9 @@ function Shelf({ items }: { items: Track[] }) {
               </span>
               <span className="labels">
                 <b className={playing ? "accent" : ""}>{t.title}</b>
-                <small>{t.artist}</small>
               </span>
             </button>
+            <small className="cover-artists"><ArtistLinks track={t} /></small>
             <button
               title={"More for " + t.title}
               className="cover-more"
@@ -175,142 +152,106 @@ function Shelf({ items }: { items: Track[] }) {
     </div>
   );
 }
-export function Home() {
-  const { navigate, account, user, library, music } = useStudio();
-  const last = library.history[0];
-  const active = last?.id === music.state.track.id && music.state.playing;
-  const shortcuts = [
-    ["liked", "Liked songs", Heart, "concert", library.likes.length],
-    ["library", "Playlists", Library, "records", library.playlists.length],
-    ["history", "History", History, "guitar", library.history.length],
+export function QuickLinks(){
+  const {library,navigate,downloads}=useStudio();
+  const links=[
+    ["liked","Liked Songs",library.likes.length,"song"],
+    ["artists","Followed artists",library.artists?.length || 0,"artist"],
+    ["albums","Albums",library.playlists.filter(isAlbum).length,"album"],
+    ["downloads","Downloads",downloads.items.filter(i=>i.pinned).length,"song"]
   ] as const;
-  return (
-    <>
-      {account.notice && <p className="notice">{account.notice}</p>}
-      <section className="hero personal">
-        <div className="grooves" aria-hidden="true">
-          <div className="vinyl-disc">
-            <div className="vinyl-label">
-              {last ? (
-                <img src={last.coverUrl} alt="" />
-              ) : (
-                <svg viewBox="0 0 100 100">
-                  <defs>
-                    <path
-                      id="label-ring"
-                      d="M 50 50 m -39 0 a 39 39 0 1 1 78 0 a 39 39 0 1 1 -78 0"
-                    />
-                  </defs>
-                  <text>
-                    <textPath href="#label-ring" textLength="243">
-                      AVREN RECORDS ✦ SIDE A ✦ AVREN RECORDS ✦ SIDE A ✦{" "}
-                    </textPath>
-                  </text>
-                  <text
-                    x="50"
-                    y="37"
-                    textAnchor="middle"
-                    className="record-logo"
-                  >
-                    Avren
-                  </text>
-                  <path
-                    d="M28 61h44M28 64h44M40 67h20"
-                    stroke="currentColor"
-                    strokeWidth="1"
-                  />
-                  <text x="50" y="79" textAnchor="middle">
-                    33 ⅓ RPM
-                  </text>
-                </svg>
-              )}
-            </div>
-          </div>
+  return <div className="quick-links">{links.map(([id,title,count,label])=>
+    <button key={id} onClick={()=>navigate(id)} aria-label={"Open "+title}>
+      <span><b>{title}</b><small>{count} {label}{count===1?"":"s"}</small></span>
+      <i aria-hidden="true"/>
+    </button>)}</div>;
+}
+
+function Spotlight(){
+  const {music,library,navigate,open,user,importPlaylist,motion,design}=useStudio();
+  function designCover(item:Track){
+    return <>{design.artwork !== "Cover" && <RecordDisc track={item}/>}
+      {design.artwork !== "Vinyl" && <Artwork track={item} className="record-cover" />}</>;
+  }
+  const {track,playing,position}=music.state;
+  const last=track.id ? track : library.history[0];
+  const same=track.id===last?.id;
+  const [slide,setSlide]=useState(0);
+  const jam=slide===1;
+  const collection=slide===2;
+  const playingSlide=slide===0 && last;
+  const slides=["Your music","Jam with friends","Import playlists"];
+  const title=jam?"In good company.":collection?"Bring your playlists.":last?.title || "Your music.";
+  return <section className={"feature slide-"+slide+(playingSlide?" personal":"")} aria-label="Spotlight" onPointerMove={e=>{
+    if(!motion || e.pointerType!=="mouse")return;
+    const bounds=e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty("--x",((e.clientX-bounds.x)/bounds.width-.5)*-10+"px");
+    e.currentTarget.style.setProperty("--y",((e.clientY-bounds.y)/bounds.height-.5)*-10+"px");
+  }}>
+    <div className="feature-scene" key={slide}>
+      {!playingSlide && <img draggable={false} className="feature-photo" alt="" fetchPriority="high" src={jam?"/art/concert.jpg":collection?"/art/records.jpg":"/art/horizon.jpg"}/>}
+      {playingSlide && <><img draggable={false} className="feature-wash" alt="" src={last.coverUrl}/><div className="feature-art">{designCover(last)}</div></>}
+      <div className="feature-copy">
+        <div className="eyebrow">{jam?<Users/>:<AudioLines/>}
+          {jam?"Avren Jam":collection?"Your library":last?(same&&playing?"Now playing":"Last played"):user?"Welcome, "+user.name:"Welcome to Avren"}
         </div>
-        <div className="hero-body">
-          <div className="eyebrow">
-            <AudioLines size={18} />
-            {last
-              ? "Last played"
-              : user
-                ? "Welcome, " + user.name
-                : "Welcome to Avren"}
-          </div>
-          <h1>{last?.title ?? "Your music"}</h1>
-          <p>
-            {last?.artist ??
-              "Your recent plays and favorites will appear here."}
-          </p>
-          {last ? (
-            <button
-              className="primary"
-              onClick={() =>
-                last.id === music.state.track.id
-                  ? music.toggle()
-                  : music.play(last, library.history)
-              }
-            >
-              {active ? (
-                <Pause fill="currentColor" />
-              ) : (
-                <Play fill="currentColor" />
-              )}
-              {active
-                ? "Pause"
-                : last.id === music.state.track.id && music.state.position > 0
-                  ? "Resume"
-                  : "Play again"}
-            </button>
-          ) : (
-            <button className="primary" onClick={() => navigate("search")}>
-              Find music <ArrowUpRight />
-            </button>
-          )}
+        <h1 className={title.length>22?"long-title":""} title={title}>{title}</h1>
+        <p>{jam?"Start a shared queue and listen together.":collection?"Import from Spotify, YouTube Music or a file.":last ? <ArtistLinks track={last} /> : "Play your favorites. Discover a new sound."}</p>
+        <div className="hero-actions">
+          {jam?<button className="primary" onClick={()=>open(user?"jam":"account")}><AudioLines/>Open Jam</button>:
+           collection?<button className="primary" onClick={()=>importPlaylist()}><Import/>Import playlist</button>:
+           last?<button className="primary" onClick={()=>same?music.toggle():music.play(last,library.history)}>
+             {same&&playing?<Pause fill="currentColor"/>:<Play fill="currentColor"/>}
+             {same&&playing?"Pause":same && position>0?"Resume":"Play again"}
+           </button>:<button className="primary" onClick={()=>navigate("suggestions")}><Compass/>Explore music</button>}
+          {!!playingSlide && <button className="hero-link" onClick={()=>navigate("history")}>History <ArrowUpRight/></button>}
+          {!last && !slide && <button className="hero-link" onClick={()=>importPlaylist()}><Import/>Import playlist</button>}
         </div>
-      </section>
-      {library.history.length > 0 && (
-        <>
-          <div className="section-title">
-            <h2>Recently played</h2>
-            <button onClick={() => navigate("history")}>
-              History <ChevronRight />
-            </button>
-          </div>
-          <Shelf items={library.history.slice(0, 6)} />
-        </>
-      )}
-      <div className="section-title">
-        <h2>Quick access</h2>
       </div>
-      <div className="shortcuts">
-        {shortcuts.map(([id, title, Icon, photo, count]) => (
-          <button key={id} onClick={() => navigate(id)}>
-            <img alt="" src={"/art/" + photo + ".jpg"} />
-            <Icon />
-            <span>
-              {title}
-              <small>
-                {count} {id === "library" ? "playlist" : "song"}
-                {count === 1 ? "" : "s"}
-              </small>
-            </span>
-            <ChevronRight />
-          </button>
-        ))}
+    </div>
+    <div className="feature-nav">
+      {slides.map((s,i)=><button key={s} aria-label={"Show "+s} aria-pressed={slide===i} onClick={()=>setSlide(i)}><i/></button>)}
+      <button className="round" aria-label="Previous spotlight" onClick={()=>setSlide((slide+2)%3)}><ChevronLeft/></button>
+      <button className="round" aria-label="Next spotlight" onClick={()=>setSlide((slide+1)%3)}><ChevronRight/></button>
+    </div>
+  </section>
+}
+
+export function Home() {
+  const {navigate,account,library,select,open,design}=useStudio();
+  const lists=library.playlists.filter(isPlaylist).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));
+  return <>
+    {account.notice && <p className="notice">{account.notice}</p>}
+    {design.spotlight !== "Hidden" && <Spotlight/>}
+    {design.shortcuts !== "Hidden" && <><div className="section-title"><h2>Quick access</h2>
+      <button onClick={()=>navigate("library")}>Your library <ChevronRight/></button>
+    </div>
+    <QuickLinks/></>}
+    <div className="home-sections">
+    {design.recent !== "Hidden" && !!library.history.length && <section className="home-recent">
+      <div className="section-title"><h2>Recently played</h2>
+        <button onClick={()=>navigate("history")}>View all <ChevronRight/></button></div>
+      {design.recent === "Covers" ? <Shelf items={library.history}/> : <div className="song-list">{library.history.slice(0,6).map(t=><Row key={t.id} track={t} list={library.history}/>)}</div>}
+    </section>}
+    {lists.length ? <section className="home-lists">
+      <div className="section-title"><h2>Your playlists</h2><button onClick={()=>navigate("library")}>View all <ChevronRight/></button></div>
+      <div className="personal-lists">{lists.slice(0,6).map(p=><button key={p.id} onClick={()=>navigate(p.id)}><PlaylistArt entry={p}/><span className="labels"><b>{p.name}</b><small>{p.tracks.length} {p.tracks.length===1?"song":"songs"}</small></span><ChevronRight/></button>)}</div>
+      </section> : !library.history.length && <section>
+      <div className="section-title"><h2>Build your library</h2></div>
+      <div className="personal-lists start">
+        <button onClick={()=>{select(null);open("new")}}><Plus/><span className="labels"><b>Create a playlist</b><small>Start with a blank playlist</small></span><ChevronRight/></button>
+        <button onClick={()=>navigate("local")}><FolderOpen/><span className="labels"><b>Local files</b><small>Play music on this device</small></span><ChevronRight/></button>
+        <button onClick={()=>navigate("chat")}><Users/><span className="labels"><b>Add friends</b><small>Share music and listen together</small></span><ChevronRight/></button>
       </div>
-      {library.likes.length > 0 && (
-        <>
-          <div className="section-title">
-            <h2>Liked songs</h2>
-            <button onClick={() => navigate("liked")}>
-              See all <ChevronRight />
-            </button>
-          </div>
-          <SongList list={library.likes.slice(0, 6)} />
-        </>
-      )}
-    </>
-  );
+    </section>}
+    <section><Artists preview/></section>
+    {!!library.likes.length && <section className="home-likes">
+      <div className="section-title"><h2>Liked songs</h2><button onClick={()=>navigate("liked")}>View all <ChevronRight/></button></div>
+      <div className="song-list">{library.likes.slice(0,6).map(t=><Row key={t.id} track={t} list={library.likes}/>)}</div>
+    </section>}
+    </div>
+    {design.spotlight === "Hidden" && design.shortcuts === "Hidden" && !lists.length && !library.likes.length && (design.recent === "Hidden" || !library.history.length) && <QuickLinks/>}
+  </>
 }
 
 export function Suggestions() {
@@ -384,9 +325,7 @@ export function Suggestions() {
       return topSongs(
         replay(library.listens ?? [], profile, Date.now()),
         library,
-      )
-        .map((row) => row.track)
-        .slice(0, 30);
+      ).map((row) => row.track);
     const pool = mix
       ? [...tracks, ...candidates]
       : tracks.filter((t) => moods(t).includes(mood));
@@ -433,7 +372,7 @@ export function Suggestions() {
   return (
     <>
       <section className={"hero mix-hero " + (artist?.photo ?? "mix-art")}>
-        <img
+        <img draggable={false}
           className="hero-img"
           src={
             artist
@@ -528,8 +467,29 @@ export function Suggestions() {
   );
 }
 
-const categories = ["song", "artist", "album", "playlist"] as const;
-type Category = (typeof categories)[number];
+const categories = ["song", "artist", "album", "ep", "playlist", "podcast"] as const;
+const categoryName = (kind: string) => kind === "ep" ? "EPs" : kind[0]!.toUpperCase()+kind.slice(1)+"s";
+
+function SearchSignal() {
+  return (
+    <div role="status" aria-label="Searching" className="search-signal">
+      {[4, 8, 14, 20, 10, 27, 17, 12, 24, 15, 7, 11, 4].map((height, i) => (
+        <i key={i} aria-hidden="true" style={{ height, animationDelay: -i * 0.09 + "s" }} />
+      ))}
+    </div>
+  );
+}
+
+function Searching({ kind }: { kind: string }) {
+  return (
+    <div className={"search-preview " + kind} aria-hidden="true">
+        {[0, 1, 2, 3].map((row) => (
+          <div key={row}><i /><span /><span /></div>
+        ))}
+    </div>
+  );
+}
+
 export function Results() {
   const {
     music: { warm },
@@ -544,17 +504,16 @@ export function Results() {
     logSearch,
     clearSearch,
   } = useStudio();
-  const [kind, choose] = useState<Category>("song");
-  const [results, setResults] = useState<Track[]>([]);
+  const {category:kind,setCategory:choose}=useStudio();
+  const [results, setResults] = useState<(Track & {kind?:ReleaseKind; year?:string})[]>([]);
   const [status, setStatus] = useState("");
   const q = query.trim().toLowerCase();
   const id = videoId(query);
   const source = playlistId(query);
   const playable = kind === "song" || !!id;
-  const songs = [
+  const songs = useMemo(()=> !q || !playable ? [] : [
     ...new Map(
       [
-        ...tracks,
         ...library.likes,
         ...library.history,
         ...library.playlists.flatMap((p) => p.tracks),
@@ -563,7 +522,7 @@ export function Results() {
   ].filter(
     (t) =>
       [t.title, t.artist].join(" ").toLowerCase().includes(q) || t.id === id,
-  );
+  ),[q,id,library,playable]);
   const lists = library.playlists.filter((p) =>
     p.name.toLowerCase().includes(q),
   );
@@ -571,7 +530,7 @@ export function Results() {
     setResults([]);
     setStatus("");
     if (!id && (source || q.length < 2)) return;
-    setStatus("Searching YouTube Music…");
+    setStatus("pending");
     const abort = new AbortController();
     const timer = setTimeout(() => {
       api<Track[]>("search", { query: query.trim(), id, kind }, abort.signal)
@@ -579,12 +538,12 @@ export function Results() {
           if (abort.signal.aborted) return;
           setResults(rows);
           if (playable && rows.length && !incognito) cache(rows);
-          setStatus(rows.length ? "" : "No matches on YouTube Music.");
+          setStatus(rows.length ? "" : "No matches found.");
         })
         .catch((e) => {
           if (!abort.signal.aborted) setStatus(message(e));
         });
-    }, 400);
+    }, 300);
     return () => {
       clearTimeout(timer);
       abort.abort();
@@ -598,24 +557,42 @@ export function Results() {
     warm(first, 120);
     return () => warm();
   }, [first, warm]);
+  const filters = (
+    <div className="compact filters search-filters" role="group" aria-label="Search categories">
+      {categories.map(type => <button key={type} aria-pressed={kind===type} onClick={()=>choose(type)}>{categoryName(type)}</button>)}
+    </div>
+  );
   if (!q)
     return (
-      <div className="empty">
-        <Search />
-        <h2>Find music</h2>
-        <p>Search YouTube Music or paste a Spotify or YouTube playlist link.</p>
-        {!!recent.length && (
-          <div className="compact recent">
-            {recent.map((term) => (
-              <button key={term} onClick={() => setQuery(term)}>
-                {term}
-              </button>
-            ))}
-            <button onClick={clearSearch}>Clear searches</button>
-          </div>
+      <div className="search-start">
+        <div className="search-heading"><h1>Search</h1></div>
+        {filters}
+        {!!recent.length && !incognito && (
+          <>
+            <div className="section-title"><h2>Recent searches</h2><button onClick={clearSearch}>Clear searches</button></div>
+            <div className="search-history">
+              {recent.map((term) => (
+                <button key={term} onClick={() => setQuery(term)}>
+                  <History/><span>{term}</span>
+                </button>
+              ))}
+            </div>
+          </>
         )}
+        <div className="section-title"><h2>Explore {kind==="ep"?"EPs":kind+"s"}</h2></div>
+        <Explore category={kind}/>
+        {library.history.length ? <>
+          <div className="section-title"><h2>Recently played</h2><button onClick={()=>navigate("history")}>View all <ChevronRight/></button></div>
+          <Shelf items={library.history}/>
+        </> : <>
+          <div className="section-title"><h2>Quick access</h2></div>
+          <QuickLinks/>
+        </>}
       </div>
     );
+  const available = playable && status && status !== "pending" ? tracks.filter(t=>
+    !songs.some(s=>s.id===t.id) && (t.title+" "+t.artist).toLowerCase().includes(q)
+  ) : [];
   return (
     <>
       {source && (
@@ -627,33 +604,21 @@ export function Results() {
       )}
       {(!source || id) && (
         <>
-          <div className="section-title">
-            <h2>
-              <SquarePlay />
-              YouTube Music
-            </h2>
+          <div className="search-heading">
+            <h1>Search results</h1>
+            {status==="pending" && <SearchSignal/>}
           </div>
-          {!id && (
-            <div className="compact filters">
-              {categories.map((type) => (
-                <button
-                  key={type}
-                  aria-pressed={kind === type}
-                  onClick={() => choose(type)}
-                >
-                  {type}s
-                </button>
-              ))}
-            </div>
-          )}
-          {status ? (
-            <p role="status">{status}</p>
+          {!id && filters}
+          {status === "pending" ? (
+            <Searching kind={kind} />
+          ) : status ? (
+            available.length ? <SongList list={available}/> : <p role="status">{status}</p>
           ) : playable ? (
-            <div onClickCapture={logSearch}>
+            <div className="search-results" onClickCapture={logSearch}>
               <SongList list={results} />
             </div>
           ) : (
-            <div className="song-list">
+            <div className="song-list search-results">
               {results.map((item) => (
                 <div className="track-row" key={item.id}>
                   <button
@@ -662,21 +627,22 @@ export function Results() {
                       logSearch();
                       if (kind === "artist") {
                         navigate("artist-" + item.id);
-                      } else if (kind === "album") navigate("album-" + item.id);
-                      else importPlaylist(item.id);
+                      } else if (kind === "playlist") importPlaylist(item.id);
+                      else navigate((item.kind ?? kind) + "-" + item.id);
                     }}
                   >
-                    <span className="thumbnail">
-                      <img alt="" src={item.coverUrl} />
+                    <span className={"thumbnail"+(kind==="artist"?" artist":"")}>
+                      <img draggable={false} alt="" src={item.coverUrl} />
                     </span>
                     <span className="labels">
                       <b>{item.title}</b>
                       <small>
-                        {kind === "artist" ? "View songs" : item.artist}
+                        {kind === "artist" ? "View songs" : [item.kind && releaseLabel[item.kind],item.artist,item.year].filter(Boolean).join(" · ")}
                       </small>
                     </span>
                     <ChevronRight />
                   </button>
+                  {kind==="artist" && <FollowButton compact profile={{name:item.title,id:item.id,coverUrl:item.coverUrl}}/>}
                 </div>
               ))}
             </div>
@@ -685,7 +651,7 @@ export function Results() {
       )}
       {(lists.length > 0 || songs.length > 0) && (
         <div className="section-title">
-          <h2>In Avren</h2>
+          <h2>In your library</h2>
         </div>
       )}
       {lists.map((p) => (
@@ -694,7 +660,7 @@ export function Results() {
           {p.name}
         </button>
       ))}
-      <SongList list={songs} />
+      {!!songs.length && <SongList list={songs} />}
     </>
   );
 }

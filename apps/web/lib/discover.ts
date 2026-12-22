@@ -130,7 +130,6 @@ export function rankCollections(
     if (unique.has(key)) continue;
     unique.add(key);
     result.push(item);
-    if (result.length === 24) break;
   }
   return result;
 }

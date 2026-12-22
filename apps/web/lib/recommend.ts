@@ -384,7 +384,7 @@ export function recommend(
     for (const track of familiar.values()) candidate(track, 0);
   }
   if (!rotation && !artists.size && !related.length)
-    return Array.from(pool.values(), ({ track }) => track).slice(0, 30);
+    return Array.from(pool.values(), ({ track }) => track);
 
   const ranked = [...pool.entries()].flatMap(
     ([key, { track, artist, relevance, seen }]) => {
@@ -445,5 +445,8 @@ export function recommend(
     counts.set(artist, (counts.get(artist) ?? 0) + 1);
     previous = artist;
   }
+  // Preserve the opening mix's cross-artist transitions, then append the rest
+  // by relevance in one sort. Greedy pairing of the whole library is quadratic.
+  for(const {track} of ranked.sort((a,b)=>b.score-a.score)) result.push(track);
   return result;
 }

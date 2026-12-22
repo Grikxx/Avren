@@ -8,6 +8,8 @@ import {
   reconcile,
   type Playhead,
   playOrder,
+  playTrail,
+  type PlayTrail,
   restore,
   shuffled,
   snapshot,
@@ -24,6 +26,7 @@ import { automatic, type AudioInfo } from "./audio-cache";
 import { api, message, type Device, type Jam } from "./api";
 
 export type Playback = {
+  trail?: PlayTrail;
   order?: string[];
   buffering?: boolean;
   counted?: boolean;
@@ -168,6 +171,7 @@ export function usePlayer({
           repeat: next.repeat,
           counted: next.counted,
           order: next.order,
+          trail: next.trail,
         }),
       );
     } catch {
@@ -240,11 +244,11 @@ export function usePlayer({
     sound.preload,
     warm,
   ]);
-  function settings(value: Sound) {
+  function settings(value: Sound, reload = false) {
     engine.current?.settings(value);
     if (
       engine.current &&
-      sound.quality !== value.quality &&
+      (reload || sound.quality !== value.quality) &&
       !isRemote() &&
       !isLocal(current.current.track) &&
       current.current.track.id
@@ -324,6 +328,7 @@ export function usePlayer({
         const state: Partial<Playback> = { ...next };
         delete state.queue;
         delete state.order;
+        if (reported.current.trail === next.trail) delete state.trail;
         send({ type: "progress", state });
       } else send({ type: "report", state: next });
       reported.current = next;
@@ -370,6 +375,8 @@ export function usePlayer({
     const state = {
       ...old,
       ...change,
+      // A Jam follows the host's commands, never their private play trail.
+      trail: hostClock.current ? playTrail(old, change) : { past: [], future: [] },
       volume: old.volume,
       suggestions: false,
       sleep: 0,
@@ -402,6 +409,9 @@ export function usePlayer({
     clearTimeout(warmTimer.current);
     const before = current.current;
     const next = { ...before, ...change };
+    if (!change.trail && (change.track || change.queue || change.shuffle !== undefined)) {
+      next.trail = playTrail(before, change);
+    }
     next.buffering =
       next.playing &&
       (before.track.id !== next.track.id ||
@@ -481,8 +491,12 @@ export function usePlayer({
   function step(dir: number, ended = false) {
     const s = current.current;
     if (!s.track.id) return findMusic();
-    if (dir < 0 && s.position > 4) return apply({ position: 0, loop: null });
+    // The player that owns the queue also owns its navigation history.
+    if (isRemote() || guest())
+      return send({ type: "control", change: { step: dir } }, guest() ? "jam" : "control");
     const song = adjacent(s, dir, ended);
+    if (dir < 0 && song?.id === s.track.id)
+      return apply({ position: 0, loop: null });
     if (
       !isRemote() &&
       !guest() &&
@@ -511,6 +525,7 @@ export function usePlayer({
       });
     apply({
       track: song,
+      trail: playTrail(s, { track: song }, dir),
       position: 0,
       playing: true,
       counted: false,
@@ -817,7 +832,8 @@ export function usePlayer({
     );
     stream.addEventListener("command", (event) => {
       const change = JSON.parse(event.data);
-      if (callbacks.current.guest()) callbacks.current.apply(change);
+      if (change.step === -1 || change.step === 1) callbacks.current.step(change.step);
+      else if (callbacks.current.guest()) callbacks.current.apply(change);
       else callbacks.current.execute(change);
     });
     stream.addEventListener("revoked", () => {

@@ -3,7 +3,8 @@ import { AudioLines, Play, Pause, Trash2, Plus } from "lucide-react";
 import { bands, files, isLocal, presets } from "@/lib/local-audio";
 import { time, type Track } from "@/lib/catalog";
 import { describeFile, curves, type Curve } from "@/lib/media-library";
-import { useFilter } from "./list-tools";
+import { ArtistLinks, SongInfo } from "./artists";
+import { ContinuousList,useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
 import { QualityControls } from "./downloads";
 import { useStudio } from "@/lib/studio";
@@ -90,27 +91,22 @@ export function LocalFiles() {
         </button>
       </div>
       {songs.length > 0 && tools}
-      {filtered.map((track) => {
+      <ContinuousList items={filtered} height={68}>{track=>{
         const current = track.id === music.state.track.id;
         return (
           <div key={track.id} className="track-row">
-            <button
-              className="track-info"
+            <SongInfo
+              track={track}
+              subtitle={<><ArtistLinks track={track} />{track.album && " · " + track.album}</>}
               onClick={() =>
                 current ? music.toggle() : music.play(track, filtered)
               }
             >
               <span className="thumbnail">
-                <img alt="" src={track.coverUrl} />
+                <img draggable={false} alt="" src={track.coverUrl} />
                 {current && music.state.playing ? <Pause /> : <Play />}
               </span>
-              <span className="labels">
-                <b>{track.title}</b>
-                <small>
-                  {[track.artist, track.album].filter(Boolean).join(" · ")}
-                </small>
-              </span>
-            </button>
+            </SongInfo>
             <time>{track.duration ? time(track.duration) : "–"}</time>
             <button
               title="Play local file next"
@@ -135,7 +131,7 @@ export function LocalFiles() {
             </button>
           </div>
         );
-      })}
+      }}</ContinuousList>
     </>
   );
 }

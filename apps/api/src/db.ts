@@ -102,29 +102,37 @@ export const name = z
   .trim()
   .regex(/^[a-zA-Z0-9_]{3,24}$/);
 export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
+export const artworkUrl = z.string().max(2048).regex(
+ /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/,
+);
+export const playlistCover = z.string().max(240000).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/);
+const channelId = z.string().regex(/^UC[\w-]{22}$/);
 export const track = z.object({
   id: videoId,
+  playCount: z.string().regex(/^[\d.,]+[KMBT]? (?:plays?|views?)$/i).max(32).optional(),
   album: z.string().max(200).optional(),
   albumId: z
     .string()
     .regex(/^MPRE[\w-]{6,86}$/)
     .optional(),
-  artistId: z
-    .string()
-    .regex(/^UC[\w-]{22}$/)
-    .optional(),
+  artistId: channelId.optional(),
+  artists: z.array(z.object({
+    name: z.string().trim().min(1).max(120),
+    id: channelId.optional(),
+  })).optional(),
   title: z.string().trim().min(1).max(200),
   artist: z.string().trim().min(1).max(120),
-  coverUrl: z
-    .string()
-    .regex(
-      /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg)$/,
-    ),
+  coverUrl: artworkUrl,
   duration: z.number().min(0).max(864000),
 });
 export const library = z.object({
-  hidden: z.array(track).max(500).optional(),
-  artists: z.array(z.string().max(120)).max(100).optional(),
+  hidden: z.array(track).optional(),
+  artists: z.array(z.string().max(200)).optional(),
+  artistProfiles: z.array(z.object({
+    name: z.string().trim().min(1).max(200),
+    id: track.shape.artistId,
+    coverUrl: artworkUrl.optional(),
+  })).optional(),
   listens: z
     .array(
       track.pick({ id: true, artist: true, title: true }).extend({
@@ -132,15 +140,16 @@ export const library = z.object({
         feedback: z.enum(["skipped", "completed"]).optional(),
       }),
     )
-    .max(500)
     .optional(),
-  likes: z.array(track).max(500),
-  history: z.array(track).max(40),
+  likes: z.array(track),
+  history: z.array(track),
   playlists: z
     .array(
       z.object({
         id: z.string().regex(/^list-\d{10,16}$/),
         name: z.string().trim().min(1).max(50),
+        cover: playlistCover.optional(),
+        kind: z.enum(["ep","podcast","single"]).optional(),
         folder: z.string().trim().max(40).optional(),
         pinned: z.boolean().optional(),
         source: z
@@ -165,10 +174,10 @@ export const library = z.object({
           )
           .optional(),
       }),
-    )
-    .max(32),
+    ),
 });
 export const playback = z.object({
+  trail: z.object({ past: z.array(videoId), future: z.array(videoId) }).optional(),
   buffering: z.boolean().optional(),
   counted: z.boolean().optional(),
   order: z.array(videoId).optional(),

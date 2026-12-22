@@ -1,4 +1,10 @@
+export type ArtistCredit = { name: string; id?: string };
+export type ReleaseKind = "album" | "ep" | "single" | "podcast";
+export const releaseLabel = { album: "Album", ep: "EP", single: "Single", podcast: "Podcast" } as const;
+export type SearchCategory = "song" | "album" | "artist" | "playlist" | "ep" | "podcast";
 export type Track = {
+  playCount?: string;
+  artists?: ArtistCredit[];
   album?: string;
   artistId?: string;
   albumId?: string;
@@ -9,6 +15,8 @@ export type Track = {
   duration: number;
 };
 export type Playlist = {
+  kind?: Exclude<ReleaseKind,"album">;
+  cover?: string;
   source?: string;
   pinned?: boolean;
   folder?: string;
@@ -27,7 +35,9 @@ export type Listen = {
   at: number;
   feedback?: "skipped" | "completed";
 };
+export type ArtistProfile = ArtistCredit & { coverUrl?: string };
 export type Library = {
+  artistProfiles?: ArtistProfile[];
   hidden?: Track[];
   artists?: string[];
   listens?: Listen[];
@@ -35,6 +45,23 @@ export type Library = {
   history: Track[];
   playlists: Playlist[];
 };
+export function collectionKind(p: Playlist) {
+  if (p.kind) return p.kind;
+  if (p.source?.startsWith("MPSPPL")) return "podcast";
+  if (p.source?.startsWith("MPRE") || p.source?.startsWith("spotify:album:")) return "album";
+  return "playlist";
+}
+export function isAlbum(p: Playlist) {
+  const kind = collectionKind(p);
+  return kind === "album" || kind === "single";
+}
+export function isPlaylist(p: Playlist) {
+  return collectionKind(p) === "playlist";
+}
+export function trackCount(p: Playlist) {
+  const label = collectionKind(p) === "podcast" ? "episode" : "song";
+  return p.tracks.length + " " + label + (p.tracks.length === 1 ? "" : "s");
+}
 export const emptyLibrary: Library = { likes: [], history: [], playlists: [] };
 
 function song(

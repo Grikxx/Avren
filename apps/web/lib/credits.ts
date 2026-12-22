@@ -1,3 +1,5 @@
+import type { ArtistCredit, Track } from "./catalog";
+
 // Remove upload labels, but keep differences such as live, acoustic and remix.
 export function cleanCredits({
   title,
@@ -28,6 +30,16 @@ export function normalized(value: string) {
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
+const separator = /,\s+|\s+(?:feat\.?|featuring|ft\.?|&|x)\s+/i;
 export function mainArtist(value: string) {
-  return value.split(/,\s+|\s+(?:feat\.?|ft\.|&|x)\s+/i)[0]!.trim();
+  return value.split(separator)[0]!.trim();
+}
+
+export function songArtists(track: Pick<Track, "artist" | "artistId" | "artists">): ArtistCredit[] {
+  if (track.artists?.length) return track.artists;
+  // Older saved tracks have a single channel ID belonging to the lead credit.
+  return track.artist.split(separator).map((name, index) => ({
+    name: name.trim(),
+    id: index === 0 ? track.artistId : undefined,
+  })).filter((artist) => artist.name);
 }

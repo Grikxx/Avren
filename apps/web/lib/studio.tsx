@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useMemo,
   useState,
 } from "react";
 import {
@@ -16,27 +17,34 @@ import {
   message,
 } from "./api";
 import {
+  type SearchCategory,
   emptyLibrary,
   playlistId,
   videoId,
   type Library,
+  type ArtistProfile,
   type Listen,
   type Track,
 } from "./catalog";
 import { readRecord, writeRecord } from "./storage";
+import { defaults, rowHeights, readAppearance, type Preferences } from "./appearance";
+import { songArtists } from "./credits";
 import { useDownloads } from "./use-downloads";
 import { usePlayer } from "./use-player";
 
-export const themes = ["Midnight", "Paper", "Forest"] as const;
+export const themes = ["Midnight", "Ember", "Iris", "Ocean", "Forest", "Paper"] as const;
 type Theme = (typeof themes)[number];
 export type Panel =
   | ""
   | "manage"
+  | "edit"
   | "share"
   | "jam"
   | "hidden"
   | "account"
   | "settings"
+  | "themes"
+  | "customize"
   | "new"
   | "add"
   | "options"
@@ -45,7 +53,6 @@ export type Panel =
   | "lyrics"
   | "backup"
   | "sound"
-  | "artists"
   | "devices"
   | "queue";
 
@@ -69,6 +76,7 @@ function useStudioState(start: string) {
     setSource(source);
     open("import");
   }
+  const [category, setCategory] = useState<SearchCategory>("song");
   const [query, setQuery] = useState("");
   const [recent, storeRecent] = useState<string[]>([]);
   function clearSearch() {
@@ -98,8 +106,28 @@ function useStudioState(start: string) {
     localStorage.setItem("avren-motion", String(value));
     setMotion(value);
   }
+  const [design, setDesign] = useState(defaults);
+  function customize(change: Partial<Preferences>) {
+    const next = { ...design, ...change };
+    setDesign(next);
+    try {
+      localStorage.setItem("avren-appearance", JSON.stringify(next));
+    } catch {
+      notify("Changes apply until you close this page. Storage is unavailable.");
+    }
+  }
   const [theme, setTheme] = useState<Theme>("Midnight");
   const [toast, alert] = useState("");
+  const [undo,setUndo]=useState<{owner:string;page:string;track:Track;index:number;listens:Listen[]}>();
+  // Entries stay in memory to avoid persisting private searches in browser history.
+  type Visit={view:string;top:number;query:string;category:typeof category};
+  const visits=useRef<Visit[]>([]);
+  const cursor=useRef(0);
+  const [arrows,setArrows]=useState({back:false,forward:false});
+  const restoreScroll=useRef(0);
+  function go(delta:-1|1){
+    if(visits.current[cursor.current+delta]) window.history.go(delta);
+  }
   const [account, setAccount] = useState<Account>({
     user: null,
     library: emptyLibrary,
@@ -118,18 +146,26 @@ function useStudioState(start: string) {
   const owner = user?.id || offlineOwner || "guest";
   const notify = useCallback((s: string) => {
     clearTimeout(toastId.current);
+    setUndo(undefined);
     alert(s);
     toastId.current = setTimeout(() => alert(""), 3500);
   }, []);
   function navigate(view: string) {
     open("");
     music.expand(false);
-    if (view !== "search") setQuery("");
+    if (view !== "search") {setQuery("");setCategory("song");}
     if (view === "chat") setUnread(false);
     else setSharing(null);
-    if (view !== page) window.location.hash = view;
+    if (view !== page) {
+      const next=++cursor.current;
+      visits.current.splice(next,Infinity,{view,top:0,query:"",category:"song"});
+      window.history.pushState({avrenIndex:next},"","#"+view);
+      setArrows({back:true,forward:false});
+    }
+    restoreScroll.current=0;
     setPage(view);
     content.current?.scrollTo(0, 0);
+    if(view==="search") searchBox.current?.focus();
   }
   function appearance(value: Theme) {
     setTheme(value);
@@ -185,8 +221,36 @@ function useStudioState(start: string) {
     setAccount(data);
   }
   useEffect(() => {
-    if (page === "search") searchBox.current?.focus();
-  }, [page]);
+    const el=content.current;
+    const entry=visits.current[cursor.current];
+    if (!el || !entry || entry.view!==page) return;
+    const remember=()=>{entry.top=el.scrollTop;};
+    el.addEventListener("scroll",remember);
+    return ()=>el.removeEventListener("scroll",remember);
+  },[page]);
+  useEffect(()=>{
+    const visit=visits.current[cursor.current];
+    if(visit && visit.view===page){
+      visit.query=query;visit.category=category;
+    }
+  },[page,query,category]);
+  useEffect(()=>{
+    if (page === "search") searchBox.current?.focus({preventScroll:true});
+    const el=content.current;
+    const target=restoreScroll.current;
+    if(!el || !el.firstElementChild || !target) return;
+    // Search results and remote collections can arrive after the page mounts.
+    const observer=new ResizeObserver(()=>{
+      el.scrollTop=target;
+      if(Math.abs(el.scrollTop-target)<1) observer.disconnect();
+    });
+    observer.observe(el.firstElementChild);
+    const stop=()=>observer.disconnect();
+    const timer=setTimeout(stop,8000);
+    el.addEventListener("wheel",stop);
+    el.addEventListener("touchstart",stop);
+    return ()=>{clearTimeout(timer);stop();el.removeEventListener("wheel",stop);el.removeEventListener("touchstart",stop);};
+  },[page]);
   useEffect(() => {
     if (
       process.env.NODE_ENV === "production" &&
@@ -198,6 +262,17 @@ function useStudioState(start: string) {
         .catch(() => notify("Offline mode unavailable"));
     const sync = () => {
       const path = location.hash.slice(1) || start;
+      const index=history.state?.avrenIndex;
+      const past=typeof index==="number" ? visits.current[index] : undefined;
+      if(past?.view===path) cursor.current=index;
+      else {
+        const next=visits.current.length ? cursor.current+1 : 0;
+        cursor.current=next;
+        visits.current.splice(next,Infinity,{view:path,top:0,query:"",category:"song"});
+        history.replaceState({...history.state,avrenIndex:next},"");
+      }
+      setArrows({back:cursor.current>0,forward:cursor.current+1<visits.current.length});
+      restoreScroll.current=past?.top ?? 0;
       if (path.startsWith("import?")) {
         const link = new URLSearchParams(path.slice(7)).get("link") || "";
         const source = playlistId(link);
@@ -217,7 +292,8 @@ function useStudioState(start: string) {
         }
       }
       setPage(path);
-      if (path !== "search") setQuery("");
+      setQuery(past?.query ?? "");
+      setCategory(past?.category ?? "song");
       if (path === "chat") setUnread(false);
       open("");
       content.current?.scrollTo(0, 0);
@@ -235,6 +311,7 @@ function useStudioState(start: string) {
         ? !matchMedia("(prefers-reduced-motion: reduce)").matches
         : preference === "true",
     );
+    setDesign(readAppearance(localStorage.getItem("avren-appearance")));
     const stored = localStorage.getItem("avren-theme") as Theme;
     if (themes.includes(stored)) setTheme(stored);
     sync();
@@ -242,9 +319,11 @@ function useStudioState(start: string) {
       if (
         event.target instanceof HTMLImageElement &&
         event.target.src.startsWith("https://") &&
-        event.target.src.includes("ytimg.com/")
-      )
-        event.target.src = "/art/records.jpg";
+        /^(i.ytimg.com|lh3.googleusercontent.com|yt3.googleusercontent.com|yt3.ggpht.com)$/.test(new URL(event.target.src).hostname)
+      ) {
+        const id=event.target.dataset.video;
+        event.target.src = id && !event.target.src.includes("ytimg.com/") ? "https://i.ytimg.com/vi/"+id+"/hqdefault.jpg" : "/art/records.jpg";
+      }
     };
     window.addEventListener("error", fallbackArt, true);
     window.addEventListener("hashchange", sync);
@@ -318,10 +397,6 @@ function useStudioState(start: string) {
       notify("Reconnect to edit your synced library.");
       return false;
     }
-    if (next.playlists.length > 32) {
-      notify("The library fits 32 playlists.");
-      return false;
-    }
     if (!user) {
       try {
         await writeRecord("avren-guest", JSON.stringify(next));
@@ -348,10 +423,97 @@ function useStudioState(start: string) {
     }
     return true;
   }
+  const likedIds = useMemo(()=>new Set(library.likes.map(t=>t.id)),[library.likes]);
+  const listEntry=library.playlists.find(p=>p.id===page);
+  const removeLabel=page==="history"?"Remove from history":listEntry?"Remove from playlist":"";
+  async function removeOne(track:Track){
+    const items=listEntry?.tracks ?? library.history;
+    const index=items.findIndex(t=>t.id===track.id);
+    if (!removeLabel || index<0) return;
+    const tracks=items.filter(t=>t.id!==track.id);
+    const listens=page==="history" ? library.listens?.filter(t=>t.id===track.id)??[] : [];
+    const ok=await update(listEntry ? {...library,playlists:library.playlists.map(p=>p===listEntry?{...p,tracks}:p)} :
+      {...library,history:tracks,listens:library.listens?.filter(t=>t.id!==track.id)});
+    if(ok){
+      open("");
+      notify("Removed from "+(listEntry?.name??"history"));
+      setUndo({owner,page,track,index,listens});
+    }
+  }
+  async function undoRemove(){
+    if(!undo || owner!==undo.owner)return;
+    const entry=library.playlists.find(p=>p.id===undo.page);
+    if(!entry && undo.page!=="history")return notify("Playlist no longer available");
+    const tracks=[...(entry?.tracks ?? library.history)];
+    if(!tracks.some(t=>t.id===undo.track.id)) tracks.splice(undo.index,0,undo.track);
+    if(await update(entry ? {...library,playlists:library.playlists.map(p=>p===entry?{...p,tracks}:p)} :
+        {...library, history:tracks,listens:[...undo.listens,...(library.listens??[])].sort((a,b)=>b.at-a.at)})) notify("Song restored");
+  }
+  async function follow(profile: ArtistProfile) {
+    const artists = library.artists ?? [];
+    const previous = library.artistProfiles ?? [];
+    const matching = previous.find(a=>profile.id && a.id === profile.id);
+    const name = matching?.name ?? profile.name;
+    const removing = artists.includes(name);
+    const profiles = previous.filter(a=>a.name !== name);
+    if (await update({
+      ...library,
+      artists: removing ? artists.filter(a=>a !== name) : [name, ...artists],
+      artistProfiles: removing ? profiles : [profile, ...profiles],
+    })) {
+      notify(removing ? "Unfollowed " + name : "Following " + name);
+      return true;
+    }
+    return false;
+  }
+  function following(name: string,id?: string) {
+    return !!(library.artists?.includes(name) || (id && library.artistProfiles?.some(a=>a.id===id)));
+  }
+  const artistRequest = useRef<AbortController | null>(null);
+  const [findingArtist, setFindingArtist] = useState("");
+  useEffect(() => {
+    setFindingArtist("");
+    return () => artistRequest.current?.abort();
+  }, [page, panel, owner]);
+  async function viewArtist(name: string, id?: string) {
+    artistRequest.current?.abort();
+    setFindingArtist("");
+    if (id) return navigate("artist-" + id);
+
+    const query = name.replace(/(?:\s*-\s*Topic|VEVO)$/i, "").trim();
+    if (query) {
+      const collator = new Intl.Collator(undefined, { sensitivity: "accent" });
+      const matches = (value: string) => collator.compare(value.trim(), query) === 0;
+      const known = library.artistProfiles?.find((p) => p.id && matches(p.name));
+      if (known) return navigate("artist-" + known.id);
+      for (const list of [library.history, library.likes, ...library.playlists.map((p) => p.tracks)]) {
+        for (const song of list) {
+          if (!song.artistId && !song.artists) continue;
+          const credit = songArtists(song).find((a) => a.id && matches(a.name));
+          if (credit) return navigate("artist-" + credit.id);
+        }
+      }
+      // Legacy imports can have only a display name. Never guess between
+      // multiple profiles or substitute the first search result.
+      if (query.length >= 2) {
+        const request = new AbortController();
+        artistRequest.current = request;
+        setFindingArtist(name);
+        const rows = await api<{ id: string; title: string }[]>(
+          "search", { query, kind: "artist" }, request.signal,
+        ).catch(() => []);
+        if (request.signal.aborted) return;
+        setFindingArtist("");
+        const exact = rows.filter((r) => /^UC[\w-]{22}$/.test(r.id) && matches(r.title));
+        if (exact.length === 1) return navigate("artist-" + exact[0]!.id);
+      }
+    }
+    setQuery(query);
+    setCategory("artist");
+    navigate("search");
+  }
   async function like(t: Track) {
     const liked = library.likes.some((i) => i.id === t.id);
-    if (!liked && library.likes.length >= 500)
-      return notify("Your liked songs list is full.");
     if (
       !(await update({
         ...library,
@@ -397,8 +559,8 @@ function useStudioState(start: string) {
         artist: t.artist,
         at: Date.now(),
       };
-      listens = [listen, ...listens].slice(0, 500);
-      history = [t, ...history.filter((i) => i.id !== t.id)].slice(0, 40);
+      listens = [listen, ...listens];
+      history = [t, ...history.filter((i) => i.id !== t.id)];
     }
     const save = () =>
       generation === loadId.current && update({ ...library, listens, history });
@@ -446,6 +608,29 @@ function useStudioState(start: string) {
     findMusic: () => navigate("search"),
     receive,
   });
+  // Search and release rows normally include Music play totals. Look up a
+  // missing public video count only for the active song or an opened menu.
+  const [views, setViews] = useState<Map<string, string>>(new Map());
+  const subject = panel === "options" ? selected : music.state.track;
+  const viewId = subject && design.plays === "Visible" && !subject.playCount &&
+    !incognito && /^[\w-]{11}$/.test(subject.id) &&
+    (panel === "options" || music.state.playing || music.expanded) ? subject.id : "";
+  useEffect(() => {
+    if (!viewId || views.has(viewId) || !navigator.onLine) return;
+    const request = new AbortController();
+    const timer = setTimeout(() => {
+      void api<{ views?: number }>("views/" + viewId, undefined, request.signal)
+        .then(({ views: count }) => {
+          if (request.signal.aborted || count == null || !Number.isSafeInteger(count)) return;
+          const formatted = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(count);
+          setViews(old => new Map(old).set(viewId, formatted + (count === 1 ? " view" : " views")));
+        }).catch(() => {});
+    }, 450);
+    return () => { clearTimeout(timer); request.abort(); };
+  }, [viewId, views]);
+  function playCount(t: Track) {
+    return design.plays === "Visible" ? t.playCount ?? views.get(t.id) : undefined;
+  }
   function menu(t: Track, kind: Panel = "options") {
     select(t);
     open(kind);
@@ -487,6 +672,10 @@ function useStudioState(start: string) {
     setQuery,
     theme,
     appearance,
+    design,
+    customize,
+    rowHeight: rowHeights[design.density],
+    playCount,
     toast,
     notify,
     account,
@@ -495,6 +684,8 @@ function useStudioState(start: string) {
     library,
     update,
     like,
+    follow, following, viewArtist, findingArtist, category, setCategory, likedIds, arrows, go,
+    removeOne,removeLabel,undoRemove:undo?.owner===owner ? undoRemove : undefined,
     music,
     downloads,
     menu,

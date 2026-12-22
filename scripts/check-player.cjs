@@ -125,6 +125,7 @@ async function client(browser, url, width = 1280, serviceWorkers = "block") {
     }),
   );
   await page.route("**/api/search", (r) => r.fulfill({ json: songs }));
+  await page.route("**/api/views/**", (r) => r.fulfill({ json: { views: 78123 } }));
   await page.route("**/api/quality/**", (r) =>
     r.fulfill({
       json: {
@@ -176,6 +177,9 @@ async function playlist(page) {
   await dialog(page).getByText("3 songs ready", { exact: false }).waitFor();
   await button(page, "Save playlist").click();
   await title(page, "Playlist options").click();
+  await button(page,"Refresh from Spotify").waitFor();
+  await title(dialog(page),"Download all").waitFor();
+  await button(page,"Edit details").click();
   await page.getByLabel("Folder").fill("Night");
   await page.getByRole("switch", { name: "Pin playlist" }).click();
   await button(page, "Save changes").click();
@@ -388,6 +392,7 @@ async function singleLink(page) {
     .waitFor();
   await button(page, "Use 1 best match").click();
   await button(page, "Save playlist").click();
+  await title(page, "Playlist options").click();
   await button(page, "Match 1 remaining song").waitFor();
   await page.reload({ waitUntil: "domcontentloaded" });
   const saved = () =>
@@ -397,6 +402,7 @@ async function singleLink(page) {
   const first = await saved();
   assert.equal(first.tracks.length, 221);
   assert.equal(first.unmatched[0].index, 100);
+  await title(page, "Playlist options").click();
   await button(page, "Match 1 remaining song").click();
   await dialog(page).getByText("222 songs ready").waitFor();
   page.once("dialog", (d) => d.accept());
@@ -459,16 +465,17 @@ async function fullSpotify(page) {
   await button(page, "Match pasted songs").click();
   await dialog(page).getByText("222 songs ready", { exact: false }).waitFor();
   await button(page, "Save playlist").click();
-  await page.getByLabel("Song range").selectOption("2");
+  await page.locator("main .continuous").waitFor();
+  assert.equal(await page.getByLabel("Song range").count(),0);
+  await page.locator("main").evaluate(el=>el.scrollTop=el.scrollHeight);
   await page.locator("main").getByText("Song 222", { exact: true }).click();
   await foot(page).getByText("Song 222", { exact: true }).waitFor();
   await page.reload({ waitUntil: "domcontentloaded" });
   await foot(page).getByText("Song 222", { exact: true }).waitFor();
   await title(foot(page), "Queue").click();
-  assert.equal(
-    await dialog(page).locator(".pager small").innerText(),
-    "of 222",
-  );
+  await dialog(page).getByText("222 songs",{exact:false}).waitFor();
+  await dialog(page).locator(".panel").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await dialog(page).getByText("Song 222",{exact:true}).last().waitFor();
   await close(page);
 }
 
@@ -675,6 +682,12 @@ async function collections(page, log) {
   await page.getByRole("heading", { name: "Azure", exact: true }).waitFor();
   await button(page, "Follow").click();
   await button(page, "Unfollow").waitFor();
+  await button(page, "Library").click();
+  await page.locator(".library-shortcuts").getByText("Followed artists").click();
+  await title(page,"View Azure").waitFor();
+  await page.reload({waitUntil:"domcontentloaded"});
+  await title(page,"View Azure").click();
+  await button(page,"Unfollow").waitFor();
   await button(page, "Suggestions").click();
   await button(categories, "Artists").click();
   await page.getByText("No new artists available.", { exact: false }).waitFor();
@@ -864,7 +877,7 @@ async function friendsAndJam(browser, url) {
   await button(guest, "Save to library").click();
   await title(guest, "Playlist options").waitFor();
   assert.equal(await guest.locator("main .track-row").count(), 3);
-  await button(host, "In a Jam").click();
+  await button(host.locator("main"), "In a Jam").click();
   await button(host, "End Jam").click();
   await button(host, "Start a Jam").waitFor();
   await close(host);
@@ -915,8 +928,17 @@ async function downloads(browser, url) {
   await signIn(page, true, "offline_avren");
   await button(page, "Settings").click();
   await button(page, "Sound settings").click();
-  await page.getByLabel("Streaming quality").selectOption("normal");
-  await page.getByLabel("Download quality").selectOption("best");
+  for (const [name, option] of [
+    ["Streaming quality", "Normal"],
+    ["Download quality", "Highest available"],
+  ]) {
+    const selector = page.locator(".quality-controls details").filter({ hasText: name });
+    await selector.locator("summary").click();
+    const choice = selector.getByRole("radio", { name: option });
+    await choice.check();
+    assert(await choice.isChecked());
+    await selector.locator("summary").getByText(option).waitFor();
+  }
   await close(page);
   await button(page, "Search").click();
   await page.getByLabel("Search music").fill("Echo");
@@ -933,7 +955,7 @@ async function downloads(browser, url) {
   await page.getByText("Saved to Downloads").waitFor();
   assert(log.some((path) => path.endsWith(songs[1].id + "?format=best")));
   await button(page, "Library").click();
-  await button(page, "Downloads").click();
+  await button(page.locator("main"), "Downloads").click();
   await page.locator(".download-row").getByText("Second").waitFor();
   await page.locator("button").filter({ hasText: "Cache ·" }).click();
   await page.locator(".download-row").getByText("Third").waitFor();
@@ -959,6 +981,151 @@ async function downloads(browser, url) {
   await page.close();
 }
 
+async function studio(browser, url) {
+  const { page } = await client(browser, url);
+  const main = page.locator("main");
+  const rows = main.locator(".track-row");
+  const heading = (name) => main.getByRole("heading", {name, exact:true}).waitFor();
+  const now = (name) => foot(page).getByText(name, { exact:true }).waitFor();
+  const lead = "UC" + "a".repeat(22);
+  const guest = "UC" + "b".repeat(22);
+  const other = "UC" + "c".repeat(22);
+  const list = "list-1711025390163";
+  const tracks = [
+    songs[0],
+    {...songs[1], artists:[{name:"The Echoes",id:lead},{name:"River",id:guest}],playCount:"1.7M plays"},
+    {...songs[2], artist:"The Echoes, Lake", artistId:lead},
+    {...songs[1],title:"Fourth",id:"01234567894",duration:4},
+  ];
+  const ep = { title:"Short set", kind:"ep", id:"MPREb_123456", coverUrl:songs[1].coverUrl, year:"2025" };
+  const podcast = { title:"Radio hour", kind:"podcast", id:"MPSPPL12345678901234567890", coverUrl:songs[1].coverUrl };
+  await page.route("**/api/artist",r=>{
+    const {id}=r.request().postDataJSON();
+    return r.fulfill({json:{
+      name:id===guest?"River":id===other?"Lake":"The Echoes",tracks:songs,
+      albums:[ep,{...ep,title:"New album",id:"MPREb_9999999",kind:"album"}],
+    }});
+  });
+  await page.route("**/api/search",r=>{
+    const {kind}=r.request().postDataJSON();
+    return r.fulfill({json:kind==="artist"?[{id:lead,title:"The Echoes"},{id:other,title:"Lake"}]:
+      kind==="ep"?[ep]:kind==="podcast"?[podcast]:songs});
+  });
+  await page.route("**/api/playlist",r=>{
+    const item=r.request().postDataJSON().source===ep.id?ep:podcast;
+    return r.fulfill({json:{name:item.title,kind:item.kind,source:item.id,tracks:songs}});
+  });
+  await page.evaluate(({tracks,list})=>localStorage.setItem("avren-guest",JSON.stringify({
+    likes:[],history:[],playlists:[{id:list,name:"Late hours",tracks}],
+    listens:[{...tracks[0],at:Date.now()}],
+  })), {tracks,list});
+  await page.reload({waitUntil:"domcontentloaded"});
+  await main.getByText("Late hours", {exact:true}).click();
+  await heading("Late hours");
+  const cover = main.locator(".playlist-art img");
+  assert.match(await cover.getAttribute("src"), /^data:image\/svg\+xml,/);
+  assert(await page.locator("img").evaluateAll(images=>images.every(img=>!img.draggable)));
+  await rows.nth(1).getByText("1.7M plays").waitFor();
+  await rows.nth(1).locator(".thumbnail").click();
+  await now("Second");
+  await bar(page).getByText("0:01").waitFor();
+  await rows.nth(3).locator(".song-hit").click();
+  await now("Fourth");
+  await title(foot(page),"Previous").click();
+  await now("Second");
+  await foot(page).getByLabel("Seek").fill("5");
+  await bar(page).getByText("0:05").waitFor();
+  await title(foot(page),"Next").click();
+  await now("Fourth");
+  await title(foot(page),"Pause").click();
+  await page.reload({waitUntil:"domcontentloaded"});
+  await now("Fourth");
+  await title(foot(page),"Previous").click();
+  await now("Second");
+  await rows.nth(1).getByText("River",{exact:true}).click();
+  await heading("River");
+  await button(main.locator(".discography"),"EPs").click();
+  assert.equal(await main.locator(".release-grid button").count(),1);
+  await title(page,"Go back").click();
+  await page.setViewportSize({width:390,height:820});
+  await rows.nth(2).getByText("Lake",{exact:true}).click();
+  await heading("Lake");
+  await now("Second");
+  await title(page,"Go back").click();
+  await button(main,"Select").click();
+  await main.getByLabel("Select First").check();
+  await main.getByLabel("Select Second").check();
+  await main.getByLabel("Filter songs").fill("First");
+  page.once("dialog", d=>d.accept());
+  await button(main,"Remove").click();
+  await button(main,"Select").waitFor();
+  await main.getByLabel("Filter songs").clear();
+  await rows.getByText("Second",{exact:true}).waitFor();
+  assert.equal(await rows.count(),3);
+  for(const item of [ep,podcast]) {
+    const label=item===ep?"EP":"podcast";
+    await button(page,"Search").click();
+    await button(main,item===ep?"EPs":"Podcasts").click();
+    await page.getByLabel("Search music").fill(item.title);
+    await main.locator(".search-signal").waitFor();
+    assert(!/Searching .*YouTube/i.test(await main.innerText()));
+    await main.locator(".search-results").getByText(item.title).click();
+    await heading(item.title);
+    await button(main,"Save "+label).click();
+    await title(page,"Playlist options").waitFor();
+    await button(page,"Library").click();
+    await main.locator(".library-shortcuts").getByText(item===ep?"EPs":"Podcasts").click();
+    await main.locator(".artwork-grid").getByText(item.title).waitFor();
+  }
+  await button(page,"Home").click();
+  assert.equal(await page.locator(".tabs .lucide-house").evaluate(el=>getComputedStyle(el).fill),"none");
+  await title(page,"Settings").click();
+  await button(dialog(page),"Iris").click();
+  await button(dialog(page),"Customize interface").click();
+  await button(dialog(page),"Floating").click();
+  await button(dialog(page),"Sleeve").click();
+  await button(dialog(page),"Library").click();
+  await button(dialog(page),"Roomy").click();
+  await button(dialog(page),"Done").click();
+  await page.reload({waitUntil:"domcontentloaded"});
+  await page.locator(".avren.Iris.player-floating.artwork-sleeve.density-roomy").waitFor();
+  await button(page,"Library").click();
+  await button(main,"Stats").click();
+  await dialog(page).getByText("Recorded plays").waitFor();
+  await button(dialog(page),"Hours").click();
+  await dialog(page).locator(".stat-line").first().waitFor();
+  await close(page);
+  await title(page,"Settings").click();
+  await button(dialog(page),"Customize interface").click();
+  await button(dialog(page),"Reset layout & style").click();
+  await button(dialog(page),"Done").click();
+  await page.locator(".avren.Iris.player-classic.artwork-vinyl.density-standard").waitFor();
+  await page.close();
+}
+
+async function localLossless(browser,url) {
+  const {page} = await client(browser,url);
+  await button(page,"Search").click();
+  await page.getByLabel("Search music").fill("Echo");
+  await page.locator("main .song-art").nth(1).click();
+  await bar(page).getByText("0:01").waitFor();
+  await title(foot(page),"Pause").click();
+  await button(page,"Settings").click();
+  await button(page,"Sound settings").click();
+  const file=dialog(page).locator(".flac-file input");
+  await file.setInputFiles({name:"incorrect.flac",mimeType:"audio/flac",buffer:audio});
+  await dialog(page).getByText("Choose an original .flac file.").waitFor();
+  page.once("dialog",d=>d.accept());
+  await file.setInputFiles({name:"second.flac",mimeType:"audio/flac",buffer:require("./test-flac.cjs")});
+  await dialog(page).getByText("An original FLAC is saved on this device.").waitFor();
+  await dialog(page).locator(".quality-controls summary").first().click();
+  await dialog(page).getByRole("radio",{name:"Lossless · FLAC"}).first().check();
+  await close(page);
+  await title(foot(page),"Play").click();
+  await page.waitForFunction(()=>window.audios.some(a=>a.src.startsWith("blob:") && a.duration===4 && !a.paused));
+  await page.close();
+}
+
 async function run() {
   await initialize();
   const server = app.listen(0, "127.0.0.1");
@@ -970,6 +1137,10 @@ async function run() {
       headless: true,
       executablePath: process.env.CHROME_BIN,
     });
+    await studio(browser, url);
+    console.log("Play history, artwork, artist links, filters, EPs, podcasts, stats and layout settings passed.");
+    await localLossless(browser, url);
+    console.log("Verified FLAC file attachment and local playback.");
     await friendsAndJam(browser, url);
     console.log(
       "Username requests, Chat, two-player Jam, controls, private sharing and external links passed.",

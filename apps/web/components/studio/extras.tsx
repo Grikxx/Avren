@@ -4,8 +4,6 @@ import {
   GripVertical,
   ArrowDown,
   ArrowUp,
-  ChartNoAxesColumn,
-  Check,
   Ellipsis,
   MicVocal,
   Pause,
@@ -14,10 +12,10 @@ import {
   X,
 } from "lucide-react";
 import { JamButton, ShareButton } from "./social";
-import { usePages } from "./list-tools";
+import { SongInfo } from "./artists";
+import { ContinuousList } from "./list-tools";
 import { isLocal } from "@/lib/local-audio";
 import { useStudio } from "@/lib/studio";
-import { ranked, topSongs, localDay } from "@/lib/listening";
 import { lengthLabel, time } from "@/lib/catalog";
 import { Timeline, Transport } from "./player";
 import { api, message } from "@/lib/api";
@@ -25,13 +23,14 @@ import { api, message } from "@/lib/api";
 export function Queue() {
   const { music, library, update, notify, open, menu } = useStudio();
   const { queue, track, speed, sleep, playing } = music.state;
-  const { first, rows, pager } = usePages(queue);
+
   const [minutes, set] = useState(30);
   const [selection, choose] = useState<string[] | null>(null);
   const [target, drop] = useState(-1);
   const [marker, mark] = useState<{ id: string; position: number }>();
   const start = marker?.id === track.id ? marker.position : undefined;
-  const picked = queue.filter((t) => selection?.includes(t.id));
+  const checked = new Set(selection);
+  const picked = selection ? queue.filter((t) => checked.has(t.id)) : [];
   const movable = picked.filter((t) => t.id !== track.id);
   const { position, loop } = music.state;
   function move(index: number, dir: number) {
@@ -223,9 +222,7 @@ export function Queue() {
         {lengthLabel(queue.reduce((sum, t) => sum + t.duration, 0))}
         {music.state.shuffle ? " · Shuffled" : ""}
       </small>
-      {pager}
-      {rows.map((song, index) => {
-        const i = first + index;
+      <ContinuousList items={queue} height={56}>{(song,i) => {
         return (
           <div
             className={"queue-row " + (target === i ? "drop-here" : "")}
@@ -236,7 +233,7 @@ export function Queue() {
               <input
                 type="checkbox"
                 aria-label={"Select " + song.title}
-                checked={selection.includes(song.id)}
+                checked={checked.has(song.id)}
                 onChange={(e) =>
                   choose(
                     e.target.checked
@@ -279,8 +276,9 @@ export function Queue() {
                 <GripVertical />
               </button>
             )}
-            <button
-              className={"track-info " + (track.id === song.id ? "accent" : "")}
+            <SongInfo
+              track={song}
+              active={track.id === song.id}
               onClick={() =>
                 track.id === song.id
                   ? music.toggle()
@@ -288,11 +286,7 @@ export function Queue() {
               }
             >
               {track.id === song.id && playing ? <Pause /> : <Play />}
-              <span className="labels">
-                <b>{song.title}</b>
-                <small>{song.artist}</small>
-              </span>
-            </button>
+            </SongInfo>
             {!selection && (
               <>
                 <button
@@ -322,195 +316,11 @@ export function Queue() {
             )}
           </div>
         );
-      })}
+      }}</ContinuousList>
     </>
   );
 }
 
-export function Stats() {
-  const { library, music, open, update, navigate } = useStudio();
-  const [days, range] = useState(30);
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [view, choose] = useState("Artists");
-  const cutoff = Date.now() - days * 86400000;
-  const events = (library.listens ?? []).filter((e) =>
-    days > 0
-      ? e.at >= cutoff
-      : (!from || localDay(e.at) >= from) && (!to || localDay(e.at) <= to),
-  );
-  const artists = ranked(events.map((e) => e.artist));
-  const songs = topSongs(events, library);
-  const list = songs.map((row) => row.track);
-  const dates = ranked(events.map((e) => localDay(e.at)));
-  const hours = ranked(
-    events.map(
-      (e) => String(new Date(e.at).getHours()).padStart(2, "0") + ":00",
-    ),
-  );
-  const data =
-    view === "Songs"
-      ? songs.map(({ track, count }): [string, number] => [
-          track.title + " · " + track.artist,
-          count,
-        ])
-      : view === "Days"
-        ? dates
-        : view === "Hours"
-          ? hours
-          : artists;
-  const label = days
-    ? days + " days"
-    : from || to
-      ? [from || "Start", to || "Today"].join(" – ")
-      : "All plays";
-  return (
-    <>
-      <h2>
-        <ChartNoAxesColumn /> Listening stats
-      </h2>
-      <div className="compact">
-        {[7, 30, 365, 0].map((d) => (
-          <button aria-pressed={d === days} key={d} onClick={() => range(d)}>
-            {d ? d + " days" : "Custom"}
-          </button>
-        ))}
-      </div>
-      {!days && (
-        <div className="compact stat-dates">
-          <input
-            aria-label="Start date"
-            type="date"
-            max={to}
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-          />
-          <input
-            aria-label="End date"
-            type="date"
-            min={from}
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-          />
-        </div>
-      )}
-      <p>
-        {events.length} plays · {artists.length} artists · {songs.length} songs
-        · {dates.length} active days
-      </p>
-      <div className="compact">
-        {["Artists", "Songs", "Days", "Hours"].map((item) => (
-          <button
-            key={item}
-            aria-pressed={view === item}
-            onClick={() => choose(item)}
-          >
-            {item}
-          </button>
-        ))}
-      </div>
-      {data.slice(0, 8).map(([a, n], i) => (
-        <div className="stat" key={i}>
-          <div>
-            {a}
-            <b>{n}</b>
-          </div>
-          <span style={{ width: (100 * n) / data[0]![1] + "%" }} />
-        </div>
-      ))}
-      {list[0] && (
-        <>
-          <button
-            className="primary"
-            onClick={() => {
-              music.play(list[0]!, list, false, false);
-              open("");
-            }}
-          >
-            Replay top songs
-          </button>
-          <div className="compact">
-            <button
-              onClick={async () => {
-                const id = "list-" + Date.now();
-                if (
-                  await update({
-                    ...library,
-                    playlists: [
-                      {
-                        id,
-                        name: "Replay · " + label,
-                        tracks: list.slice(0, 50),
-                      },
-                      ...library.playlists,
-                    ],
-                  })
-                )
-                  navigate(id);
-              }}
-            >
-              Save top {Math.min(50, list.length)}
-            </button>
-            <button
-              onClick={() =>
-                exportJSON("Avren-listening", {
-                  period: label,
-                  artists,
-                  songs,
-                  dates,
-                  hours,
-                })
-              }
-            >
-              Export stats
-            </button>
-          </div>
-        </>
-      )}
-      <small>Based on your most recent 500 plays.</small>
-    </>
-  );
-}
-export function Artists() {
-  const { library, navigate, setQuery, update } = useStudio();
-  return (
-    <>
-      <h2>Followed artists</h2>
-      {!library.artists?.length && <p>Follow an artist from a song’s menu.</p>}
-      {library.artists?.map((a) => (
-        <div key={a} className="member">
-          <button
-            onClick={() => {
-              const known = [
-                ...library.likes,
-                ...library.history,
-                ...library.playlists.flatMap((p) => p.tracks),
-              ].find((t) => t.artist === a && t.artistId);
-              if (known) navigate("artist-" + known.artistId);
-              else {
-                setQuery(a);
-                navigate("search");
-              }
-            }}
-          >
-            {a}
-          </button>
-          <button
-            title="Unfollow"
-            onClick={() =>
-              update({
-                ...library,
-                artists: library.artists?.filter((i) => i !== a),
-              })
-            }
-          >
-            <Check />
-          </button>
-        </div>
-      ))}
-    </>
-  );
-}
 export function exportJSON(filename: string, data: unknown) {
   const href = URL.createObjectURL(
     new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
@@ -535,7 +345,7 @@ export function Backups() {
       );
       if (!confirm("Replace your saved Avren library with this backup?"))
         return;
-      if (!(await update({ artists: [], listens: [], hidden: [], ...payload })))
+      if (!(await update({ artistProfiles: [], artists: [], listens: [], hidden: [], ...payload })))
         return fail("Backup could not be saved.");
       open("");
       notify("Import complete");

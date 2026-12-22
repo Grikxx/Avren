@@ -27,9 +27,50 @@ export function playOrder(s: Playback) {
   }
   return [...result, ...left.values()];
 }
+
+// Queue order tells us what to play next. Only actual track changes tell us
+// where Previous should go, particularly after tapping a row or shuffling.
+export type PlayTrail = { past: string[]; future: string[] };
+
+export function playTrail(
+  state: Playback,
+  change: Partial<Playback>,
+  direction = 0,
+): PlayTrail {
+  const current = state.track.id;
+  let { past, future } = state.trail ?? { past: [], future: [] };
+  if (change.track && change.track.id !== current && current) {
+    if (direction < 0) {
+      past = past.slice(0, -1);
+      future = [...future, current];
+    } else {
+      past = [...past, current];
+      future = direction > 0 ? future.slice(0, -1) : [];
+    }
+  }
+  if (change.queue) {
+    const ids = new Set(change.queue.map((t) => t.id));
+    const retained: string[] = [];
+    for (const id of past) {
+      if (ids.has(id) && id !== retained.at(-1)) retained.push(id);
+    }
+    if (retained.at(-1) === (change.track?.id ?? current)) retained.pop();
+    past = retained;
+  }
+  // A new play request, shuffle or explicit queue edit supersedes redo.
+  if (change.queue || change.shuffle !== undefined) future = [];
+  return { past, future };
+}
+
 export function adjacent(s: Playback, dir: number, ended = false) {
   if (ended && s.sleep === -1) return;
   if (ended && s.repeat === 2) return s.track;
+  const visited = (dir < 0 ? s.trail?.past : s.trail?.future)?.at(-1);
+  if (visited) {
+    const song = s.queue.find((t) => t.id === visited);
+    if (song) return song;
+  }
+  if (dir < 0) return s.track;
   const list = playOrder(s);
   const index = list.findIndex((t) => t.id === s.track.id);
   if (ended && !s.repeat && index === list.length - 1) return;
@@ -78,7 +119,7 @@ export function restore(
           typeof song.artist !== "string" ||
           !Number.isFinite(song.duration) ||
           song.duration < 0 ||
-          !/^(?:\/art\/[\w-]+\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg)$/.test(
+          !/^(?:\/art\/[\w-]+\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/.test(
             song.coverUrl,
           )
         )
@@ -88,6 +129,9 @@ export function restore(
     );
     const track = queue.find((t) => t.id === value.track);
     if (!track) return;
+    const ids = new Set(queue.map((t) => t.id));
+    const validTrail = (items: unknown) =>
+      Array.isArray(items) ? items.filter((id) => ids.has(id)) : [];
     const within = (
       n: number,
       min: number,
@@ -97,6 +141,10 @@ export function restore(
     return {
       track,
       queue,
+      trail: {
+        past: validTrail(value.trail?.past),
+        future: validTrail(value.trail?.future),
+      },
       playing: false,
       position: within(value.position, 0, track.duration || 864000, 0),
       volume: within(value.volume, 0, 100, 76),

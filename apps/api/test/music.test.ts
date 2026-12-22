@@ -4,6 +4,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tracks, lead, emptyLibrary, playlistId } from "../../web/lib/catalog";
+import { songArtists } from "../../web/lib/credits";
+import { playlistArtwork } from "../../web/lib/playlist-art";
 import { curves, filterTracks } from "../../web/lib/media-library";
 import {
   parseLyrics,
@@ -15,6 +17,7 @@ import {
 import {
   adjacent,
   playOrder,
+  playTrail,
   restore,
   snapshot,
   shuffled,
@@ -314,6 +317,77 @@ test("shuffle visits each track once, follows edits and respects repeat and slee
     adjacent({ ...s, queue: [lead, tracks[2]!] }, 1)?.id,
     tracks[2]?.id,
   );
+});
+
+test("Previous follows actual picks, skips and repeats, including after queue restore", () => {
+  let state = start;
+  const pick = (i: number) => {
+    const change = { track: tracks[i]!, queue: tracks };
+    state = { ...state, ...change, trail: playTrail(state, change) };
+  };
+  const move = (dir: number, expected: number, ended = false) => {
+    const track = adjacent(state, dir, ended)!;
+    assert.equal(track.id, tracks[expected]!.id);
+    state = { ...state, track, trail: playTrail(state, { track }, dir) };
+  };
+  pick(7);
+  pick(3);
+  move(1, 4, true);
+  move(-1, 3);
+  move(-1, 7);
+  state = restore(snapshot(state))!;
+  move(1, 3);
+  move(1, 4);
+  move(-1, 3);
+  pick(9);
+  move(1, 10);
+  move(-1, 9);
+  move(-1, 3);
+  move(-1, 7);
+  move(-1, 0);
+  move(-1, 0);
+  assert.deepEqual(state.queue, tracks);
+});
+
+test("shuffle, repeat, queue edits and playing next respect play history", () => {
+  const song = tracks[4]!;
+  const change = { track: song, shuffle: true, order: shuffled(tracks, song.id) };
+  const playing = { ...start, ...change, trail: playTrail(start, change) };
+  assert.equal(adjacent(playing, -1), lead);
+  const back = { ...playing, track: lead, trail: playTrail(playing, { track: lead }, -1) };
+  assert.equal(adjacent(back, 1, true), song);
+  assert.equal(adjacent({ ...back, repeat: 2 }, 1, true), lead);
+  assert.equal(adjacent({ ...back, sleep: -1 }, 1, true), undefined);
+  const edit = { queue: [lead, tracks[6]!, song], shuffle: false };
+  const edited = { ...back, ...edit, trail: playTrail(back, edit) };
+  assert.equal(adjacent(edited, 1), tracks[6]);
+  assert.deepEqual(playTrail(playing, { queue: [song] }).past, []);
+});
+
+test("artist credits keep distinct channel IDs through sync and legacy imports", async () => {
+  const { artistCredits } = await import("../src/youtube");
+  const { track } = await import("../src/db");
+  const a = "UC" + "a".repeat(22);
+  const b = "UC" + "b".repeat(22);
+  const song = track.parse({
+    ...lead,
+    artist: "Lake & Sun, Echo",
+    ...artistCredits([{ name: "Lake & Sun", channel_id: a }, { name: "Echo", channel_id: b }]),
+  });
+  assert.equal(song.artistId, a);
+  assert.deepEqual(songArtists(song), [{ name: "Lake & Sun", id: a }, { name: "Echo", id: b }]);
+  const old = songArtists({ artist: "Lake, Echo", artistId: a });
+  assert.equal(old[0]?.id, a);
+  assert.equal(old[1]?.name, "Echo");
+  assert.equal(old[1]?.id, undefined);
+});
+
+test("automatic playlist artwork is deterministic and never embeds a playlist name", () => {
+  assert.equal(playlistArtwork(" Night "), playlistArtwork("Night"));
+  assert.notEqual(playlistArtwork("Morning"), playlistArtwork("Night"));
+  const value = playlistArtwork("<script>alert(1)</script>");
+  assert(value.startsWith("data:image/svg+xml,"));
+  assert(!decodeURIComponent(value).includes("<script>"));
 });
 
 test("custom EQ import enforces ten finite bands and gain limits", () => {

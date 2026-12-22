@@ -55,19 +55,6 @@ details summary:after {
 details[open] summary:after {
   content: "−";
 }
-.stat div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-.stat span {
-  display: block;
-  height: 5px;
-  background: var(--accent);
-  border-radius: 7px;
-  margin-top: 7px;
-}
 .library-shortcuts {
   flex-wrap: wrap;
 }
@@ -203,24 +190,6 @@ button.primary:hover {
   right: var(--pad);
   padding: 8px;
 }
-.sleeve {
-  position: relative;
-  width: min(28vw, 46dvh);
-  aspect-ratio: 1;
-  flex: none;
-}
-.sleeve .vinyl-disc {
-  inset: 3% -18% 3% 24%;
-}
-.sleeve img {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: 10px;
-  box-shadow: 0 16px 48px #0003;
-}
 .record-details {
   width: min(31vw, 450px);
   overflow-wrap: anywhere;
@@ -257,9 +226,6 @@ button.primary:hover {
 .record-actions svg {
   width: 19px;
 }
-.motion .sleeve {
-  animation: rise 0.38s ease-out both;
-}
 .motion .buffering {
   animation: spin 1s linear infinite;
 }
@@ -272,10 +238,6 @@ button.primary:hover {
     flex-direction: column;
     justify-content: safe center;
     gap: 30px;
-  }
-  .sleeve {
-    width: min(59vw, 32dvh);
-    margin-right: 9%;
   }
   .record-details {
     width: 100%;
@@ -298,16 +260,6 @@ button.primary:hover {
   }
 }
 
-.sleeve .grooves {
-  inset: 0;
-  width: 100%;
-  transform: none;
-  box-shadow: none;
-  animation: none;
-}
-.motion.spinning .sleeve .grooves:before {
-  animation: spin 10s linear infinite;
-}
 .panel > .compact,
 .queue-row,
 .panel > details,
@@ -448,21 +400,6 @@ button.primary:hover {
   }
 }
 
-.stat-dates input {
-  width: 140px;
-  max-width: 100%;
-}
-
-.pager {
-  margin: 0 0 12px;
-}
-.pager button {
-  min-width: 34px;
-  font-size: 18px;
-}
-.pager small {
-  color: var(--muted);
-}
 
 .panel .recovery {
   position: static;
@@ -602,28 +539,65 @@ button.primary:hover {
   white-space: nowrap;
 }
 
-.quality-controls,
-.quality-controls label {
-  display: grid;
-  gap: 9px;
-  font-size: 13px;
-  flex: none;
-}
 .quality-controls {
-  gap: 14px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  display: grid;
+  flex: none;
+  gap: 10px;
+  font-size: 13px;
   grid-template-columns: minmax(0, 1fr);
 }
-.quality-controls select {
-  width: 100%;
-  padding: 10px;
-  border-radius: 10px;
+.quality-controls details {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0 8px;
   color: var(--text);
-  background: var(--lift);
-  border: 0;
 }
+.quality-controls summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 7px;
+  display: grid;
+  gap: 4px 8px;
+  align-items: center;
+  grid-template-columns: 1fr auto auto;
+}
+.quality-controls summary::-webkit-details-marker, .quality-controls summary::after { display: none; }
+.panel .quality-controls label.flac-file { position: relative; background: var(--tint); color: var(--accent); justify-content: center; font-weight: 650; }
+.flac-file:focus-within { outline: 2px solid currentColor; }
+.panel .flac-file input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.quality-controls summary span { grid-column: 1 / 3; color: var(--sub); font-size: 12px; }
+.quality-controls summary b { font-size: 15px; }
+.quality-controls summary svg { grid-area: 1 / 3 / 3; color: var(--accent); }
+.quality-controls details[open] summary svg { transform: rotate(180deg); }
+.quality-controls [role=radiogroup] {
+  display: grid;
+  gap: 2px;
+  border-top: 1px solid var(--line);
+  padding: 6px 0 8px;
+}
+.panel .quality-controls label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  min-height: 41px;
+  font-size: 13px;
+  color: var(--text);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.panel .quality-controls input[type=radio] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--cta);
+}
+.panel .quality-controls label:hover { background: var(--soft); }
+.panel .quality-controls label:has(:checked) { background: var(--tint); font-weight: 650; }
+.panel .quality-controls label:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+.quality-controls label small { margin-left: auto; }
 .quality-controls small,
 .copy-info {
   color: var(--muted);

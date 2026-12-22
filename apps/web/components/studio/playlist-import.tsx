@@ -12,6 +12,7 @@ import {
 import { api, ApiError, message } from "@/lib/api";
 
 type Source = {
+  kind?: Playlist["kind"];
   name: string;
   source: string;
   tracks?: Track[];
@@ -41,6 +42,7 @@ function playable(track: Track): Entry {
 }
 
 function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
+  const [expanded,expand]=useState(false);
   const [query, change] = useState(
     (row.credit.title + " " + row.credit.artist).slice(0, 256),
   );
@@ -53,7 +55,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
       const tracks = await api<Track[]>("search", { query, kind: "song" });
       show(tracks.length ? "" : "No matches. Try another title.");
       if (tracks.length)
-        pick({ ...row, options: tracks.slice(0, 6), suggested: false });
+        pick({ ...row, options: tracks, suggested: false });
     } catch (error) {
       show(message(error));
     } finally {
@@ -61,7 +63,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
     }
   }
   return (
-    <details className="match-entry">
+    <details className="match-entry" onToggle={e=>expand(e.currentTarget.open)}>
       <summary>
         <span className="labels">
           <b>{row.credit.title}</b>
@@ -76,7 +78,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
           </span>
         )}
       </summary>
-      <div className="compact">
+      {expanded && <><div className="compact">
         <input
           aria-label="Match song"
           maxLength={256}
@@ -131,7 +133,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
         onClick={() => pick({ ...row, selected: undefined, skipped: true })}
       >
         Skip this song
-      </button>
+      </button></>}
     </details>
   );
 }
@@ -154,7 +156,7 @@ export function PlaylistImport() {
   const [url, change] = useState(importSource);
   const [preview, show] = useState<Preview>();
   const [partial, setPartial] = useState<Source>();
-  const [limit, more] = useState(80);
+
   const [error, fail] = useState("");
   const [stage, progress] = useState("");
   const [reviewOnly, filter] = useState(false);
@@ -168,7 +170,7 @@ export function PlaylistImport() {
     ) => {
       setPartial(undefined);
       filter(false);
-      more(80);
+
       fail("");
       const source = playlistId(value) || "";
       if (!source && !file)
@@ -180,7 +182,7 @@ export function PlaylistImport() {
       progress(
         file || source.startsWith("spotify:")
           ? "Reading Spotify playlist…"
-          : "Opening YouTube Music…",
+          : "Opening playlist…",
       );
       try {
         const data: Source =
@@ -374,6 +376,7 @@ export function PlaylistImport() {
       id: existing?.id ?? "list-" + Date.now(),
       name: preview.name.trim(),
       source: preview.source || undefined,
+      kind: preview.kind ?? existing?.kind,
       tracks,
       unmatched: unmatched.length ? unmatched : undefined,
     };
@@ -540,7 +543,7 @@ export function PlaylistImport() {
           )}
           <div className="import-songs">
             {spotify
-              ? visible.slice(0, limit).map(({ row, i }) => (
+              ? visible.map(({ row, i }) => (
                   <Review
                     key={i}
                     row={row}
@@ -558,7 +561,7 @@ export function PlaylistImport() {
                     }
                   />
                 ))
-              : tracks.slice(0, limit).map((t) => (
+              : tracks.map((t) => (
                   <button
                     type="button"
                     className="track-info"
@@ -569,22 +572,13 @@ export function PlaylistImport() {
                         : music.play(t, tracks)
                     }
                   >
-                    <img alt="" loading="lazy" src={t.coverUrl} />
+                    <img draggable={false} alt="" loading="lazy" src={t.coverUrl} />
                     <span className="labels">
                       <b>{t.title}</b>
                       <small>{t.artist}</small>
                     </span>
                   </button>
                 ))}
-            {(spotify ? visible.length : tracks.length) > limit && (
-              <button
-                type="button"
-                className="text-btn"
-                onClick={() => more(limit + 80)}
-              >
-                Show more
-              </button>
-            )}
           </div>
           {tracks.length > 0 && (
             <div className="compact">
