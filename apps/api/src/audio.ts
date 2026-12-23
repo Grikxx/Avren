@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Request, Response } from "express";
+import { hostedAudio } from "./audio-worker";
 import { HttpError, videoId } from "./db";
 
 const run = promisify(execFile);
@@ -70,30 +71,34 @@ async function resolveAudio(id: string): Promise<Source[]> {
     throw new HttpError(503, "Audio is busy. Try again shortly.");
   pending++;
   try {
-    const { stdout } = await run(
-      process.env.AVREN_AUDIO_BIN || (existsSync(local) ? local : "yt-dlp"),
-      [
-        "--ignore-config",
-        "--no-cache-dir",
-        "--no-js-runtimes",
-        "--no-remote-components",
-        "--no-warnings",
-        "--no-playlist",
-        "--skip-download",
-        "--format",
-        "bestaudio",
-        "--print",
-        "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
-        "--",
-        "https://www.youtube.com/watch?v=" + id,
-      ],
-      {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 20000,
-        maxBuffer: 2_000_000,
-      },
-    );
+    const { stdout } =
+      process.env.RENDER && !process.env.AVREN_AUDIO_BIN
+        ? { stdout: await hostedAudio(id) }
+        : await run(
+            process.env.AVREN_AUDIO_BIN ||
+              (existsSync(local) ? local : "yt-dlp"),
+            [
+              "--ignore-config",
+              "--no-cache-dir",
+              "--no-js-runtimes",
+              "--no-remote-components",
+              "--no-warnings",
+              "--no-playlist",
+              "--skip-download",
+              "--format",
+              "bestaudio",
+              "--print",
+              "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
+              "--",
+              "https://www.youtube.com/watch?v=" + id,
+            ],
+            {
+              encoding: "utf8",
+              windowsHide: true,
+              timeout: 20000,
+              maxBuffer: 2_000_000,
+            },
+          );
     const sources: Source[] = [];
     for (const f of JSON.parse(stdout)) {
       if (
@@ -115,6 +120,7 @@ async function resolveAudio(id: string): Promise<Source[]> {
     if (!sources.length) throw new Error();
     return sources;
   } catch (error) {
+    if (error instanceof HttpError) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       throw new HttpError(503, "The audio resolver is not installed.");
     throw new HttpError(502, "This song has no available audio stream.");
@@ -137,7 +143,11 @@ function audioSources(id: string) {
 
 export async function qualities(req: Request, res: Response) {
   const id = videoId.parse(req.params.id);
-  if (req.query.warm === "1" && pending >= 2 && !urls.has(id))
+  if (
+    req.query.warm === "1" &&
+    pending >= (process.env.RENDER ? 1 : 2) &&
+    !urls.has(id)
+  )
     throw new HttpError(503, "Try again when audio is available.");
   const flac = !!(await lossless(id));
   const sources = await audioSources(id).catch((e) => {

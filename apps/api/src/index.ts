@@ -36,7 +36,8 @@ import {
   sendMessage,
 } from "./social";
 import {
-  artistPage, publicViews,
+  artistPage,
+  publicViews,
   discover,
   related,
   youtubeLyrics,
@@ -163,7 +164,9 @@ api.get("/me", async (req, res) => {
     user.expires = Date.now() + maxAge;
     const renewed = await query(
       "UPDATE sessions SET expires=? WHERE digest=? AND expires>?",
-      user.expires, user.token, Date.now(),
+      user.expires,
+      user.token,
+      Date.now(),
     );
     if (!renewed.rowsAffected) return res.json(await account());
     res.cookie(cookie, rawCookie(req), { ...flags, maxAge });
@@ -173,53 +176,60 @@ api.get("/me", async (req, res) => {
 const loginLimit = limit(12);
 const credentials = z.object({ name, password: z.string().min(10).max(128) });
 let hashing = 0;
-api.post(["/register", "/login"], loginLimit, express.json({ limit: "4kb" }), async (req, res) => {
-  const data = credentials.parse(req.body);
-  const register = req.path === "/register";
-  if (
-    register &&
-    !(await one("SELECT registration FROM settings")).registration
-  )
-    throw new HttpError(403, "Registration is closed.");
-  const found = await one("SELECT * FROM users WHERE name=?", data.name);
-  if (register && found) throw new HttpError(409, "Username unavailable.");
-  if (hashing >= (process.env.RENDER ? 1 : 2))
-    throw new HttpError(503, "Busy signing in. Try again shortly.");
-  hashing++;
-  let password;
-  try {
-    password = await passwordHash(
-      data.password,
-      found ? String(found.password) : undefined,
-    );
-  } finally {
-    hashing--;
-  }
-  const id = register ? random() : String(found?.id);
-  if (register)
+api.post(
+  ["/register", "/login"],
+  loginLimit,
+  express.json({ limit: "4kb" }),
+  async (req, res) => {
+    const data = credentials.parse(req.body);
+    const register = req.path === "/register";
+    if (
+      register &&
+      !(await one("SELECT registration FROM settings")).registration
+    )
+      throw new HttpError(403, "Registration is closed.");
+    const found = await one("SELECT * FROM users WHERE name=?", data.name);
+    if (register && found) throw new HttpError(409, "Username unavailable.");
+    if (hashing >= (process.env.RENDER ? 1 : 2))
+      throw new HttpError(503, "Busy signing in. Try again shortly.");
+    hashing++;
+    let password;
+    try {
+      password = await passwordHash(
+        data.password,
+        found ? String(found.password) : undefined,
+      );
+    } finally {
+      hashing--;
+    }
+    const id = register ? random() : String(found?.id);
+    if (register)
+      await query(
+        "INSERT INTO users(id,name,password) VALUES(?,?,?)",
+        id,
+        data.name,
+        password,
+      );
+    else if (!found || found.disabled)
+      throw new HttpError(401, "Invalid username or password.");
+    const old = await session(req);
+    if (old) {
+      await query("DELETE FROM sessions WHERE digest=?", old.token);
+      revoke(old.id, old.token);
+    }
+    const token = random();
+    const expires = Date.now() + maxAge;
     await query(
-      "INSERT INTO users(id,name,password) VALUES(?,?,?)",
+      "INSERT INTO sessions(digest,user_id,expires) VALUES(?,?,?)",
+      digest(token),
       id,
-      data.name,
-      password,
+      expires,
     );
-  else if (!found || found.disabled)
-    throw new HttpError(401, "Invalid username or password.");
-  const old = await session(req);
-  if (old) {
-    await query("DELETE FROM sessions WHERE digest=?", old.token);
-    revoke(old.id, old.token);
-  }
-  const token = random();
-  const expires = Date.now() + maxAge;
-  await query(
-    "INSERT INTO sessions(digest,user_id,expires) VALUES(?,?,?)",
-    digest(token),
-    id,
-    expires,
-  );
-  res.cookie(cookie, token, { ...flags, maxAge }).json(await account(id, expires));
-});
+    res
+      .cookie(cookie, token, { ...flags, maxAge })
+      .json(await account(id, expires));
+  },
+);
 // Everything except the session bootstrap and sign-in requires a valid account.
 // Authenticate before parsing large libraries or starting provider processes.
 api.use(async (req, res, next) => {
@@ -407,7 +417,11 @@ api.post("/admin", async (req, res) => {
 });
 api.use((_req, res) => res.status(404).json({ error: "Route not found." }));
 if (process.env.AVREN_API_ONLY !== "1")
-  app.use(express.static(resolve(__dirname, "../../web/out"), { index: "index.html" }));
+  app.use(
+    express.static(resolve(__dirname, "../../web/out"), {
+      index: "index.html",
+    }),
+  );
 const errors: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof HttpError)
