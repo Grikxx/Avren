@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
 import { api, message } from "@/lib/api";
+import { getArtistNameHint, rememberArtistNameHint } from "@/lib/search-client";
 import { useStudio } from "@/lib/studio";
 import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
@@ -208,6 +209,8 @@ type Artist = {
   description?: string;
   tracks: Track[];
   albums: { title: string; id: string; coverUrl: string; year?: string; kind?: ReleaseKind }[];
+  relatedArtists?: { id: string; name: string; coverUrl: string; source?: string }[];
+  degraded?: boolean;
 };
 function Releases({ releases }: {releases: Artist["albums"]}) {
   const {navigate}=useStudio();
@@ -239,15 +242,25 @@ function Release() {
   const [error, fail] = useState("");
   const source = page.slice(page.indexOf("-") + 1);
   useEffect(() => {
+    setArtist(undefined);
+    setAlbum(undefined);
+    fail("");
     const request = new AbortController();
-    const pending = page.startsWith("artist-")
-      ? api<Artist>("artist", { id: source }, request.signal).then(setArtist)
+    const isArtist = page.startsWith("artist-");
+    const nameHint = isArtist
+      ? getArtistNameHint(source) ?? library.artistProfiles?.find((a) => a.id === source)?.name
+      : undefined;
+    const pending = isArtist
+      ? api<Artist>("artist", nameHint ? { id: source, name: nameHint } : { id: source }, request.signal).then((data) => {
+          data.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
+          setArtist(data);
+        })
       : api<Playlist>("playlist", { source }, request.signal).then(setAlbum);
     pending.catch((e) => {
       if (!request.signal.aborted) fail(message(e));
     });
     return () => request.abort();
-  }, [source, page]);
+  }, [source, page, library.artistProfiles]);
   const release = artist || album;
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
   const list = release.tracks;
@@ -287,9 +300,9 @@ function Release() {
                 <Play /> Play all
               </button>
             )}
-            {artist && <StationButton artist={{name:artist.name,id:source}} songs={list}/>}
+            {artist && <StationButton artist={{name:artist.name,id:/^UC[\w-]{22}$/.test(source)?source:undefined}} songs={list}/>}
             {artist ? (
-              <FollowButton profile={{name:artist.name,id:source,coverUrl:artist.coverUrl || list[0]?.coverUrl}}/>
+              <FollowButton profile={{name:artist.name,id:/^UC[\w-]{22}$/.test(source)?source:undefined,coverUrl:artist.coverUrl || list[0]?.coverUrl}}/>
             ) : saved ? (
               <button className="secondary" onClick={() => navigate(saved.id)}>
                 View saved {noun}
@@ -330,6 +343,24 @@ function Release() {
       {!artist && kind==="podcast" && <div className="section-title"><h2>Episodes</h2><span>{list.length}</span></div>}
       <SongList list={list} />
       {!!artist?.albums.length && <Releases releases={artist.albums}/>}
+      {!!artist?.relatedArtists?.length && (
+        <section className="discography">
+          <div className="section-title"><h2>Fans also like</h2><span>{artist.relatedArtists.length}</span></div>
+          <div className="h-shelf">
+            {artist.relatedArtists.map((rel) => (
+              <button
+                key={rel.id}
+                className="h-card artist"
+                onClick={() => { rememberArtistNameHint(rel.id, rel.name); navigate("artist-" + rel.id); }}
+              >
+                <span className="h-art"><CoverImage url={rel.coverUrl} size={512}/></span>
+                <b dir="auto">{rel.name}</b>
+                <small>Artist</small>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

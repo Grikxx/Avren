@@ -2,6 +2,7 @@
 // Runs JioSaavn + Deezer + YouTube Music in parallel with Promise.allSettled.
 // Never returns 503 if YouTube fails or gets blocked on cloud/datacenter IPs!
 import { createHash } from "node:crypto";
+import { rememberArtistHint } from "./artist-mesh";
 import { cleanText, matchesCandidate, searchSaavn } from "./jiosaavn";
 import { rememberFastPath } from "./mesh-router";
 import { HttpError } from "./http-error";
@@ -85,9 +86,11 @@ async function searchDeezer(query: string, kind: SearchKind, signal?: AbortSigna
       if (!item.id || !title) return [];
       const artist = item.artist?.name || item.user?.name || (kind === "artist" ? title : "Deezer");
       const cover = item.album?.cover_big || item.cover_big || item.picture_big;
+      const sid = syntheticId("dz", String(item.id));
+      if (kind === "artist") rememberArtistHint(sid, { provider: "deezer", rawId: String(item.id), name: title });
       return [
         {
-          id: syntheticId("dz", String(item.id)),
+          id: sid,
           title: title.slice(0, 200),
           artist: artist.slice(0, 120),
           coverUrl: safeArt(cover),

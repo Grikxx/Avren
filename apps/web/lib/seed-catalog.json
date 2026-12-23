@@ -1,0 +1,28 @@
+{
+  "artists": [
+    { "name": "The Weeknd", "tag": "pop" },
+    { "name": "Arijit Singh", "tag": "bollywood" },
+    { "name": "Billie Eilish", "tag": "indie" },
+    { "name": "Drake", "tag": "hiphop" },
+    { "name": "SZA", "tag": "rnb" },
+    { "name": "Tame Impala", "tag": "indie" },
+    { "name": "AP Dhillon", "tag": "punjabi" },
+    { "name": "Sabrina Carpenter", "tag": "pop" },
+    { "name": "Travis Scott", "tag": "hiphop" },
+    { "name": "Pritam", "tag": "bollywood" },
+    { "name": "Arctic Monkeys", "tag": "rock" },
+    { "name": "Frank Ocean", "tag": "rnb" }
+  ],
+  "moods": [
+    "Pop",
+    "Hip-Hop",
+    "Bollywood",
+    "R&B",
+    "Indie",
+    "Electronic",
+    "Rock",
+    "Lo-Fi",
+    "Chill",
+    "Workout"
+  ]
+}

@@ -4,6 +4,7 @@ import express, {
   type ErrorRequestHandler,
 } from "express";
 import { resolve } from "node:path";
+import { gzip } from "node:zlib";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { z } from "zod";
@@ -52,9 +53,13 @@ import {
   playlist,
   sourceId,
   search,
+  searchSuggestions as ytSearchSuggestions,
   category,
 } from "./youtube";
 import { searchMesh } from "./search-mesh";
+import { artistMesh } from "./artist-mesh";
+import { searchSuggestions as hyperSuggest, unifiedSearch } from "./hypersearch";
+import { generateNovaRecFeed } from "./novarec";
 
 export const app = express();
 const api = express.Router();
@@ -111,6 +116,30 @@ app.get("/hi", (_req, res) =>
   res.json({ status: "ok", timestamp: new Date() }),
 );
 app.use("/api", api);
+// Zero-dependency gzip compression for JSON responses > 2 KB
+api.use((req, res, next) => {
+  if (!req.get("accept-encoding")?.includes("gzip")) return next();
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const raw = JSON.stringify(body);
+    if (!raw || raw.length < 2048 || res.headersSent) return origJson(body);
+    gzip(Buffer.from(raw), (err, zipped) => {
+      if (err || res.headersSent) {
+        if (!res.headersSent) {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(raw);
+        }
+        return;
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.end(zipped);
+    });
+    return res;
+  }) as typeof res.json;
+  next();
+});
 api.use(limit(500));
 api.use((req, res, next) => {
   res.setHeader("Cache-Control", "private, no-store");
@@ -455,6 +484,67 @@ api.post("/deezer/related", limit(30), async (req, res) => {
   res.once("close", () => abort.abort());
   res.json(await deezerRelatedArtists(artist, abort.signal));
 });
+api.get("/search/suggest", limit(90), async (req, res) => {
+  const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 120) : "";
+  if (q.length < 2) return res.json({ suggestions: [] });
+  res.json({ suggestions: await hyperSuggest(q, ytSearchSuggestions) });
+});
+api.post("/search/all", limit(60), async (req, res) => {
+  const data = z.object({ query: z.string().trim().min(2).max(256) }).parse(req.body);
+  res.json(await unifiedSearch(data.query, search, { ytSuggest: ytSearchSuggestions }));
+});
+api.post("/meta/fast-batch", limit(60), async (req, res) => {
+  const ids = z.array(videoId).min(1).max(40).parse(req.body?.ids ?? req.body);
+  const meta: Record<string, { saavnId?: string; bpm?: number; camelot?: string; energy?: number; loudness?: number; tags?: string[]; fastSrc?: string }> = {};
+  for (const id of ids) {
+    const fp = getFastPath(id);
+    if (fp) meta[id] = { saavnId: fp.saavnId, fastSrc: fp.winner };
+  }
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = await query(
+    `SELECT id, saavn_id, bpm, camelot, energy, loudness, tags_json FROM track_meta WHERE id IN (${placeholders})`,
+    ...ids,
+  ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+  for (const r of rows.rows) {
+    const id = String(r.id);
+    let tags: string[] | undefined;
+    try {
+      const parsed = JSON.parse(String(r.tags_json || "[]"));
+      if (Array.isArray(parsed) && parsed.length) tags = parsed.filter((t): t is string => typeof t === "string").slice(0, 8);
+    } catch { /* ignore */ }
+    meta[id] = {
+      ...meta[id],
+      ...(r.saavn_id ? { saavnId: String(r.saavn_id) } : {}),
+      ...(r.bpm != null ? { bpm: Number(r.bpm) } : {}),
+      ...(r.camelot ? { camelot: String(r.camelot) } : {}),
+      ...(r.energy != null ? { energy: Number(r.energy) } : {}),
+      ...(r.loudness != null ? { loudness: Number(r.loudness) } : {}),
+      ...(tags ? { tags } : {}),
+    };
+  }
+  res.json({ meta });
+});
+api.post("/recommend/feed", limit(40), async (req, res) => {
+  const user = member(res);
+  const input = z.object({
+    mode: z.enum(["for_you", "discovery_station", "daypart", "deep_cuts", "style"]).default("for_you"),
+    seeds: z.array(z.object({
+      id: videoId,
+      title: z.string().trim().min(1).max(200),
+      artist: z.string().trim().min(1).max(120),
+      duration: z.number().nonnegative().optional(),
+    })).max(8).default([]),
+    seedArtists: z.array(z.string().trim().min(1).max(120)).max(8).default([]),
+    excludeIds: z.array(videoId).max(200).default([]),
+    mutedArtists: z.array(z.string().trim().min(1).max(120)).max(100).default([]),
+    preferredTags: z.array(z.string().trim().min(1).max(32)).max(8).optional(),
+    novelty: z.number().min(0).max(1).optional(),
+    energy: z.enum(["low", "mid", "high", "any"]).optional(),
+    device: z.string().max(20).optional(),
+    limit: z.number().int().min(8).max(36).optional(),
+  }).parse(req.body);
+  res.json(await generateNovaRecFeed({ ...input, userId: user.id }));
+});
 api.post("/search", limit(45), async (req, res) => {
   const data = z
     .object({
@@ -466,15 +556,12 @@ api.post("/search", limit(45), async (req, res) => {
   if (data.id) return res.json(await byId(data.id));
   return res.json(await searchMesh(data.query, data.kind ?? "song", search));
 });
-api.post("/artist", limit(20), async (req, res) => {
-  res.json(
-    await artistPage(
-      z
-        .string()
-        .regex(/^UC[\w-]{22}$/)
-        .parse(req.body.id),
-    ),
-  );
+api.post("/artist", limit(45), async (req, res) => {
+  const input = z.object({
+    id: z.string().regex(/^(?:UC[\w-]{22}|(?:sv|au|dz)_[\w-]{8})$/),
+    name: z.string().trim().min(1).max(120).optional(),
+  }).parse(req.body);
+  res.json(await artistMesh(input.id, input.name, artistPage));
 });
 api.post("/playlist", limit(12), async (req, res) => {
   const source = z.string().parse(req.body.source);

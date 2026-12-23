@@ -133,6 +133,35 @@ type Options = {
   receive: (event: string, data: unknown) => void;
 };
 
+const QUARANTINE_KEY = "avren-fail-quarantine";
+const QUARANTINE_MS = 24 * 60 * 60_000;
+function readQuarantine(): Record<string, number> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUARANTINE_KEY) || "{}") as Record<string, number>;
+    const now = Date.now();
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === "number" && v > now) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+export function isTrackQuarantined(id: string): boolean {
+  if (!id) return false;
+  return (readQuarantine()[id] ?? 0) > Date.now();
+}
+function quarantineTrack(id: string) {
+  if (!id || id.startsWith("file:")) return;
+  try {
+    const map = readQuarantine();
+    map[id] = Date.now() + QUARANTINE_MS;
+    const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 100);
+    localStorage.setItem(QUARANTINE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* ignore */ }
+}
+
 export function usePlayer({
   library,
   candidates,
@@ -714,6 +743,7 @@ export function usePlayer({
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
     const old = current.current;
+    if (old.playing && value > 3) autoSkipStreak.current = 0;
     if (
       !guest() &&
       old.playing &&
@@ -790,9 +820,23 @@ export function usePlayer({
     if (old.playing && !old.buffering && value > 0)
       engine.current?.prepare(upcoming.current.next, guest(), upcoming.current.later, upcoming.current.third);
   }
+  const autoSkipStreak = useRef(0);
   function failure(msg: string) {
     if (isRemote()) return;
     flushTime();
+    const failing = current.current.track;
+    const isRecQueue = !!(current.current.suggestions || current.current.station || current.current.mix);
+    if (isRecQueue && !isLocal(failing) && sound.quality !== "flac" && current.current.queue.length > 1) {
+      quarantineTrack(failing.id);
+      if (autoSkipStreak.current < 3) {
+        autoSkipStreak.current += 1;
+        setProblem("");
+        notify(`Skipped unavailable track "${failing.title.slice(0, 32)}"`);
+        callbacks.current.step(1, true);
+        return;
+      }
+    }
+    autoSkipStreak.current = 0;
     setBuffering(false);
     setProblem(
       sound.quality === "flac" && !isLocal(current.current.track)

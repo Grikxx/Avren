@@ -5,7 +5,7 @@
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -55,6 +55,8 @@
           "archive.js",
           "mesh-router.js",
           "search-mesh.js",
+          "artist-mesh.js",
+          "cache-pool.js",
           "piped.js",
           "provider-health.js"
         ]

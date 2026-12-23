@@ -20,6 +20,12 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://c.saavncdn.com" />
+        <link rel="preconnect" href="https://cdn-images.dzcdn.net" />
+        <link rel="preconnect" href="https://i.ytimg.com" />
+        <link rel="preconnect" href="https://lh3.googleusercontent.com" />
+      </head>
       <body>{children}</body>
     </html>
   );

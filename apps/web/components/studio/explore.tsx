@@ -13,9 +13,10 @@ const topics = {
 
 export function Explore({ category }: { category: SearchCategory }) {
   const { setCategory, setQuery, navigate, page } = useStudio();
+  const key = category === "all" ? "song" : category;
   return (
     <div className="explore-grid">
-      {topics[category].map(([name, img]) => (
+      {topics[key].map(([name, img]) => (
         <button key={name} onClick={() => {
           setCategory(category);
           setQuery(name);

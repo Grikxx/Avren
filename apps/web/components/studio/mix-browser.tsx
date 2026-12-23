@@ -143,7 +143,7 @@ export function MixBrowser({
     });
     return () => abort.abort();
   }, [needsFetch, key, sources, queries, special]);
-  const items = useMemo(() => kind === "song" ? [] : rankCollections(
+  const items = useMemo(() => (kind === "song" || kind === "all") ? [] : rankCollections(
     kind, library, profile, currentMix?.groups ?? [], songs, rotation + revision * 101,
   ), [kind, library, profile, currentMix, songs, rotation, revision]);
   const label = categories.find(([id]) => id === kind)![1];

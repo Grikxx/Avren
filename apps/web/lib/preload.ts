@@ -17,11 +17,12 @@ export class Preloads {
   }
 
   search(query: string, kind: SearchCategory, id?: string) {
-    const key = JSON.stringify([query.trim().toLowerCase(), kind, id]);
+    const reqKind = kind === "all" ? "song" : kind;
+    const key = JSON.stringify([query.trim().toLowerCase(), reqKind, id]);
     const prior = this.searches.get(key);
     if (prior && prior.until > Date.now()) return prior.rows;
     if (this.searches.size >= 24) this.searches.delete(this.searches.keys().next().value!);
-    const rows = api<Track[]>("search", { query: query.trim(), kind, id },
+    const rows = api<Track[]>("search", { query: query.trim(), kind: reqKind, id },
       AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(12000)]));
     this.searches.set(key, { until: Date.now() + 300000, rows });
     const forget = () => {

@@ -33,6 +33,7 @@ import { useDownloads } from "./use-downloads";
 import { usePlayer } from "./use-player";
 import { Preloads } from "./preload";
 import { fallbackCover } from "./cover";
+import { rememberArtistNameHint } from "./search-client";
 
 export const themes = ["Midnight", "Ember", "Iris", "Ocean", "Forest", "Paper"] as const;
 type Theme = (typeof themes)[number];
@@ -81,13 +82,13 @@ function useStudioState(start: string) {
     setSource(source);
     open("import");
   }
-  const [category, setCategory] = useState<SearchCategory>("song");
+  const [category, setCategory] = useState<SearchCategory>("all");
   const [query, setQuery] = useState("");
   const [phoneSearch, setPhoneSearch] = useState(false);
   function closePhoneSearch() {
     setPhoneSearch(false);
     setQuery("");
-    setCategory("song");
+    setCategory("all");
   }
   const [recent, storeRecent] = useState<string[]>([]);
   function clearSearch() {
@@ -173,7 +174,7 @@ function useStudioState(start: string) {
       return;
     }
     setPhoneSearch(false);
-    if (view !== "search") {setQuery("");setCategory("song");}
+    if (view !== "search") {setQuery("");setCategory("all");}
     if (view === "chat") setUnread(false);
     else setSharing(null);
     if (view === "stats") invite(false);
@@ -181,7 +182,7 @@ function useStudioState(start: string) {
       ? visits.current.slice(0, cursor.current + 1).reverse().find(v => v.view === view)?.top ?? 0 : 0;
     if (view !== page) {
       const next=++cursor.current;
-      visits.current.splice(next,Infinity,{view,top,query:"",category:"song"});
+      visits.current.splice(next,Infinity,{view,top,query:"",category:"all"});
       window.history.pushState({avrenIndex:next},"","#"+view);
       setArrows({back:true,forward:false});
     }
@@ -223,7 +224,7 @@ function useStudioState(start: string) {
     if (!data.user && !cached) {
       setPhoneSearch(false);
       setQuery("");
-      setCategory("song");
+      setCategory("all");
     }
     setDisconnected(offline);
     setOfflineOwner(cached);
@@ -300,7 +301,7 @@ function useStudioState(start: string) {
         if (path === "search" || (link && !playlistId(link) && videoId(link))) {
           history.replaceState(history.state, "", "#" + (visits.current[cursor.current]?.view || start));
           setQuery(link || "");
-          setCategory("song");
+          setCategory("all");
           open("");
           setPhoneSearch(true);
           return;
@@ -313,7 +314,7 @@ function useStudioState(start: string) {
       else {
         const next=visits.current.length ? cursor.current+1 : 0;
         cursor.current=next;
-        visits.current.splice(next,Infinity,{view:path,top:0,query:"",category:"song"});
+        visits.current.splice(next,Infinity,{view:path,top:0,query:"",category:"all"});
         history.replaceState({...history.state,avrenIndex:next},"");
       }
       setArrows({back:cursor.current>0,forward:cursor.current+1<visits.current.length});
@@ -338,7 +339,7 @@ function useStudioState(start: string) {
       }
       setPage(path);
       setQuery(past?.query ?? "");
-      setCategory(past?.category ?? "song");
+      setCategory(past?.category ?? "all");
       if (path === "chat") setUnread(false);
       if (path === "stats") invite(false);
       open("");
@@ -552,7 +553,10 @@ function useStudioState(start: string) {
   async function viewArtist(name: string, id?: string) {
     artistRequest.current?.abort();
     setFindingArtist("");
-    if (id) return navigate("artist-" + id);
+    if (id) {
+      if (name) rememberArtistNameHint(id, name);
+      return navigate("artist-" + id);
+    }
 
     const query = name.replace(/(?:\s*-\s*Topic|VEVO)$/i, "").trim();
     if (query) {
@@ -578,8 +582,11 @@ function useStudioState(start: string) {
         ).catch(() => []);
         if (request.signal.aborted) return;
         setFindingArtist("");
-        const exact = rows.filter((r) => /^UC[\w-]{22}$/.test(r.id) && matches(r.title));
-        if (exact.length === 1) return navigate("artist-" + exact[0]!.id);
+        const exact = rows.filter((r) => /^(?:UC[\w-]{22}|(?:sv|au|dz)_[\w-]{8})$/.test(r.id) && matches(r.title));
+        if (exact.length === 1) {
+          rememberArtistNameHint(exact[0]!.id, exact[0]!.title);
+          return navigate("artist-" + exact[0]!.id);
+        }
       }
     }
     setQuery(query);

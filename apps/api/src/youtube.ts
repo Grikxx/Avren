@@ -342,6 +342,35 @@ export const publicViews = cachedLookup(async (id: string) => {
   const { view_count } = (await (await client()).getBasicInfo(id)).basic_info;
   return { views: Number.isSafeInteger(view_count) ? view_count : undefined };
 });
+export async function searchSuggestions(query: string): Promise<string[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+  try {
+    const yt = await client();
+    const sections = await Promise.race([
+      yt.music.getSearchSuggestions(trimmed),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("suggest timeout")), 2200)),
+    ]);
+    const out: string[] = [];
+    for (const sec of sections ?? []) {
+      const contents = "contents" in sec && Array.isArray(sec.contents) ? sec.contents : [];
+      for (const item of contents) {
+        const text =
+          ("suggestion" in item && item.suggestion && typeof item.suggestion === "object" && "text" in item.suggestion
+            ? String((item.suggestion as { text?: unknown }).text ?? "")
+            : "") ||
+          ("title" in item && item.title && typeof item.title === "object" && "text" in item.title
+            ? String((item.title as { text?: unknown }).text ?? "")
+            : "");
+        if (text.trim()) out.push(text.trim().slice(0, 80));
+        if (out.length >= 6) return out;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 export const related = cachedLookup(relatedSongs);
 export const discover = cachedLookup(relatedCollections);
 

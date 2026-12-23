@@ -12,9 +12,16 @@ import {
   History,
   SquarePlay,
   RefreshCw,
+  Brain,
+  SlidersHorizontal,
+  Sparkles,
+  ThumbsUp,
+  ThumbsDown,
+  VolumeX,
+  X,
 } from "lucide-react";
 import {
-  isAlbum, isPlaylist, releaseLabel, type ReleaseKind,
+  isAlbum, isPlaylist, releaseLabel, type ReleaseKind, type SearchCategory,
   time,
   tracks,
   videoId,
@@ -45,6 +52,19 @@ import { Explore } from "./explore";
 import { StylePicker, styleName } from "./style-picker";
 import { StationList } from "./song-mixes";
 import { MixBrowser } from "./mix-browser";
+import { TasteInspector } from "./taste-inspector";
+import { fuzzySearchLibrary } from "@/lib/fuzzy-search";
+import {
+  fetchSuggestions,
+  fetchUnifiedSearch,
+  MOOD_TILES,
+  peekUnifiedSearch,
+  rememberArtistNameHint,
+  type UnifiedRow,
+  type UnifiedSearchResponse,
+} from "@/lib/search-client";
+import { isTrackQuarantined } from "@/lib/use-player";
+import seedCatalog from "@/lib/seed-catalog.json";
 
 export function Like({ track }: { track: Track }) {
   const { like, likedIds } = useStudio();
@@ -300,17 +320,69 @@ function writeFeedCache(key: string, groups: Related[]) {
   } catch { /* Storage full; memory cache still works */ }
 }
 
+type NovaRecTrack = Track & {
+  score: number;
+  reason: string;
+  reasonCode: string;
+  channels: string[];
+  fastSrc?: string;
+  saavnId?: string;
+};
+type NovaRecResponse = {
+  mode: string;
+  label: string;
+  bucket: string;
+  tracks: NovaRecTrack[];
+  sources: string[];
+  generatedAt: number;
+};
+
+const MUTE_KEY = (owner: string) => "avren-muted-artists-" + owner;
+const PICKER_DISMISS_KEY = (owner: string) => "avren-picker-dismissed-" + owner;
+function readMutedArtists(owner: string): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MUTE_KEY(owner)) || "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function saveMutedArtists(owner: string, list: string[]) {
+  try { localStorage.setItem(MUTE_KEY(owner), JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+function daypartShortLabel(): string {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 11) return "Morning";
+  if (h >= 11 && h < 17) return "Afternoon";
+  if (h >= 17 && h < 22) return "Evening";
+  return "Late Night";
+}
+
 function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
-  const { music, library: current, candidates: latest, owner, revision: sync, client } = useStudio();
+  const { music, library: current, candidates: latest, owner, revision: sync, client, incognito, notify } = useStudio();
   const [mood, choose] = useState("");
   const [revision, refresh] = useState(0);
-  const [exploreLevel, setExploreLevel] = useState(0.3);
+  const [exploreLevel, setExploreLevel] = useState(0.35);
+  const [preferFast, setPreferFast] = useState(true);
+  const [vibeOpen, setVibeOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [mutedArtists, setMutedArtists] = useState<string[]>(() => readMutedArtists(owner));
+  const [pickerDismissed, setPickerDismissed] = useState(() => {
+    try { return localStorage.getItem(PICKER_DISMISS_KEY(owner)) === "1"; } catch { return false; }
+  });
+  const [pickedArtists, setPickedArtists] = useState<string[]>([]);
   const [fastSources, setFastSources] = useState<Map<string, string>>(() => new Map());
+  const [novaData, setNovaData] = useState<{ key: string; data: NovaRecResponse }>();
   const [response, fill] = useState<{ key: string; groups: Related[]; done?: boolean }>();
+
+  useEffect(() => {
+    setMutedArtists(readMutedArtists(owner));
+    try { setPickerDismissed(localStorage.getItem(PICKER_DISMISS_KEY(owner)) === "1"); } catch { setPickerDismissed(false); }
+  }, [owner]);
+
   const now = Date.now();
   const day = rotationFor(now, false);
-  // History changes on every play. Freeze the ranking inputs until a real
-  // refresh, a new day or the first personalized signal on an empty account.
   const [source, freeze] = useState({ library: current, candidates: latest, day, sync });
   const { library, candidates } = source;
   const profile = useMemo(() => taste(library), [library]);
@@ -324,7 +396,9 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const selected = artists.find((s) => mood === "artist/" + s.name);
   const focus = selected?.name ?? "";
   const discover = mood === "discover";
-  const mix = !mood || discover || mood.startsWith("artist/");
+  const isDaypart = mood === "daypart";
+  const isDeepCuts = mood === "deep_cuts";
+  const mix = !mood || discover || isDaypart || isDeepCuts || mood.startsWith("artist/");
   const rotation =
     (artists.length ? rotationFor(now, discover) : 0) + revision * 101;
   const seeds = useMemo(
@@ -338,24 +412,91 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     if (on) preview(music.state.queue);
     choose(value);
   }
-  // Depend on the actual requests, not on playhead or library object changes.
+
+  const novaMode = discover
+    ? "discovery_station"
+    : isDaypart
+      ? "daypart"
+      : isDeepCuts
+        ? "deep_cuts"
+        : style
+          ? "style"
+          : "for_you";
+
   const key = JSON.stringify([
-    owner, style, source.sync, revision,
+    owner, style, mood, source.sync, revision,
     seeds.map(({ id, artist }) => id || artist),
+    pickedArtists,
     discover,
     rotation,
   ]);
-  const active = !on && ((mix && seeds.length > 0) || !!style);
+  const active = !on && mood !== "replay";
   const cachedGroups = useMemo(() => (active && revision === 0 ? readFeedCache(key) : undefined), [active, key, revision]);
   const currentGroups = response?.key === key ? response.groups : cachedGroups;
-  const pending = active && !currentGroups;
+  const currentNova = novaData?.key === key ? novaData.data : undefined;
+  const pending = active && !currentGroups && !currentNova;
   const needsFetch = active && !cachedGroups && !(response?.key === key && response.done);
+
+  // NovaRec v3 6-channel parallel feed fetch (Saavn reco + Deezer related + YT radio + Bandits + Daypart)
   useEffect(() => {
-    if (!needsFetch) return;
+    if (!active || !navigator.onLine) return;
+    if (currentNova && revision === 0) return;
+    const abort = new AbortController();
+    const seedTracks = seeds
+      .filter((s) => s.id && /^[\w-]{11}$/.test(s.id))
+      .slice(0, 5)
+      .map((s) => {
+        const hit = [...library.likes, ...library.history].find((t) => t.id === s.id);
+        return { id: s.id, title: hit?.title || s.artist, artist: hit?.artist || s.artist, duration: hit?.duration };
+      });
+    const seedArtists = [
+      ...new Set([
+        ...(focus ? [focus] : []),
+        ...pickedArtists,
+        ...artists.slice(0, 4).map((a) => a.artist),
+      ]),
+    ].slice(0, 6);
+    const excludeIds = [
+      ...(current.hidden?.map((t) => t.id) ?? []),
+      ...(discover ? current.history.slice(0, 40).map((t) => t.id) : []),
+    ].slice(0, 120);
+    void api<NovaRecResponse>(
+      "recommend/feed",
+      {
+        mode: novaMode,
+        seeds: seedTracks,
+        seedArtists,
+        excludeIds,
+        mutedArtists,
+        preferredTags: style ? [style === "rnb" ? "R&B" : style] : undefined,
+        novelty: exploreLevel,
+        device: client === "android" ? "android" : client === "desktop" ? "desktop" : "web",
+        limit: 28,
+      },
+      AbortSignal.any([abort.signal, AbortSignal.timeout(6500)]),
+    )
+      .then((res) => {
+        if (abort.signal.aborted || !res?.tracks?.length) return;
+        setNovaData({ key, data: res });
+        setFastSources((old) => {
+          const next = new Map(old);
+          for (const t of res.tracks) {
+            if (t.fastSrc) next.set(t.id, t.fastSrc);
+            else if (t.source === "saavn") next.set(t.id, "saavn");
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [active, key, novaMode, seeds, artists, focus, pickedArtists, style, mutedArtists, discover, exploreLevel, client, current.hidden, current.history, library.likes, library.history, currentNova, revision]);
+
+  // Existing YT related SWR fallback (ensures resilience even if NovaRec is offline)
+  useEffect(() => {
+    if (!needsFetch || (!seeds.length && !style)) return;
     const abort = new AbortController();
     let disposed = false;
-    // A slow seed should not hold up the entire mix. Keep any groups that arrived.
-    const timeout = setTimeout(() => abort.abort(), 8000);
+    const timeout = setTimeout(() => abort.abort(), 7000);
     async function fromSeed({ id, artist }: { id: string; artist: string }) {
       const { signal } = abort;
       let songs: Track[] = [];
@@ -371,7 +512,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     }
     const requests = style
       ? [fromSeed({ id: "", artist: (style === "rnb" ? "R&B" : style) + " songs" })]
-      : seeds.map(fromSeed);
+      : seeds.slice(0, 3).map(fromSeed);
     const partial: Related[] = [];
     const tracked = requests.map((req) =>
       req.then((group) => {
@@ -404,7 +545,15 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       abort.abort();
     };
   }, [needsFetch, seeds, key, discover, library, profile, rotation, style]);
+
   const listening = mood === "replay" ? current : library;
+  const reasonMap = useMemo(() => {
+    const m = new Map<string, NovaRecTrack>();
+    for (const t of currentNova?.tracks ?? []) m.set(t.id, t);
+    return m;
+  }, [currentNova]);
+
+  const mutedSet = useMemo(() => new Set(mutedArtists.map((a) => a.toLowerCase())), [mutedArtists]);
   const picks = useMemo(() => {
     if (mood === "replay")
       return topSongs(
@@ -422,111 +571,182 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       focus,
       related: currentGroups ?? [],
     });
-    if (mood === "replay" || base.length <= 2) return base;
-    const groups = (currentGroups ?? []).filter((g) => g.songs.length);
-    if (groups.length >= 2) {
-      const fused = reciprocalRankFusion([
-        { tracks: base, weight: 1.5, label: "Profile" },
-        ...groups.map((g, i) => ({ tracks: g.songs, weight: 0.9, label: "Seed " + (i + 1) })),
-      ]);
-      const hidden = new Set(current.hidden?.map((t) => t.id));
-      // Architecture 4: give a clean preference boost to songs already verified
-      // on fast tiers (JioSaavn 320k / Audius 320k / Archive / fast-path cache).
-      const clean = fused
-        .filter((f) => !hidden.has(f.track.id))
-        .map((f) => {
-          const src = fastSources.get(f.track.id);
-          const boost = src === "saavn" ? 1.18 : src === "audius" ? 1.12 : src && src !== "youtube" ? 1.08 : 1;
-          return { ...f, score: f.score * boost };
-        })
-        .sort((a, b) => b.score - a.score);
-      const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
-      return mmrSelect(clean, 30, lambda).map((item) => item.track);
+    const novaTracks = currentNova?.tracks ?? [];
+    const hidden = new Set(current.hidden?.map((t) => t.id));
+    const streams: { tracks: Track[]; weight: number; label: string }[] = [];
+    if (novaTracks.length) streams.push({ tracks: novaTracks, weight: 2.0, label: "NovaRec" });
+    if (base.length) streams.push({ tracks: base, weight: novaTracks.length ? 0.95 : 1.5, label: "Profile" });
+    for (const [i, g] of (currentGroups ?? []).filter((x) => x.songs.length).entries()) {
+      streams.push({ tracks: g.songs, weight: 0.75, label: "Seed " + (i + 1) });
     }
-    const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
-    return mmrSelect(
-      base.map((track, i) => {
-        const src = fastSources.get(track.id);
-        const boost = src === "saavn" ? 1.25 : src === "audius" ? 1.15 : src && src !== "youtube" ? 1.1 : 1;
-        return { track, score: Math.max(0.1, base.length - i) * boost };
-      }),
-      30,
-      lambda,
-    ).map((item) => item.track);
+    if (!streams.length) return [];
+    const fused = reciprocalRankFusion(streams);
+    const clean = fused
+      .filter((f) => {
+        if (hidden.has(f.track.id) || isTrackQuarantined(f.track.id)) return false;
+        const lead = (f.track.artist.split(",")[0] || f.track.artist).trim().toLowerCase();
+        return !mutedSet.has(lead);
+      })
+      .map((f) => {
+        const src = fastSources.get(f.track.id) ?? reasonMap.get(f.track.id)?.fastSrc;
+        const fastBoost = preferFast
+          ? src === "saavn" ? 1.24 : src === "audius" ? 1.14 : src && src !== "youtube" ? 1.08 : 1
+          : 1;
+        // Live Familiar <-> Discover local re-rank (<5ms, zero network)
+        const isKnown = profile.familiar.has(f.track.artist.split(",")[0] || f.track.artist);
+        const diversityFactor = isKnown ? 1.2 - exploreLevel * 0.55 : 0.8 + exploreLevel * 0.5;
+        return { ...f, score: f.score * fastBoost * diversityFactor };
+      })
+      .sort((a, b) => b.score - a.score);
+    const lambda = Math.max(0.42, Math.min(0.95, 0.92 - exploreLevel * 0.48));
+    return mmrSelect(clean, 30, lambda).map((item) => item.track);
   }, [
-    library,
-    listening,
-    mood,
-    mix,
-    candidates,
-    profile,
-    rotation,
-    currentGroups,
-    current.hidden,
-    discover,
-    focus,
-    exploreLevel,
-    fastSources,
+    library, listening, mood, mix, candidates, profile, rotation,
+    currentGroups, currentNova, current.hidden, discover, focus,
+    exploreLevel, preferFast, fastSources, mutedSet, reasonMap,
   ]);
+
   const visible = useMemo(() => {
-    const hidden = new Set(current.hidden?.map(t => t.id));
-    return picks.filter(t => !hidden.has(t.id));
+    const hidden = new Set(current.hidden?.map((t) => t.id));
+    return picks.filter((t) => !hidden.has(t.id) && !isTrackQuarantined(t.id));
   }, [current.hidden, picks]);
-  // Non-blocking Architecture 4 fast-check: discovers which Suggestion songs
-  // are instant L3 JioSaavn / L4 Audius hits and silently warms the top 2.
+
+  // Idle top-3 warm so tapping Play on Suggestions starts instantaneously
+  const warmedRef = useRef("");
+  useEffect(() => {
+    if (!visible.length || on || incognito || !music.sound.preload || music.sound.quality === "saver" || !navigator.onLine) return;
+    const sig = visible.slice(0, 3).map((t) => t.id).join(",");
+    if (sig === warmedRef.current) return;
+    warmedRef.current = sig;
+    const t = setTimeout(() => {
+      music.warm(visible[0]!, 100);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [visible, on, incognito, music]);
+
+  // Batch metadata/fast-path hydration for visible items
   const checkedRef = useRef(new Set<string>());
   useEffect(() => {
     if (!visible.length || !navigator.onLine) return;
     const toCheck = visible
-      .slice(0, 12)
+      .slice(0, 16)
       .filter((t) => /^[\w-]{11}$/.test(t.id) && !checkedRef.current.has(t.id));
     if (!toCheck.length) return;
     toCheck.forEach((t) => checkedRef.current.add(t.id));
     const abort = new AbortController();
-    void api<{ fastIds?: string[]; sources?: Record<string, string> }>(
-      "meta/fast-check",
-      toCheck.map((t) => ({ id: t.id, title: t.title, artist: t.artist, duration: t.duration })),
-      AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]),
+    void api<{ meta?: Record<string, { fastSrc?: string }> }>(
+      "meta/fast-batch",
+      { ids: toCheck.map((t) => t.id) },
+      AbortSignal.any([abort.signal, AbortSignal.timeout(3500)]),
     )
       .then((res) => {
-        if (abort.signal.aborted || !res?.sources) return;
-        const entries = Object.entries(res.sources);
-        if (!entries.length) return;
+        if (abort.signal.aborted || !res?.meta) return;
+        const hits = Object.entries(res.meta).filter(([, m]) => !!m.fastSrc);
+        if (!hits.length) return;
         setFastSources((old) => {
           const next = new Map(old);
-          for (const [id, src] of entries) next.set(id, src);
+          for (const [id, m] of hits) if (m.fastSrc) next.set(id, m.fastSrc);
           return next;
         });
       })
       .catch(() => {});
     return () => abort.abort();
   }, [visible]);
+
   useEffect(() => {
     if (!mood && !on && visible.length) onDaily(visible);
   }, [visible, mood, on, onDaily]);
+
+  function sendFeedback(track: Track, type: "more" | "less" | "mute") {
+    const artist = (track.artist.split(",")[0] || track.artist).trim();
+    if (type === "mute") {
+      const next = [...new Set([...mutedArtists, artist])];
+      setMutedArtists(next);
+      saveMutedArtists(owner, next);
+      notify(`Muted ${artist}`);
+    } else {
+      notify(type === "more" ? `More like ${track.title.slice(0, 22)}` : `Showing less like ${artist}`);
+    }
+    void api("brain/feedback", {
+      artist,
+      device: client === "android" ? "android" : client === "desktop" ? "desktop" : "web",
+      ...(type === "more" ? { liked: true } : type === "mute" ? { hidden: true } : { feedback: "skipped", seconds: 4 }),
+    }).catch(() => {});
+  }
+
+  const coldStart =
+    !pickerDismissed &&
+    (current.listens?.length ?? 0) < 5 &&
+    current.likes.length === 0 &&
+    (current.artists?.length ?? 0) === 0;
+
   const list = on ? music.state.queue : visible;
-  const covers = [...new Map([...list.slice(0, 8), ...tracks].map(t => [t.coverUrl, t])).values()].slice(0, 3);
+  const covers = [...new Map([...list.slice(0, 8), ...tracks].map((t) => [t.coverUrl, t])).values()].slice(0, 3);
   const fallback =
-    active && !pending && !currentGroups?.some((g) => g.songs.length);
-  const heading = on ? "Playing suggestions" : discover ? "Discover weekly"
+    active && !pending && !currentNova?.tracks.length && !currentGroups?.some((g) => g.songs.length);
+  const heading = on ? "Playing suggestions" : discover ? "Discovery Station"
+    : isDaypart ? daypartShortLabel() + " Mix" : isDeepCuts ? "Deep Cuts"
     : mood === "replay" ? "On repeat" : selected ? selected.artist + " mix"
-    : style ? styleName(style) + " mix" : "Daily mix";
+    : style ? styleName(style) + " mix" : "Made for you";
   const note = on ? music.state.track.title + " · " + music.state.track.artist
-    : pending ? "Finding songs for you…"
-    : fallback ? "Related songs are unavailable. Showing picks from this device."
+    : pending ? "Tuning your 6-channel mix…"
+    : fallback ? "Online radio unavailable. Showing picks from this device."
     : mood === "replay" ? "Your most played songs from the past 30 days"
+    : isDaypart ? currentNova?.label || `${daypartShortLabel()} soundtrack tuned to your taste`
+    : isDeepCuts ? "Lesser-known picks outside your usual rotation"
     : style ? "A selection of " + styleName(style) + " songs"
-    : seeds.length ? (discover ? "New picks every Monday · " : "") + "Inspired by " + seeds.map(s => s.artist).join(" · ")
-    : "Like songs or follow artists to personalize your mix.";
+    : currentNova?.sources.length
+      ? `NovaRec v3 · fused from ${currentNova.sources.length} live sources`
+      : seeds.length ? (discover ? "Fresh exploration picks · " : "") + "Inspired by " + seeds.map((s) => s.artist).join(" · ")
+      : "Like songs or pick artists below to personalize your mix.";
+
+  const highlightReasons = !on && mood !== "replay"
+    ? list.slice(0, 5).map((t) => ({ track: t, info: reasonMap.get(t.id), src: fastSources.get(t.id) })).filter((x) => x.info)
+    : [];
+
   return (
     <MixBrowser key={owner} seeds={seeds} songs={list} pending={pending} profile={profile} rotation={rotation}>
+      {coldStart && (
+        <section className="taste-picker" aria-label="Quick taste picker">
+          <header>
+            <h3><Sparkles size={17} /> Pick 3 artists to tune your feed</h3>
+            <button type="button" aria-label="Dismiss" onClick={() => {
+              setPickerDismissed(true);
+              try { localStorage.setItem(PICKER_DISMISS_KEY(owner), "1"); } catch { /* ignore */ }
+            }}><X size={16} /></button>
+          </header>
+          <div className="taste-picker-grid">
+            {seedCatalog.artists.map((a) => {
+              const activePick = pickedArtists.includes(a.name);
+              return (
+                <button
+                  key={a.name}
+                  type="button"
+                  className="taste-pick-btn"
+                  aria-pressed={activePick}
+                  onClick={() => setPickedArtists((old) =>
+                    old.includes(a.name) ? old.filter((x) => x !== a.name) : [...old, a.name].slice(-6)
+                  )}
+                >{a.name}</button>
+              );
+            })}
+          </div>
+          {pickedArtists.length >= 1 && (
+            <button type="button" className="primary" onClick={() => {
+              setPickerDismissed(true);
+              try { localStorage.setItem(PICKER_DISMISS_KEY(owner), "1"); } catch { /* ignore */ }
+              refresh((r) => r + 1);
+            }}>Build my feed ({pickedArtists.length} selected)</button>
+          )}
+        </section>
+      )}
       <div className="mix-feature">
       <section className={"mix-stage" + (discover ? " weekly" : mood === "replay" ? " replay" : "")}>
         <div className="mix-sleeves" aria-hidden="true">
           {covers.map((track, i) => <Artwork key={i} track={track} />)}
         </div>
         <div className="mix-copy">
-          <div className="eyebrow"><AudioLines />{on ? "Now playing" : "Made for you"}</div>
+          <div className="eyebrow"><AudioLines />{on ? "Now playing" : "NovaRec v3"}</div>
           <h2 className={heading.length > 18 ? "long" : ""}>{heading}</h2>
           <p role="status">{note}</p>
           <div className="mix-actions">
@@ -537,11 +757,17 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
             {!on && mood !== "replay" && (
               <button disabled={pending} title="Refresh" aria-label="Refresh" onClick={() => {
                 freeze({ library: current, candidates: latest, day, sync });
-                refresh(r => r + 1);
+                refresh((r) => r + 1);
               }}>
                 <RefreshCw className={pending ? "buffering" : ""}/>
               </button>
             )}
+            <button type="button" title="Tune vibe" aria-label="Tune vibe" aria-pressed={vibeOpen} onClick={() => setVibeOpen((v) => !v)}>
+              <SlidersHorizontal />
+            </button>
+            <button type="button" title="Taste Inspector" aria-label="Taste Inspector" onClick={() => setInspectorOpen(true)}>
+              <Brain />
+            </button>
             {!pending && <ShareButton item={{ kind: "mix", title: heading, tracks: list }} />}
           </div>
         </div>
@@ -552,9 +778,11 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         <div className="mix-filters" role="group" aria-label="Choose a mix">
           {[
             ["", "For you"],
-            ["discover", "Discover"],
+            ["discover", "Discovery Station"],
+            ["daypart", daypartShortLabel()],
+            ["deep_cuts", "Deep Cuts"],
             ...(current.listens?.length ? [["replay", "Replay"]] : []),
-            ...artists.filter((a, i) => client !== "android" && (i < 4 || a === selected)).map(a => ["artist/" + a.name, a.artist + " mix", profile.familiar.get(a.id)?.coverUrl]),
+            ...artists.filter((a, i) => client !== "android" && (i < 3 || a === selected)).map((a) => ["artist/" + a.name, a.artist + " mix", profile.familiar.get(a.id)?.coverUrl]),
           ].map(([item, label, photo]) => (
             <button aria-pressed={mood === item} key={item} onClick={() => select(item!)}>
               {photo && <img alt="" src={photo} draggable={false} />}<span>{label}</span>
@@ -563,19 +791,46 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         </div>
         <StylePicker value={style} onChange={select} />
       </div>
-      {!on && mood !== "replay" && list.length > 2 && (
-        <label className="vibe-slider" title="Live diversity control — re-ranks instantly with zero network calls">
-          <span>Familiar</span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={Math.round(exploreLevel * 100)}
-            aria-label="Familiar to Discover balance"
-            onChange={(e) => setExploreLevel(Number(e.target.value) / 100)}
-          />
-          <span>Discover</span>
-        </label>
+      {vibeOpen && !on && mood !== "replay" && (
+        <div className="vibe-drawer" role="region" aria-label="Live vibe controls">
+          <label className="vibe-slider" title="Live diversity control — re-ranks instantly with zero network calls">
+            <span>Familiar</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(exploreLevel * 100)}
+              aria-label="Familiar to Discover balance"
+              onChange={(e) => setExploreLevel(Number(e.target.value) / 100)}
+            />
+            <span>Discover</span>
+          </label>
+          <button type="button" className="vibe-chip" aria-pressed={preferFast} onClick={() => setPreferFast((v) => !v)}>
+            <Sparkles size={13} /> Prefer instant streams
+          </button>
+        </div>
+      )}
+      {!!highlightReasons.length && (
+        <div className="rec-reasons" aria-label="Top picks with reasons">
+          {highlightReasons.map(({ track, info, src }) => (
+            <div className="rec-reason-row" key={track.id}>
+              <button type="button" className="rec-play" onClick={() => music.play(track, list, true, false)}>
+                <CoverImage url={track.coverUrl} />
+                <span style={{ minWidth: 0 }}>
+                  <b>{track.title}</b>
+                  <small>{track.artist}</small>
+                </span>
+              </button>
+              {info?.reason && <span className="rec-pill">{info.reason}</span>}
+              {src === "saavn" && <span className="rec-pill fast">320k Instant</span>}
+              <div className="rec-actions">
+                <button type="button" title="More like this" aria-label="More like this" onClick={() => sendFeedback(track, "more")}><ThumbsUp size={14} /></button>
+                <button type="button" title="Less like this" aria-label="Less like this" onClick={() => sendFeedback(track, "less")}><ThumbsDown size={14} /></button>
+                <button type="button" title="Mute artist" aria-label={"Mute " + track.artist} onClick={() => sendFeedback(track, "mute")}><VolumeX size={14} /></button>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
       {pending && !list.length ? <Searching kind="song"/> : list.length ? (
         <>
@@ -585,12 +840,29 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
           <SongList list={list} />
         </>
       ) : <p role="status">No songs here yet. Try a different filter.</p>}
+      {inspectorOpen && (
+        <TasteInspector
+          mutedArtists={mutedArtists}
+          onUnmute={(artist) => {
+            const next = mutedArtists.filter((a) => a !== artist);
+            setMutedArtists(next);
+            saveMutedArtists(owner, next);
+          }}
+          onResetLocal={() => {
+            setMutedArtists([]);
+            saveMutedArtists(owner, []);
+            refresh((r) => r + 1);
+          }}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
     </MixBrowser>
   );
 }
 
-const categories = ["song", "artist", "album", "ep", "playlist", "podcast"] as const;
-const categoryName = (kind: string) => kind === "ep" ? "EPs" : kind[0]!.toUpperCase()+kind.slice(1)+"s";
+const categories = ["all", "song", "artist", "album", "ep", "playlist", "podcast"] as const;
+const categoryName = (kind: string) =>
+  kind === "all" ? "All" : kind === "ep" ? "EPs" : kind[0]!.toUpperCase() + kind.slice(1) + "s";
 
 function SearchSignal() {
   return (
@@ -612,9 +884,47 @@ function Searching({ kind }: { kind: string }) {
   );
 }
 
+function ShelfRow({
+  title,
+  items,
+  kind,
+  onSeeAll,
+  onPick,
+}: {
+  title: string;
+  items: UnifiedRow[];
+  kind: "artist" | "album" | "playlist" | "podcast";
+  onSeeAll: () => void;
+  onPick: (item: UnifiedRow) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <section>
+      <div className="section-title">
+        <h2>{title}</h2>
+        <button type="button" onClick={onSeeAll}>See all <ChevronRight /></button>
+      </div>
+      <div className="h-shelf">
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={"h-card" + (kind === "artist" ? " artist" : "")}
+            onClick={() => onPick(item)}
+          >
+            <span className="h-art"><CoverImage url={item.coverUrl} size={512} /></span>
+            <b dir="auto">{item.title}</b>
+            <small>{kind === "artist" ? "Artist" : [item.kind && item.kind !== "artist" && item.kind !== "playlist" ? releaseLabel[item.kind] : undefined, item.artist, item.year].filter(Boolean).join(" · ")}</small>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Results() {
   const {
-    music: { warm },
+    music,
     query,
     incognito,
     cache,
@@ -626,67 +936,147 @@ export function Results() {
     logSearch,
     clearSearch,
   } = useStudio();
-  const {category:kind,setCategory:choose,preloads,revision}=useStudio();
-  const [results, setResults] = useState<(Track & {kind?:ReleaseKind; year?:string})[]>([]);
+  const { category: kind, setCategory: choose, preloads, revision } = useStudio();
+  const [results, setResults] = useState<(Track & { kind?: ReleaseKind; year?: string })[]>([]);
+  const [allData, setAllData] = useState<UnifiedSearchResponse>();
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [status, setStatus] = useState("");
+  const [loading, setLoading] = useState(false);
+
   const q = query.trim().toLowerCase();
   const id = videoId(query);
   const source = playlistId(query);
+  const isAll = kind === "all" && !id;
   const playable = kind === "song" || !!id;
-  const songs = useMemo(()=> !q || !playable ? [] : [
-    ...new Map(
-      [
-        ...library.likes,
-        ...library.history,
-        ...library.playlists.flatMap((p) => p.tracks),
-      ].map((t) => [t.id, t]),
-    ).values(),
-  ].filter(
-    (t) =>
-      [t.title, t.artist].join(" ").toLowerCase().includes(q) || t.id === id,
-  ),[q,id,library,playable]);
-  const lists = library.playlists.filter((p) =>
-    p.name.toLowerCase().includes(q),
-  );
+
+  // Instant (<1ms) offline fuzzy matching over likes + history + playlists
+  const localMatch = useMemo(() => fuzzySearchLibrary(library, query, id), [library, query, id]);
+  const songs = localMatch.songs;
+  const lists = localMatch.playlists;
+
+  // Live autocomplete suggestions (local fuzzy + HyperSearch /api/search/suggest)
   useEffect(() => {
-    setResults([]);
-    setStatus("");
-    if (!id && (source || q.length < 2)) return;
-    setStatus("pending");
+    if (!q || q.length < 2 || source || id) {
+      setSuggestions([]);
+      return;
+    }
+    setSuggestions(localMatch.suggestions);
     const abort = new AbortController();
     const timer = setTimeout(() => {
-      const request = incognito
-        ? api<Track[]>("search", { query: query.trim(), id, kind }, abort.signal)
-        : preloads.search(query, kind, id);
-      request
-        .then((rows) => {
-          if (abort.signal.aborted) return;
-          setResults(rows);
-          if (playable && rows.length && !incognito) cache(rows);
-          setStatus(rows.length ? "" : "No matches found.");
-        })
-        .catch((e) => {
-          if (!abort.signal.aborted) setStatus(message(e));
-        });
-    }, 170);
+      void fetchSuggestions(query, abort.signal).then((remote) => {
+        if (abort.signal.aborted || !remote.length) return;
+        const merged = [...new Set([...remote, ...localMatch.suggestions])].slice(0, 6);
+        setSuggestions(merged);
+      });
+    }, 110);
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, q, source, id, kind, playable, cache, incognito, preloads, revision]);
-  // Resolve the likely search hit before a tap. Audio bytes wait for play.
-  const first =
-    playable && q.length >= 2 && !source ? (results[0] ?? songs[0]) : undefined;
+  }, [query, q, source, id, localMatch.suggestions]);
+
+  // Unified HyperSearch for "All" tab OR classic single-category search for individual chips
+  useEffect(() => {
+    setStatus("");
+    if (!id && (source || q.length < 2)) {
+      setResults([]);
+      setAllData(undefined);
+      setLoading(false);
+      return;
+    }
+    const abort = new AbortController();
+    if (isAll) {
+      const cachedAll = peekUnifiedSearch(query);
+      if (cachedAll) setAllData(cachedAll);
+      setLoading(true);
+      const timer = setTimeout(() => {
+        fetchUnifiedSearch(query, abort.signal)
+          .then((data) => {
+            if (abort.signal.aborted) return;
+            setAllData(data);
+            setLoading(false);
+            if (data.songs?.length && !incognito) cache(data.songs);
+            const hasAny =
+              data.songs.length || data.artists.length || data.albums.length ||
+              data.eps.length || data.playlists.length || data.podcasts.length;
+            setStatus(hasAny ? "" : "No matches found.");
+          })
+          .catch((e) => {
+            if (abort.signal.aborted) return;
+            setLoading(false);
+            if (!cachedAll) setStatus(message(e));
+          });
+      }, 150);
+      return () => {
+        clearTimeout(timer);
+        abort.abort();
+      };
+    }
+
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const reqKind: SearchCategory = kind === "all" ? "song" : kind;
+      const request = incognito
+        ? api<Track[]>("search", { query: query.trim(), id, kind: reqKind }, abort.signal)
+        : preloads.search(query, reqKind, id);
+      request
+        .then((rows) => {
+          if (abort.signal.aborted) return;
+          setResults(rows);
+          setLoading(false);
+          if (playable && rows.length && !incognito) cache(rows);
+          setStatus(rows.length ? "" : "No matches found.");
+        })
+        .catch((e) => {
+          if (!abort.signal.aborted) {
+            setLoading(false);
+            setStatus(message(e));
+          }
+        });
+    }, 160);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [query, q, source, id, kind, isAll, playable, cache, incognito, preloads, revision]);
+
+  // Pre-warm the most likely playable hit before tap
+  const first = playable && q.length >= 2 && !source
+    ? (results[0] ?? songs[0])
+    : isAll && q.length >= 2 && !source
+      ? (allData?.songs[0] ?? songs[0])
+      : undefined;
   useEffect(() => {
     if (!first) return;
-    warm(first, 120);
-    return () => warm();
-  }, [first, warm]);
+    music.warm(first, 120);
+    return () => music.warm();
+  }, [first, music]);
+
+  function openItem(item: UnifiedRow, fallbackKind: "artist" | "album" | "ep" | "playlist" | "podcast") {
+    logSearch();
+    const k = (item.entityKind || item.kind || fallbackKind) as string;
+    if (k === "artist") {
+      rememberArtistNameHint(item.id, item.title);
+      navigate("artist-" + item.id);
+    } else if (k === "playlist") {
+      importPlaylist(item.id);
+    } else if (k === "song") {
+      music.play(item, allData?.songs ?? [item], false, false);
+    } else {
+      navigate(k + "-" + item.id);
+    }
+  }
+
   const filters = (
     <div className="compact filters search-filters" role="group" aria-label="Search categories">
-      {categories.map(type => <button key={type} aria-pressed={kind===type} onClick={()=>choose(type)}>{categoryName(type)}</button>)}
+      {categories.map((type) => (
+        <button key={type} aria-pressed={kind === type} onClick={() => choose(type)}>
+          {categoryName(type)}
+        </button>
+      ))}
     </div>
   );
+
   if (!q)
     return (
       <div className="search-start">
@@ -698,26 +1088,46 @@ export function Results() {
             <div className="search-history">
               {recent.map((term) => (
                 <button key={term} onClick={() => setQuery(term)}>
-                  <History/><span>{term}</span>
+                  <History /><span>{term}</span>
                 </button>
               ))}
             </div>
           </>
         )}
-        <div className="section-title"><h2>Explore {kind==="ep"?"EPs":kind+"s"}</h2></div>
-        <Explore category={kind}/>
+        <div className="section-title"><h2>Browse moods & genres</h2></div>
+        <div className="mood-grid">
+          {MOOD_TILES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className="mood-tile"
+              style={{ background: m.hue }}
+              onClick={() => { setQuery(m.query); choose("all"); }}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <div className="section-title"><h2>Explore {kind === "all" ? "music" : kind === "ep" ? "EPs" : kind + "s"}</h2></div>
+        <Explore category={kind === "all" ? "song" : kind} />
         {library.history.length ? <>
-          <div className="section-title"><h2>Recently played</h2><button onClick={()=>navigate("history")}>View all <ChevronRight/></button></div>
-          <Shelf items={library.history}/>
+          <div className="section-title"><h2>Recently played</h2><button onClick={() => navigate("history")}>View all <ChevronRight /></button></div>
+          <Shelf items={library.history} />
         </> : <>
           <div className="section-title"><h2>Quick access</h2></div>
-          <QuickLinks/>
+          <QuickLinks />
         </>}
       </div>
     );
-  const available = playable && status && status !== "pending" ? tracks.filter(t=>
-    !songs.some(s=>s.id===t.id) && (t.title+" "+t.artist).toLowerCase().includes(q)
-  ) : [];
+
+  const available = (playable || isAll) && status
+    ? tracks.filter((t) => !songs.some((s) => s.id === t.id) && (t.title + " " + t.artist).toLowerCase().includes(q))
+    : [];
+
+  const top = allData?.topResult;
+  const topKind = top?.entityKind || top?.kind || "song";
+  const albumsAndEps = [...(allData?.albums ?? []), ...(allData?.eps ?? [])];
+
   return (
     <>
       {source && (
@@ -731,19 +1141,106 @@ export function Results() {
         <>
           <div className="search-heading">
             <h1>Search results</h1>
-            {status==="pending" && <SearchSignal/>}
+            {loading && <SearchSignal />}
+            {allData?.degraded && !loading && (
+              <span className="search-degraded" title="Primary catalog unavailable — serving instant fallback results">
+                Fast fallback active
+              </span>
+            )}
           </div>
           {!id && filters}
-          {status === "pending" ? (
+          {!!suggestions.length && !id && (
+            <div className="suggest-bar" aria-label="Search suggestions">
+              {suggestions.map((s) => (
+                <button key={s} type="button" className="suggest-chip" onClick={() => { setQuery(s); logSearch(); }}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isAll ? (
+            loading && !allData ? (
+              <Searching kind="song" />
+            ) : allData && (top || allData.songs.length || allData.artists.length || albumsAndEps.length || allData.playlists.length || allData.podcasts.length) ? (
+              <div className={loading ? "search-stale" : ""} onClickCapture={logSearch}>
+                <div className="all-grid">
+                  {top && (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className="top-result-card"
+                      onClick={() => openItem(top, "artist")}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openItem(top, "artist"); } }}
+                    >
+                      <span className={"top-result-art" + (topKind === "artist" ? " artist" : "")}>
+                        <CoverImage url={top.coverUrl} size={512} />
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <h3 dir="auto">{top.title}</h3>
+                        <div className="top-result-meta">
+                          <span className="top-result-pill">{topKind}</span>
+                          {topKind !== "artist" && <span>{top.artist}</span>}
+                        </div>
+                      </div>
+                      <span className="top-result-play">
+                        {topKind === "song" ? <><Play size={15} fill="currentColor" /> Play</> : <><ChevronRight size={15} /> Open</>}
+                      </span>
+                    </div>
+                  )}
+                  {!!allData.songs.length && (
+                    <div className="top-songs-col">
+                      <div className="section-title" style={{ marginTop: 0 }}>
+                        <h2>Songs</h2>
+                        <button type="button" onClick={() => choose("song")}>See all <ChevronRight /></button>
+                      </div>
+                      <SongList list={allData.songs.slice(0, 4)} />
+                    </div>
+                  )}
+                </div>
+
+                <ShelfRow
+                  title="Artists"
+                  items={allData.artists}
+                  kind="artist"
+                  onSeeAll={() => choose("artist")}
+                  onPick={(item) => openItem(item, "artist")}
+                />
+                <ShelfRow
+                  title="Albums & EPs"
+                  items={albumsAndEps}
+                  kind="album"
+                  onSeeAll={() => choose("album")}
+                  onPick={(item) => openItem(item, "album")}
+                />
+                <ShelfRow
+                  title="Playlists"
+                  items={allData.playlists}
+                  kind="playlist"
+                  onSeeAll={() => choose("playlist")}
+                  onPick={(item) => openItem(item, "playlist")}
+                />
+                <ShelfRow
+                  title="Podcasts"
+                  items={allData.podcasts}
+                  kind="podcast"
+                  onSeeAll={() => choose("podcast")}
+                  onPick={(item) => openItem(item, "podcast")}
+                />
+              </div>
+            ) : status ? (
+              available.length ? <SongList list={available} /> : <p role="status">{status}</p>
+            ) : null
+          ) : loading && !results.length ? (
             <Searching kind={kind} />
-          ) : status ? (
-            available.length ? <SongList list={available}/> : <p role="status">{status}</p>
+          ) : status && !results.length ? (
+            available.length ? <SongList list={available} /> : <p role="status">{status}</p>
           ) : playable ? (
-            <div className="search-results" onClickCapture={logSearch}>
+            <div className={"search-results" + (loading ? " search-stale" : "")} onClickCapture={logSearch}>
               <SongList list={results} />
             </div>
           ) : (
-            <div className="song-list search-results">
+            <div className={"song-list search-results" + (loading ? " search-stale" : "")}>
               {results.map((item) => (
                 <div className="track-row" key={item.id}>
                   <button
@@ -751,23 +1248,33 @@ export function Results() {
                     onClick={() => {
                       logSearch();
                       if (kind === "artist") {
+                        rememberArtistNameHint(item.id, item.title);
                         navigate("artist-" + item.id);
                       } else if (kind === "playlist") importPlaylist(item.id);
                       else navigate((item.kind ?? kind) + "-" + item.id);
                     }}
                   >
-                    <span className={"thumbnail"+(kind==="artist"?" artist":"")}>
+                    <span className={"thumbnail" + (kind === "artist" ? " artist" : "")}>
                       <CoverImage url={item.coverUrl} />
                     </span>
                     <span className="labels">
                       <b>{item.title}</b>
                       <small>
-                        {kind === "artist" ? "View songs" : [item.kind && releaseLabel[item.kind],item.artist,item.year].filter(Boolean).join(" · ")}
+                        {kind === "artist" ? "View songs" : [item.kind && releaseLabel[item.kind], item.artist, item.year].filter(Boolean).join(" · ")}
                       </small>
                     </span>
                     <ChevronRight />
                   </button>
-                  {kind==="artist" && <FollowButton compact profile={{name:item.title,id:item.id,coverUrl:item.coverUrl}}/>}
+                  {kind === "artist" && (
+                    <FollowButton
+                      compact
+                      profile={{
+                        name: item.title,
+                        id: /^UC[\w-]{22}$/.test(item.id) ? item.id : undefined,
+                        coverUrl: item.coverUrl,
+                      }}
+                    />
+                  )}
                 </div>
               ))}
             </div>

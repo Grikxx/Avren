@@ -1,7 +1,7 @@
 export type ArtistCredit = { name: string; id?: string };
 export type ReleaseKind = "album" | "ep" | "single" | "podcast";
 export const releaseLabel = { album: "Album", ep: "EP", single: "Single", podcast: "Podcast" } as const;
-export type SearchCategory = "song" | "album" | "artist" | "playlist" | "ep" | "podcast";
+export type SearchCategory = "all" | "song" | "album" | "artist" | "playlist" | "ep" | "podcast";
 export type Track = {
   playCount?: string;
   artists?: ArtistCredit[];
@@ -13,6 +13,7 @@ export type Track = {
   artist: string;
   coverUrl: string;
   duration: number;
+  source?: "youtube" | "saavn" | "deezer";
 };
 export type Playlist = {
   kind?: Exclude<ReleaseKind,"album">;

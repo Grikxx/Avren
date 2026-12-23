@@ -342,3 +342,95 @@ export async function saavnReco(saavnId: string, signal?: AbortSignal): Promise<
     return [];
   }
 }
+
+export type SaavnAutoItem = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  type?: string;
+  year?: string;
+  coverUrl: string;
+  duration?: number;
+};
+
+export type SaavnAutocompleteResult = {
+  topQuery: SaavnAutoItem[];
+  songs: SaavnAutoItem[];
+  albums: SaavnAutoItem[];
+  artists: SaavnAutoItem[];
+  playlists: SaavnAutoItem[];
+};
+
+const EMPTY_AUTO: SaavnAutocompleteResult = {
+  topQuery: [],
+  songs: [],
+  albums: [],
+  artists: [],
+  playlists: [],
+};
+
+function parseAutoItem(raw: {
+  id?: string;
+  title?: string;
+  description?: string;
+  type?: string;
+  image?: string;
+  more_info?: { primary_artists?: string; singers?: string; year?: string; duration?: string | number; username?: string };
+}): SaavnAutoItem | undefined {
+  if (!raw?.id || !raw?.title) return;
+  const cover = String(raw.image || "").replace("150x150", "500x500");
+  return {
+    id: String(raw.id),
+    title: decodeHtml(raw.title).trim(),
+    subtitle: decodeHtml(raw.more_info?.primary_artists || raw.more_info?.singers || raw.more_info?.username || raw.description || "").trim() || undefined,
+    type: raw.type,
+    year: raw.more_info?.year ? String(raw.more_info.year) : undefined,
+    coverUrl: cover.startsWith("https://") ? cover : "/art/records.jpg",
+    duration: raw.more_info?.duration ? Math.max(0, Math.round(Number(raw.more_info.duration) || 0)) : undefined,
+  };
+}
+
+// Single-shot unified search returning topQuery + songs + albums + artists + playlists in ~250ms.
+export async function saavnAutocomplete(query: string, signal?: AbortSignal): Promise<SaavnAutocompleteResult> {
+  if (!query.trim() || !isHealthy("saavn")) return EMPTY_AUTO;
+  const t0 = Date.now();
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "autocomplete.get");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("cc", "in");
+  url.searchParams.set("includeMetaTags", "1");
+  url.searchParams.set("query", query.trim().slice(0, 120));
+  const deadline = AbortSignal.timeout(3000);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) throw new Error("Saavn autocomplete HTTP " + res.status);
+    const data = (await res.json()) as {
+      topquery?: { data?: Parameters<typeof parseAutoItem>[0][] };
+      topQuery?: { data?: Parameters<typeof parseAutoItem>[0][] };
+      songs?: { data?: Parameters<typeof parseAutoItem>[0][] };
+      albums?: { data?: Parameters<typeof parseAutoItem>[0][] };
+      artists?: { data?: Parameters<typeof parseAutoItem>[0][] };
+      playlists?: { data?: Parameters<typeof parseAutoItem>[0][] };
+    };
+    recordSuccess("saavn", Date.now() - t0);
+    const mapList = (arr?: Parameters<typeof parseAutoItem>[0][]) =>
+      (arr ?? []).flatMap((x) => {
+        const p = parseAutoItem(x);
+        return p ? [p] : [];
+      });
+    return {
+      topQuery: mapList(data.topquery?.data ?? data.topQuery?.data),
+      songs: mapList(data.songs?.data),
+      albums: mapList(data.albums?.data),
+      artists: mapList(data.artists?.data),
+      playlists: mapList(data.playlists?.data),
+    };
+  } catch {
+    if (!signal?.aborted) recordFailure("saavn");
+    return EMPTY_AUTO;
+  }
+}
