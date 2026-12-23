@@ -124,7 +124,8 @@ export async function publicPlaylist(
   signal: AbortSignal,
 ) {
   if (!/^[a-zA-Z0-9]{22}$/.test(id)) throw incomplete();
-  if (active >= 2)
+  const maxActive = process.env.RENDER ? 1 : 2;
+  if (active >= maxActive)
     throw new HttpError(
       503,
       "Playlist imports are busy. Try again in a moment.",
@@ -143,7 +144,7 @@ export async function publicPlaylist(
     browser = await chromium.launch({
       executablePath: process.env.CHROME_BIN || undefined,
       chromiumSandbox: !container,
-      args: container ? ["--no-sandbox", "--disable-dev-shm-usage"] : [],
+      args: container ? ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--no-zygote"] : [],
       timeout: 15000,
     });
     stop.throwIfAborted();

@@ -488,10 +488,15 @@ function useStudioState(start: string) {
       ),
     );
     try {
-      const saved = await api<Library>("library", changes);
-      setAccount((old) =>
-        old.user?.id === user.id ? { ...old, library: saved } : old,
-      );
+      const saved = await api<Library | { ok: true; patch: Partial<Library> }>("library", changes);
+      setAccount((old) => {
+        if (old.user?.id !== user.id) return old;
+        const merged =
+          "ok" in saved && saved.ok && saved.patch
+            ? { ...old.library, ...saved.patch }
+            : (saved as Library);
+        return { ...old, library: merged };
+      });
     } catch (err) {
       notify(message(err));
       return false;
@@ -688,6 +693,11 @@ function useStudioState(start: string) {
     }
     if (event === "library")
       setAccount((old) => ({ ...old, library: data as Library }));
+    if (event === "library-patch")
+      setAccount((old) => ({
+        ...old,
+        library: { ...old.library, ...(data as Partial<Library>) },
+      }));
     if (event === "expired")
       api<Account>("me")
         .then((data) => {

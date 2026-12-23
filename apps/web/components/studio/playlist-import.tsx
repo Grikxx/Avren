@@ -185,11 +185,35 @@ export function PlaylistImport() {
           : "Opening playlist…",
       );
       try {
-        const data: Source =
-          partialPreview ||
-          (file
-            ? { ...file, source, truncated: false }
-            : await api<Source>("playlist", { source }, abort.signal));
+        let data: Source | undefined = partialPreview || (file ? { ...file, source, truncated: false } : undefined);
+        // On Desktop & Android, extract Spotify playlists/albums LOCALLY on-device first:
+        // $0 Render bandwidth, 0 MB Render RAM, uses the user's own IP & reads past 100 tracks.
+        if (!data && source.startsWith("spotify:") && typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/")) {
+          const parts = source.split(":");
+          if (parts.length === 3 && (parts[1] === "playlist" || parts[1] === "album") && /^[A-Za-z0-9]{22}$/.test(parts[2]!)) {
+            progress("Reading Spotify playlist on this device…");
+            try {
+              const localRes = await fetch(`/__avren/spotify/${parts[1]}/${parts[2]}`, {
+                signal: abort.signal,
+                cache: "no-store",
+              });
+              if (localRes.ok) {
+                data = (await localRes.json()) as Source;
+              } else if (localRes.status !== 404) {
+                const body = (await localRes.json().catch(() => null)) as { error?: string } | null;
+                throw new Error(body?.error || "Could not read this Spotify playlist on this device. Make sure it is public.");
+              }
+            } catch (localErr) {
+              if (localErr instanceof Error && !/Failed to fetch|NetworkError/i.test(localErr.message)) {
+                throw localErr;
+              }
+              /* Fall back to server importer only if local bridge is absent */
+            }
+          }
+        }
+        if (!data) {
+          data = await api<Source>("playlist", { source }, abort.signal);
+        }
         if (abort.signal.aborted) return;
         if (data.truncated && data.credits && !partialPreview) {
           setPartial(data);

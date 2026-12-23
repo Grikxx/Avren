@@ -59,12 +59,20 @@ export async function api<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const quality = path.startsWith("quality/");
+  const isLibraryPatch = path === "library" && body !== undefined;
+  const cacheableGet =
+    body === undefined &&
+    (path.startsWith("segments/") || path.startsWith("views/") || path.startsWith("search/suggest"));
   const response = await fetch(quality ? mediaPath(path) : "/api/" + path, {
     method: body === undefined ? "GET" : "POST",
-    cache: "no-store",
+    cache: cacheableGet ? "default" : "no-store",
     signal,
     credentials: "same-origin",
-    headers: quality ? {} : { "Content-Type": "application/json", "X-Avren": "1" },
+    headers: quality
+      ? {}
+      : isLibraryPatch
+        ? { "Content-Type": "application/json", "X-Avren": "1", "X-Avren-Patch": "1" }
+        : { "Content-Type": "application/json", "X-Avren": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => null);

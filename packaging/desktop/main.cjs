@@ -5,6 +5,7 @@ const path = require("node:path");
 // the account server, including its persistent HttpOnly cookie jar.
 const local = "https://player.avren.invalid";
 const media = require("./media.cjs");
+const { extractSpotifyLocal } = require("./spotify-local.cjs");
 const origins = require(
   app.isPackaged
     ? path.join(process.resourcesPath, "origins.json")
@@ -81,6 +82,21 @@ app.whenReady().then(async () => {
             redirect: "error",
           });
         return new Response(null, { status: 403 });
+      }
+      if (url.pathname.startsWith("/__avren/spotify/")) {
+        if (request.method !== "GET" || !(await authorized()))
+          return Response.json({ error: "Sign in to Avren first." }, { status: 401 });
+        const m = /^\/__avren\/spotify\/(playlist|album)\/([A-Za-z0-9]{22})$/.exec(url.pathname);
+        if (!m) return Response.json({ error: "Invalid Spotify link." }, { status: 400 });
+        try {
+          const data = await extractSpotifyLocal(m[1], m[2], request.signal);
+          return Response.json(data);
+        } catch (err) {
+          return Response.json(
+            { error: err?.message || "Local Spotify import failed." },
+            { status: err?.status || 502 },
+          );
+        }
       }
       if (url.pathname.startsWith("/__avren/"))
         return media.audio(

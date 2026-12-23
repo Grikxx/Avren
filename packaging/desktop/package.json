@@ -5,7 +5,7 @@
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -21,7 +21,8 @@
     "artifactName": "Avren-${version}-${arch}.${ext}",
     "files": [
       "main.cjs",
-      "media.cjs"
+      "media.cjs",
+      "spotify-local.cjs"
     ],
     "extraResources": [
       {

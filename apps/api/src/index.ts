@@ -4,7 +4,7 @@ import express, {
   type ErrorRequestHandler,
 } from "express";
 import { resolve } from "node:path";
-import { gzip } from "node:zlib";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { z } from "zod";
@@ -31,8 +31,8 @@ import { getFastPath, rememberFastPath } from "./mesh-router";
 import { enrichTrack, saveTrackMeta } from "./metadata-graph";
 import { healthSnapshot } from "./provider-health";
 import { computeReward, contextBucket, loadBrainState, recordTransitionEdge, resetBanditArms, updateBanditArm } from "./bandit";
-import { broadcast, connect, control, revoke, jam } from "./live";
-import { challenges, comparisons, compare, changeMatch } from "./challenges";
+import { broadcast, broadcastLibraryChange, connect, control, revoke, jam } from "./live";
+import { challenges, comparisons, compare, changeMatch, invalidateStatsCache } from "./challenges";
 import {
   changeFriend,
   friend,
@@ -73,6 +73,13 @@ const flags = {
   path: "/",
 };
 if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
+// Ultra-lean health endpoint registered BEFORE helmet() so keepalive pings
+// return ~120 B instead of 1,358 B of CSP/security headers (~91% less egress).
+app.head("/hi", (_req, res) => res.status(204).end());
+app.get("/hi", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true });
+});
 app.use(
   helmet({
     crossOriginEmbedderPolicy: false,
@@ -112,30 +119,45 @@ const limit = (count: number) =>
     legacyHeaders: false,
     message: { error: "Too many requests. Please wait a minute." },
   });
-app.get("/hi", (_req, res) =>
-  res.json({ status: "ok", timestamp: new Date() }),
-);
 app.use("/api", api);
-// Zero-dependency gzip compression for JSON responses > 2 KB
+// Zero-dependency Brotli (q=4) / gzip compression for JSON responses > 1 KB
 api.use((req, res, next) => {
-  if (!req.get("accept-encoding")?.includes("gzip")) return next();
+  const accept = req.get("accept-encoding") ?? "";
+  const useBr = accept.includes("br");
+  const useGzip = !useBr && accept.includes("gzip");
+  if (!useBr && !useGzip) return next();
   const origJson = res.json.bind(res);
   res.json = ((body: unknown) => {
     const raw = JSON.stringify(body);
-    if (!raw || raw.length < 2048 || res.headersSent) return origJson(body);
-    gzip(Buffer.from(raw), (err, zipped) => {
-      if (err || res.headersSent) {
-        if (!res.headersSent) {
-          res.setHeader("Content-Type", "application/json; charset=utf-8");
-          res.end(raw);
-        }
-        return;
+    if (!raw || raw.length < 1024 || res.headersSent) return origJson(body);
+    const sendPlain = () => {
+      if (!res.headersSent) {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(raw);
       }
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Content-Encoding", "gzip");
-      res.setHeader("Vary", "Accept-Encoding");
-      res.end(zipped);
-    });
+    };
+    const buf = Buffer.from(raw);
+    if (useBr) {
+      brotliCompress(
+        buf,
+        { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } },
+        (err, compressed) => {
+          if (err || res.headersSent) return sendPlain();
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Encoding", "br");
+          res.setHeader("Vary", "Accept-Encoding");
+          res.end(compressed);
+        },
+      );
+    } else {
+      gzip(buf, (err, compressed) => {
+        if (err || res.headersSent) return sendPlain();
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.end(compressed);
+      });
+    }
     return res;
   }) as typeof res.json;
   next();
@@ -158,23 +180,65 @@ function rawCookie(req: Request) {
     .find((value) => value.startsWith(cookie + "="));
   return item?.slice(cookie.length + 1) ?? "";
 }
+type CachedSession = {
+  id: string;
+  name: string;
+  admin: boolean;
+  token: string;
+  expires: number;
+  cachedUntil: number;
+};
+const sessionCache = new Map<string, CachedSession>();
+const SESSION_CACHE_MS = 45_000;
+function invalidateSession(token?: string, userId?: string) {
+  if (token) sessionCache.delete(token);
+  if (userId) {
+    for (const [k, v] of sessionCache) if (v.id === userId) sessionCache.delete(k);
+  }
+}
 async function session(req: Request) {
   const value = rawCookie(req);
   if (!/^[\w-]{43}$/.test(value)) return;
   const token = digest(value);
+  const now = Date.now();
+  const cached = sessionCache.get(token);
+  const bypassCache = req.path.startsWith("/admin") || req.path === "/me";
+  if (!bypassCache && cached && cached.cachedUntil > now && cached.expires > now) {
+    sessionCache.delete(token);
+    sessionCache.set(token, cached);
+    return {
+      id: cached.id,
+      name: cached.name,
+      admin: cached.admin,
+      token: cached.token,
+      expires: cached.expires,
+    };
+  }
   const row = await one(
     "SELECT u.id,u.name,u.admin,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>? AND u.disabled=0",
     token,
-    Date.now(),
+    now,
   );
-  if (row)
-    return {
+  if (row) {
+    const entry: CachedSession = {
       id: String(row.id),
       name: String(row.name),
       admin: !!row.admin,
       token,
       expires: Number(row.expires),
+      cachedUntil: now + SESSION_CACHE_MS,
     };
+    if (sessionCache.size >= 512) sessionCache.delete(sessionCache.keys().next().value!);
+    sessionCache.set(token, entry);
+    return {
+      id: entry.id,
+      name: entry.name,
+      admin: entry.admin,
+      token: entry.token,
+      expires: entry.expires,
+    };
+  }
+  sessionCache.delete(token);
 }
 type User = NonNullable<Awaited<ReturnType<typeof session>>>;
 async function account(id?: string, expires?: number) {
@@ -256,6 +320,7 @@ api.post(
     const old = await session(req);
     if (old) {
       await query("DELETE FROM sessions WHERE digest=?", old.token);
+      invalidateSession(old.token);
       revoke(old.id, old.token);
     }
     const token = random();
@@ -286,10 +351,12 @@ api.use(
 );
 api.use(express.json({ limit: "768kb" }));
 api.get("/views/:id", limit(45), async (req, res) => {
+  res.setHeader("Cache-Control", "private, max-age=600");
   res.json(await publicViews(videoId.parse(req.params.id)));
 });
 const segmentCache = new Map<string, { expires: number; segments: { start: number; end: number; category: string }[] }>();
 api.get("/segments/:id", limit(60), async (req, res) => {
+  res.setHeader("Cache-Control", "private, max-age=86400");
   const id = videoId.parse(req.params.id);
   const cached = segmentCache.get(id);
   if (cached && cached.expires > Date.now()) {
@@ -485,6 +552,7 @@ api.post("/deezer/related", limit(30), async (req, res) => {
   res.json(await deezerRelatedArtists(artist, abort.signal));
 });
 api.get("/search/suggest", limit(90), async (req, res) => {
+  res.setHeader("Cache-Control", "private, max-age=300");
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 120) : "";
   if (q.length < 2) return res.json({ suggestions: [] });
   res.json({ suggestions: await hyperSuggest(q, ytSearchSuggestions) });
@@ -579,21 +647,41 @@ api.post("/match", limit(40), async (req, res) => {
 api.post("/logout", async (req, res) => {
   const user = member(res);
   const all = req.body.all === true;
-  if (all) await query("DELETE FROM sessions WHERE user_id=?", user.id);
-  else await query("DELETE FROM sessions WHERE digest=?", user.token);
+  if (all) {
+    await query("DELETE FROM sessions WHERE user_id=?", user.id);
+    invalidateSession(undefined, user.id);
+  } else {
+    await query("DELETE FROM sessions WHERE digest=?", user.token);
+    invalidateSession(user.token);
+  }
   res.clearCookie(cookie, flags).json({ ok: true });
   revoke(user.id, all ? undefined : user.token);
 });
 api.post("/library", async (req, res) => {
   const { id } = member(res);
   const change = library.partial().strict().parse(req.body);
+  if (change.listens) invalidateStatsCache();
+  const patchMode = req.get("X-Avren-Patch") === "1";
+  if (patchMode) {
+    await query(
+      "UPDATE users SET library=json_patch(library,?) WHERE id=?",
+      JSON.stringify(change),
+      id,
+    );
+    await broadcastLibraryChange(id, change, async () => {
+      const row = await one("SELECT library FROM users WHERE id=?", id);
+      return row ? JSON.parse(String(row.library)) : { likes: [], history: [], playlists: [] };
+    });
+    res.json({ ok: true, patch: change });
+    return;
+  }
   const result = await one(
     "UPDATE users SET library=json_patch(library,?) WHERE id=? RETURNING library",
     JSON.stringify(change),
     id,
   );
   const saved = JSON.parse(String(result.library));
-  broadcast(id, "library", saved);
+  await broadcastLibraryChange(id, change, async () => saved);
   res.json(saved);
 });
 api.get("/live", (req, res) => {
@@ -628,9 +716,11 @@ api.post("/comparisons", limit(24), async (req, res) =>
 api.get("/friends/search", limit(20), async (req, res) =>
   res.json(await searchFriend(member(res).id, req.query.name)),
 );
-api.post("/friends", limit(30), async (req, res) =>
-  res.json(await changeFriend(member(res), req.body)),
-);
+api.post("/friends", limit(30), async (req, res) => {
+  const result = await changeFriend(member(res), req.body);
+  invalidateStatsCache();
+  res.json(result);
+});
 api.get("/messages", async (req, res) =>
   res.json(await messages(member(res), req.query.with)),
 );
@@ -674,6 +764,7 @@ api.post("/admin", async (req, res) => {
       throw new HttpError(400, "Select a non-admin account.");
     if (input.disabled) {
       await query("DELETE FROM sessions WHERE user_id=?", input.id);
+      invalidateSession(undefined, input.id);
       revoke(input.id);
     }
   } else {

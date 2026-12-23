@@ -413,18 +413,26 @@ export function usePlayer({
       room.current.devices.length &&
       next.track.id
     ) {
+      const hasPeers = room.current.devices.length >= 2 || !!together.current.session;
       if (
         room.current.active === localId.current &&
         reported.current?.queue === next.queue &&
         reported.current?.order === next.order
       ) {
-        const state: Partial<Playback> = { ...next };
-        delete state.queue;
-        delete state.order;
-        if (reported.current.trail === next.trail) delete state.trail;
-        send({ type: "progress", state });
-      } else send({ type: "report", state: next });
-      reported.current = next;
+        // Only send periodic progress updates when another device or Jam is actually listening!
+        // Discrete state changes (play/pause/track/seek) always report immediately.
+        if (hasPeers || !tick) {
+          const state: Partial<Playback> = { ...next };
+          delete state.queue;
+          delete state.order;
+          if (reported.current.trail === next.trail) delete state.trail;
+          send({ type: "progress", state });
+          reported.current = next;
+        }
+      } else {
+        send({ type: "report", state: next });
+        reported.current = next;
+      }
     }
   }
   function player() {
@@ -807,7 +815,7 @@ export function usePlayer({
     }
     commit(
       next,
-      Date.now() - lastReport.current >= 2000 || next.counted !== old.counted,
+      Date.now() - lastReport.current >= 5000 || next.counted !== old.counted,
       next.track === old.track && next.counted === old.counted,
     );
     if (
@@ -1064,7 +1072,7 @@ export function usePlayer({
     ).join("");
     localId.current = id;
     setDevice(id);
-    const url = "/api/live?" + new URLSearchParams({ device: id, label: deviceName(id) });
+    const url = "/api/live?" + new URLSearchParams({ device: id, label: deviceName(id), patch: "1" });
     const mirror = (value: Playback) => {
       remoteClock.current = reconcile(
         value,
@@ -1142,7 +1150,7 @@ export function usePlayer({
         localStorage.removeItem("avren-local-owner");
         location.reload();
       });
-      for (const type of ["library", "message", "friends"]) {
+      for (const type of ["library", "library-patch", "message", "friends"]) {
         stream.addEventListener(type, (event) =>
           callbacks.current.receive(
             type,

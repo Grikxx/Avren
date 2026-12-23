@@ -28,7 +28,17 @@ function score(who: "me" | "peer") {
   ) END`;
 }
 
+const challengeCache = new Map<string, { at: number; data: unknown }>();
+const compareCache = new Map<string, { at: number; data: unknown }>();
+const STATS_CACHE_MS = 60_000;
+export function invalidateStatsCache() {
+  challengeCache.clear();
+  compareCache.clear();
+}
+
 export async function challenges(user: string) {
+  const cached = challengeCache.get(user);
+  if (cached && Date.now() - cached.at < STATS_CACHE_MS) return cached.data;
   const now = Date.now();
   const result = await query(
     `SELECT c.id, c.metric, c.started, c.sender=me.id AS sent, peer.name,
@@ -38,7 +48,7 @@ export async function challenges(user: string) {
      WHERE (c.sender=me.id OR c.recipient=me.id) AND peer.disabled=0
      ORDER BY c.started IS NULL DESC,sent,c.started DESC`, now, now, user,
   );
-  return result.rows.map(row => {
+  const data = result.rows.map(row => {
     const ends = row.started == null ? null : Number(row.started) + week;
     return {
       id: row.id, name: row.name, metric: row.metric, ends,
@@ -46,6 +56,9 @@ export async function challenges(user: string) {
       mine: row.mine, theirs: row.theirs,
     };
   });
+  if (challengeCache.size >= 256) challengeCache.delete(challengeCache.keys().next().value!);
+  challengeCache.set(user, { at: now, data });
+  return data;
 }
 
 export async function comparisons(user: string) {
@@ -62,6 +75,10 @@ export async function comparisons(user: string) {
 // A separate agreement exposes rolling totals, never event-level data.
 // Use UTC calendar days so the two columns cover the exact same interval.
 export async function compare(user: string, id: unknown) {
+  const parsedId = challengeId.parse(id);
+  const cacheKey = user + ":" + parsedId;
+  const cached = compareCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < STATS_CACHE_MS) return cached.data;
   const day = 86400000;
   const now = Date.now();
   const from = (Math.floor(now / day) - 29) * day;
@@ -77,11 +94,14 @@ export async function compare(user: string, id: unknown) {
      LEFT JOIN json_each(u.library,'$.listens') e ON json_extract(e.value,'$.at') BETWEEN ? AND ?
      WHERE c.id=? AND c.started IS NOT NULL AND (c.recipient=? OR c.sender=?) AND u.disabled=0
      GROUP BY u.id ORDER BY mine DESC`,
-    user,from,now,challengeId.parse(id),user,user,
+    user,from,now,parsedId,user,user,
   );
   if (result.rows.length !== 2) throw new HttpError(404, "Comparison unavailable.");
-  return { from, to: now, totals: result.rows.map(({ plays, songs, days, timed, seconds, completed, skipped }) =>
+  const data = { from, to: now, totals: result.rows.map(({ plays, songs, days, timed, seconds, completed, skipped }) =>
     ({ plays, songs, days, timed, seconds, completed, skipped })) };
+  if (compareCache.size >= 256) compareCache.delete(compareCache.keys().next().value!);
+  compareCache.set(cacheKey, { at: now, data });
+  return data;
 }
 
 export async function changeMatch(me: {id: string; name: string}, input: unknown, table: "challenges" | "comparisons") {
@@ -121,6 +141,7 @@ export async function changeMatch(me: {id: string; name: string}, input: unknown
     if (!row) throw new HttpError(404, "This invitation is no longer available.");
     peerId = String(row.sender === me.id ? row.recipient : row.sender);
   }
+  invalidateStatsCache();
   broadcast(me.id, "friends", {});
   broadcast(peerId, "friends", { challenge: data.action === "invite" ? me.name : undefined, comparing });
   return { ok: true };

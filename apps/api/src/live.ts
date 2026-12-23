@@ -6,6 +6,7 @@ interface Stream {
   id: string;
   label: string;
   session: string;
+  patch: boolean;
   response: Response;
 }
 interface Room {
@@ -23,6 +24,27 @@ function push(client: Stream, event: string, body: unknown) {
 }
 export function broadcast(user: string, event: string, body: unknown) {
   rooms.get(user)?.streams.forEach((s) => push(s, event, body));
+}
+export async function broadcastLibraryChange(
+  user: string,
+  patch: Record<string, unknown>,
+  loadFull: () => Promise<unknown>,
+) {
+  const room = rooms.get(user);
+  if (!room?.streams.size) return;
+  let full: unknown;
+  let loaded = false;
+  for (const s of room.streams.values()) {
+    if (s.patch) {
+      push(s, "library-patch", patch);
+    } else {
+      if (!loaded) {
+        full = await loadFull();
+        loaded = true;
+      }
+      push(s, "library", full);
+    }
+  }
 }
 function publish(user: string, room: Room) {
   broadcast(user, "live", {
@@ -43,7 +65,11 @@ export function revoke(user: string, session?: string) {
   });
 }
 const device = z.string().regex(/^[a-z0-9-]{12,64}$/i);
-const subscribe = z.object({ device, label: z.string().trim().min(1).max(45) });
+const subscribe = z.object({
+  device,
+  label: z.string().trim().min(1).max(45),
+  patch: z.enum(["1", "0"]).optional(),
+});
 export function connect(
   user: string,
   session: string,
@@ -51,7 +77,7 @@ export function connect(
   input: unknown,
   response: Response,
 ) {
-  const { device: id, label } = subscribe.parse(input);
+  const { device: id, label, patch } = subscribe.parse(input);
   const room: Room = rooms.get(user) ?? {
     streams: new Map(),
     active: "",
@@ -71,12 +97,13 @@ export function connect(
     "X-Accel-Buffering": "no",
   });
   response.write("retry: 1600\n\n");
-  const client = { id, label, session, response };
+  const client = { id, label, session, patch: patch === "1", response };
   room.streams.set(id, client);
   previous?.response.end();
   statusFor(user);
   publish(user, room);
-  const ping = setInterval(() => response.write(": connected\n\n"), 12000);
+  // 35s heartbeat stays well under Cloudflare/Render 100s idle timeout while cutting SSE frames ~66%.
+  const ping = setInterval(() => response.write(": connected\n\n"), 35000);
   const expiration = setTimeout(
     () => revoke(user, session),
     Math.max(1, expires - Date.now()),
