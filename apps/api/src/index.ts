@@ -619,6 +619,8 @@ const errors: ErrorRequestHandler = (error, _req, res, next) => {
     return res.status(409).json({ error: "Already exists." });
   console.error(
     "Request failed",
+    _req.method,
+    _req.path,
     error.name,
     error.code,
     String(error?.message ?? "").slice(0, 200),

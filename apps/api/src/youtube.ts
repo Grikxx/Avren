@@ -52,19 +52,28 @@ async function client() {
   if (!shared || expires < Date.now()) {
     expires = Date.now() + 2 * 60 * 60 * 1000;
     const next = import("youtubei.js")
-      .then(({ Innertube, Log, UniversalCache }) => {
+      .then(async ({ Innertube, Log, UniversalCache }) => {
         Log.setLevel(Log.Level.ERROR);
         const location = process.env.AVREN_YT_LOCATION?.trim() || undefined;
         const lang = process.env.AVREN_YT_LANG?.trim() || undefined;
-        return Innertube.create({
-          retrieve_player: false,
-          generate_session_locally: true,
-          cache: new UniversalCache(true),
-          ...(location ? { location } : {}),
-          ...(lang ? { lang } : {}),
-          fetch: (input, init) =>
-            fetch(input, { ...init, signal: AbortSignal.timeout(12000) }),
-        });
+        const timedFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+          fetch(input, { ...init, signal: AbortSignal.timeout(12000) });
+        try {
+          return await Innertube.create({
+            retrieve_player: false,
+            generate_session_locally: true,
+            cache: new UniversalCache(false),
+            ...(location ? { location } : {}),
+            ...(lang ? { lang } : {}),
+            fetch: timedFetch,
+          });
+        } catch (err) {
+          console.warn("Innertube local session failed, falling back:", err instanceof Error ? err.message : err);
+          return await Innertube.create({
+            retrieve_player: false,
+            fetch: timedFetch,
+          });
+        }
       })
       .catch((error) => {
         resetClient(next);
@@ -280,7 +289,11 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
       }
     }
     if (kind === "song") {
-      const saavnHits = await saavnSearch;
+      // Never let parallel fast-path matching stall search past 1.2s.
+      const saavnHits = await Promise.race([
+        saavnSearch,
+        new Promise<Awaited<typeof saavnSearch>>((resolve) => setTimeout(() => resolve([]), 1200)),
+      ]);
       if (saavnHits.length && rows.length) {
         const fastSet = new Set<string>();
         for (const r of rows as BasicSong[]) {
