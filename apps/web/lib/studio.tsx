@@ -220,7 +220,11 @@ function useStudioState(start: string) {
       localStorage.removeItem("avren-local-expires");
     }
     if (request !== loadId.current) return;
-    if (!data.user && !cached) closePhoneSearch();
+    if (!data.user && !cached) {
+      setPhoneSearch(false);
+      setQuery("");
+      setCategory("song");
+    }
     setDisconnected(offline);
     setOfflineOwner(cached);
     cache([]);

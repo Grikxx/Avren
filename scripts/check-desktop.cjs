@@ -147,11 +147,22 @@ async function run() {
     await button("Reload").click();
     await page.getByText("Library updated").waitFor();
     assert.equal(requests.filter(url => url === "/api/me").length, syncs + 1);
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
     await page.locator("footer .timeline").getByText("0:02").waitFor();
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
     await page.locator("footer [title=Pause]").click();
     await page.getByTitle("Options for Test recording").first().click();
     await page.getByTitle("Download song", { exact: true }).click();
     await page.getByText("Saved to Downloads").waitFor();
+    // A wake event should replace a silent SSE stream with the same device ID.
+    const streams = () => requests.filter(url => url.startsWith("/api/live?"));
+    const before = streams();
+    await page.waitForTimeout(1100);
+    await desktop.evaluate(({powerMonitor}) => powerMonitor.emit("resume"));
+    for(let n=0;n<40 && streams().length===before.length;n++) await page.waitForTimeout(50);
+    assert(streams().length > before.length);
+    assert.equal(streams().at(-1), before.at(-1));
+    console.log("Hidden playback advanced and desktop wake reconnected with the same device ID.");
     assert(!requests.some((path) => /^\/api\/(audio|quality)\//.test(path)));
     assert(requests.every((path) => path.startsWith("/api/")));
     console.log(

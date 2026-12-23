@@ -93,6 +93,7 @@ async function run() {
       expires:Date.now()+86400000,notice:"",
     }});
     if (path==="live") return r.continue();
+    if (path==="challenges" || path==="comparisons") return r.fulfill({json:[]});
     if (path==="library") return r.fulfill({json:Object.assign(library,data)});
     if (path==="lyrics") return r.fulfill({json:[{trackName:data.title,artistName:data.artist,duration:180,
       text:"[00:00.00] First line\n[00:06.00] Second line",synced:true}]});
@@ -182,8 +183,14 @@ async function run() {
     await button("Discover").tap();
     await shot("discover");
     const lookups=log.filter(s=>s==="related").length;
-    await button("Home").tap();
-    await button("Discover").tap();
+    const picks = await page.locator(".discovery .song-list .labels b").allTextContents();
+    assert(picks.length > 0);
+    for (let i=0; i<3; i++) {
+      await button("Home").tap();
+      await button("Discover").tap();
+      await page.waitForTimeout(180);
+      assert.deepEqual(await page.locator(".discovery .song-list .labels b").allTextContents(),picks);
+    }
     assert.equal(log.filter(s=>s==="related").length,lookups);
     await swipe(285,220,-158,1);
     await page.getByRole("heading",{name:"Your library"}).waitFor();
