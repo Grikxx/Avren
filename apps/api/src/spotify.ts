@@ -2,8 +2,7 @@ import { z } from "zod";
 import { HttpError } from "./db";
 import { search } from "./youtube";
 import { publicPlaylist } from "./spotify-public";
-import { matchSaavnTrack } from "./jiosaavn";
-import { saveTrackMeta } from "./metadata-graph";
+import { premapTrackPipeline } from "./import-pipeline";
 
 const spotifyId = z
   .string()
@@ -385,17 +384,10 @@ export async function matchSongs(input: unknown, signal: AbortSignal) {
                   ? await trackCredit(entry.spotifyTrack, signal)
                   : entry;
               signal.throwIfAborted();
-              // Prefer JioSaavn first for fast 320kbps resolution & cleaner metadata,
-              // keeping the matched YouTube ID as canonical Track.id for sync/sharing.
-              const saavnPromise = matchSaavnTrack(
-                { title: song.title, artist: song.artist, duration: song.duration },
-                AbortSignal.any([signal, AbortSignal.timeout(3500)]),
-              ).catch(() => undefined);
               const query = song.title + " " + song.artist;
               const rows = (await search(query)).filter(
                 (row) => "duration" in row,
               );
-              const saavnMatch = await saavnPromise;
               let ranked = rankSongs(song, rows);
               const shorter =
                 shortTitle(song.title) + " " + leadArtist(song.artist);
@@ -408,23 +400,18 @@ export async function matchSongs(input: unknown, signal: AbortSignal) {
                 ranked = rankSongs(song, [...pool.values()]);
               }
               const chosen = ranked.choices[0];
-              if (chosen && saavnMatch) {
-                void saveTrackMeta(
-                  {
-                    id: chosen.id,
-                    saavnId: saavnMatch.saavnId,
-                    year: saavnMatch.track.year ? Number(saavnMatch.track.year) : undefined,
-                    tags: [],
-                  },
-                  song.title,
-                  song.artist,
-                  saavnMatch.track.duration || song.duration,
-                );
-              }
+              // Follow the full Architecture 4 pipeline on import:
+              // L3 JioSaavn -> L4 Audius -> L6 Archive -> L9 YouTube.
+              const preferredSource = chosen
+                ? await premapTrackPipeline(
+                    { id: chosen.id, title: song.title, artist: song.artist, duration: song.duration || chosen.duration },
+                    signal,
+                  ).catch(() => "youtube" as const)
+                : "youtube";
               return {
                 credit: song,
                 ...ranked,
-                preferredSource: saavnMatch ? "saavn" : "youtube",
+                preferredSource,
               };
             } catch {
               return { choices: [], matched: false, failed: true };
