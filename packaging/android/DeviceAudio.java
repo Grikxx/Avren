@@ -534,6 +534,7 @@ final class DeviceAudio {
         String dur = uri.getQueryParameter("duration");
         if (dur != null) duration = Math.max(0, Integer.parseInt(dur));
       } catch (NumberFormatException ignored) {}
+      boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_");
       boolean allowSaavn = !"webm".equals(format)
         && (skip == null || !skip.contains("saavn"))
         && title != null && !title.isEmpty()
@@ -541,7 +542,7 @@ final class DeviceAudio {
       boolean allowAudius = !"webm".equals(format)
         && (skip == null || !skip.contains("audius"))
         && title != null && !title.isEmpty();
-      boolean allowPiped = skip == null || !skip.contains("piped");
+      boolean allowPiped = !synthetic && (skip == null || !skip.contains("piped"));
 
       List<Source> list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
       if (uri.getPath().startsWith("/__avren/quality/")) {

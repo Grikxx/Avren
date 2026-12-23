@@ -63,7 +63,7 @@ final class PlayerHost {
       PlaybackService.update(context, this, state);
     } catch (org.json.JSONException ignored) {}
   }
-  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://c.saavncdn.com https://c.sop.saavncdn.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
   void openPlayer() {
     // Read the entry document directly from the APK. The base origin lets
     // same-origin fetch, EventSource and audio use the API's HttpOnly cookie.

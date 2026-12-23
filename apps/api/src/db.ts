@@ -158,7 +158,7 @@ export const name = z
   .regex(/^[a-zA-Z0-9_]{3,24}$/);
 export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 export const artworkUrl = z.string().max(2048).regex(
- /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/,
+ /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\/[A-Za-z0-9_.~%=&?+/-]+)$/,
 );
 export const playlistCover = z.string().max(240000).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/);
 const channelId = z.string().regex(/^UC[\w-]{22}$/);

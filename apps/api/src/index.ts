@@ -54,6 +54,7 @@ import {
   search,
   category,
 } from "./youtube";
+import { searchMesh } from "./search-mesh";
 
 export const app = express();
 const api = express.Router();
@@ -83,6 +84,10 @@ app.use(
           "https://lh3.googleusercontent.com",
           "https://yt3.googleusercontent.com",
           "https://yt3.ggpht.com",
+          "https://c.saavncdn.com",
+          "https://c.sop.saavncdn.com",
+          "https://cdn-images.dzcdn.net",
+          "https://e-cdns-images.dzcdn.net",
         ],
         "frame-src": ["'none'"],
         "script-src": ["'self'", "'unsafe-inline'"],
@@ -459,7 +464,7 @@ api.post("/search", limit(45), async (req, res) => {
     })
     .parse(req.body);
   if (data.id) return res.json(await byId(data.id));
-  return res.json(await search(data.query, data.kind));
+  return res.json(await searchMesh(data.query, data.kind ?? "song", search));
 });
 api.post("/artist", limit(20), async (req, res) => {
   res.json(

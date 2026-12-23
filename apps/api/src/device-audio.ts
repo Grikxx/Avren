@@ -6,6 +6,7 @@ import { isTrustedSaavnUrl, matchSaavnTrack } from "./jiosaavn";
 import { isTrustedAudiusUrl, matchAudiusTrack } from "./audius";
 import { isTrustedArchiveUrl, matchArchiveTrack } from "./archive";
 import { resolvePiped } from "./piped";
+import { isSyntheticId } from "./search-mesh";
 import { getFastPath, rememberFastPath, runHedgedRace, type MeshStage, type RaceContender } from "./mesh-router";
 import { recordFailure, recordSuccess } from "./provider-health";
 
@@ -130,6 +131,7 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
 // Architecture 4 Staggered Hedged Race (L2 fast-path -> L3 Saavn -> L4 Audius -> L7 Piped -> L9 yt-dlp -> L6 Archive).
 async function resolveAudio(binary: string, id: string, format: unknown, hint?: TrackHint): Promise<Source[]> {
   const skip = new Set((hint?.skipSources ?? []).map((s) => s.toLowerCase()));
+  const synthetic = isSyntheticId(id);
   const hasMeta = !!hint?.title?.trim() && !!hint?.artist?.trim();
   const wantStrictExt = format === "webm" || format === "flac";
   const last = getFastPath(id);
@@ -142,7 +144,7 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
   if (!wantStrictExt && query && !skip.has("saavn")) {
     contenders.push({
       stage: "saavn",
-      delayMs: last?.winner === "saavn" ? 0 : 0,
+      delayMs: 0,
       run: async (sig) => {
         const hit = await matchSaavnTrack(query, sig).catch(() => undefined);
         if (!hit?.sources.length) return;
@@ -157,7 +159,7 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
   if (!wantStrictExt && query && !skip.has("audius")) {
     contenders.push({
       stage: "audius",
-      delayMs: last?.winner === "audius" ? 0 : 220,
+      delayMs: last?.winner === "audius" || synthetic ? 120 : 220,
       run: async (sig) => {
         const hit = await matchAudiusTrack(query, sig).catch(() => undefined);
         if (!hit?.sources.length) return;
@@ -167,7 +169,7 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
     });
   }
 
-  if (!skip.has("piped")) {
+  if (!synthetic && !skip.has("piped")) {
     contenders.push({
       stage: "piped",
       delayMs: last?.winner === "piped" ? 0 : 320,
@@ -182,7 +184,7 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
     });
   }
 
-  if (!skip.has("youtube")) {
+  if (!synthetic && !skip.has("youtube")) {
     contenders.push({
       stage: "youtube",
       delayMs: last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : 550,
@@ -193,7 +195,7 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
   if (!wantStrictExt && query && !skip.has("archive")) {
     contenders.push({
       stage: "archive",
-      delayMs: last?.winner === "archive" ? 0 : 850,
+      delayMs: last?.winner === "archive" || synthetic ? 350 : 850,
       run: async (sig) => {
         const hit = await matchArchiveTrack(query, sig).catch(() => undefined);
         if (!hit?.sources.length) return;

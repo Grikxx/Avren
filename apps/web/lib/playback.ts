@@ -139,7 +139,7 @@ export function restore(
           typeof song.artist !== "string" ||
           !Number.isFinite(song.duration) ||
           song.duration < 0 ||
-          !/^(?:\/art\/[\w-]+\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/.test(
+          !/^(?:\/art\/[\w-]+\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\/[A-Za-z0-9_.~%=&?+/-]+)$/.test(
             song.coverUrl,
           )
         )

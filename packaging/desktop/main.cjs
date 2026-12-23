@@ -19,6 +19,10 @@ const art = [
   "lh3.googleusercontent.com",
   "yt3.googleusercontent.com",
   "yt3.ggpht.com",
+  "c.saavncdn.com",
+  "c.sop.saavncdn.com",
+  "cdn-images.dzcdn.net",
+  "e-cdns-images.dzcdn.net",
 ];
 const types = {
   ".html": "text/html; charset=utf-8",
