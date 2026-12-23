@@ -22,6 +22,7 @@ import {
   Radio, Sparkles,
 } from "lucide-react";
 import { isLocal } from "@/lib/local-audio";
+import { browserBridge } from "@/lib/audio-cache";
 import { useStudio } from "@/lib/studio";
 import { time } from "@/lib/catalog";
 import {Artwork,RecordDisc} from "./artwork";
@@ -170,7 +171,14 @@ export function Recovery() {
   if (!music.problem || music.remote) return null;
   return (
     <div role="alert" className="recovery compact">
-      <span>{music.problem}</span>
+      <span>
+        {music.problem}
+        {!isLocal(track) && browserBridge() && (
+          <> For browser playback, open the signed-in desktop app and allow local network access.{" "}
+            <a href="https://github.com/Grikxx/Avren/releases/tag/v1.0.0" target="_blank" rel="noreferrer">Get Avren</a>
+          </>
+        )}
+      </span>
       <button onClick={() => music.apply({ playing: true })}>Retry</button>
       {music.state.queue.length > 1 && (
         <button onClick={() => music.step(1)}>Skip</button>

@@ -996,6 +996,7 @@ export function usePlayer({
     return () => clearTimeout(timer);
   }, [remote, state.sleep, notify]);
   useEffect(() => {
+    if (!ready) return;
     function key(e: KeyboardEvent) {
       if (
         e.altKey ||

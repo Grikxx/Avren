@@ -1,9 +1,16 @@
 const { app, BrowserWindow, session, shell, Menu } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
-const setup = pathToFileURL(path.join(__dirname, "setup.html")).href;
-const offline = "https://offline.avren.invalid";
+// Chromium only sees the on-device player. Only the API bridge below uses
+// the account server, including its persistent HttpOnly cookie jar.
+const local = "https://player.avren.invalid";
+const media = require("./media.cjs");
+const origins = require(
+  app.isPackaged
+    ? path.join(process.resourcesPath, "origins.json")
+    : "../../apps/web/lib/origins.json",
+);
+const { api } = origins;
 const root = app.isPackaged
   ? path.join(process.resourcesPath, "player")
   : path.resolve(__dirname, "../../apps/web/out");
@@ -29,30 +36,7 @@ const policy =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: " +
   art.map((name) => "https://" + name).join(" ") +
   "; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
-function parse(address) {
-  try {
-    const url = new URL(address);
-    if (
-      url.username ||
-      url.password ||
-      url.pathname !== "/" ||
-      url.search ||
-      url.hash
-    )
-      return;
-    if (
-      url.protocol === "https:" ||
-      (url.protocol === "http:" &&
-        ["127.0.0.1", "localhost"].includes(url.hostname))
-    )
-      return url.origin;
-  } catch {}
-}
 app.whenReady().then(async () => {
-  const config = path.join(app.getPath("userData"), "server.txt");
-  let server =
-    (fs.existsSync(config) && parse(fs.readFileSync(config, "utf8"))) ||
-    offline;
   const player = session.defaultSession;
   await player.clearStorageData({
     storages: ["serviceworkers", "cachestorage"],
@@ -62,8 +46,8 @@ app.whenReady().then(async () => {
   player.on("will-download", (event, item, contents) => {
     if (
       !contents ||
-      new URL(contents.getURL()).origin !== server ||
-      !item.getURL().startsWith("blob:" + server + "/") ||
+      new URL(contents.getURL()).origin !== local ||
+      !item.getURL().startsWith("blob:" + local + "/") ||
       !/\.(json|lrc|csv)$/i.test(item.getFilename()) ||
       !["application/json", "text/plain", "text/csv"].includes(
         item.getMimeType(),
@@ -72,12 +56,16 @@ app.whenReady().then(async () => {
       event.preventDefault();
   });
 
-  // Keep the configured origin for cookies, IndexedDB and SSE. No HTML,
-  // styles or executable code can fall through to a remote web server.
+  const authorized = async () =>
+    (await player.cookies.get({ url: api, name: "__Host-avren" })).some(
+      (cookie) => cookie.httpOnly && cookie.secure,
+    );
+  media.listen(origins, authorized);
+  // Never fetch a document, script, or stylesheet from the network.
   for (const scheme of ["https", "http"])
     player.protocol.handle(scheme, async (request) => {
       const url = new URL(request.url);
-      if (url.origin !== server) {
+      if (url.origin !== local) {
         if (
           url.protocol === "https:" &&
           art.includes(url.hostname) &&
@@ -90,14 +78,36 @@ app.whenReady().then(async () => {
           });
         return new Response(null, { status: 403 });
       }
+      if (url.pathname.startsWith("/__avren/"))
+        return media.audio(
+          url,
+          request.method,
+          request.headers.get("range") || undefined,
+          request.signal,
+          authorized,
+        );
       if (url.pathname.startsWith("/api/")) {
-        if (server === offline)
-          return Response.json(
-            { error: "Connect an Avren server in Settings." },
-            { status: 503 },
-          );
+        if (
+          !["GET", "HEAD", "POST"].includes(request.method) ||
+          request.destination === "document" ||
+          request.destination === "script"
+        )
+          return new Response(null, { status: 403 });
         try {
-          return await player.fetch(request, {
+          const headers = new Headers();
+          for (const key of ["content-type", "x-avren", "range", "accept"]) {
+            const value = request.headers.get(key);
+            if (value) headers.set(key, value);
+          }
+          return await player.fetch(api + url.pathname + url.search, {
+            method: request.method,
+            headers,
+            body:
+              request.method === "POST"
+                ? await request.arrayBuffer()
+                : undefined,
+            signal: request.signal,
+            cache: "no-store",
             bypassCustomProtocolHandlers: true,
             redirect: "error",
             credentials: "include",
@@ -151,26 +161,8 @@ app.whenReady().then(async () => {
     },
   });
   const web = win.webContents;
-  web.setUserAgent(web.getUserAgent() + " AvrenLocal/1");
-  const showSetup = () => win.loadURL(setup);
-  const visit = () => win.loadURL(server + "/");
-  web.on("will-navigate", (event, address) => {
-    const url = new URL(address);
-    event.preventDefault();
-    if (url.origin === server && url.pathname === "/__avren/connect")
-      return void showSetup();
-    if (web.getURL() === setup && url.protocol === "avren:") {
-      if (url.host === "back") return void visit();
-      if (url.host === "connect") {
-        const origin = parse(url.searchParams.get("address"));
-        if (origin) {
-          server = origin;
-          fs.writeFileSync(config, server);
-          void visit();
-        }
-      }
-    }
-  });
+  web.setUserAgent(web.getUserAgent() + " AvrenLocal/2");
+  web.on("will-navigate", (event) => event.preventDefault());
   web.on("will-redirect", (event) => event.preventDefault());
   web.setWindowOpenHandler(({ url }) => {
     const target = new URL(url);
@@ -186,11 +178,6 @@ app.whenReady().then(async () => {
       {
         label: "Avren",
         submenu: [
-          {
-            label: "Change server",
-            accelerator: "CmdOrCtrl+Shift+S",
-            click: showSetup,
-          },
           { role: "reload" },
           { role: "togglefullscreen" },
           { role: "quit" },
@@ -199,6 +186,6 @@ app.whenReady().then(async () => {
       { role: "editMenu" },
     ]),
   );
-  await visit();
+  await win.loadURL(local + "/");
 });
 app.on("window-all-closed", () => app.quit());

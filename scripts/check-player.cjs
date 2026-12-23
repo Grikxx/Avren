@@ -56,7 +56,8 @@ const foot = (page) => page.locator("footer");
 const dialog = (page) => page.locator("dialog");
 const bar = (page) => foot(page).locator(".timeline time").first();
 
-async function client(browser, url, width = 1280, serviceWorkers = "block") {
+let profile = 0;
+async function client(browser, url, width = 1280, serviceWorkers = "block", signedOut = false) {
   const page = await browser.newPage({
     viewport: { width, height: 840 },
     serviceWorkers,
@@ -161,7 +162,12 @@ async function client(browser, url, width = 1280, serviceWorkers = "block") {
     });
   });
   await page.goto(url + "/#library", { waitUntil: "domcontentloaded" });
-  await button(page, "Import playlist").waitFor();
+  await page.getByRole("heading", {name:"Sign in to Avren"}).waitFor();
+  assert.equal(await page.locator(".workspace, footer, .side").count(), 0);
+  if (!signedOut) {
+    await signIn(page, true, "profile_" + ++profile, false);
+    await button(page, "Import playlist").waitFor();
+  }
   return { page, log };
 }
 
@@ -209,7 +215,7 @@ async function playback(page, log) {
   await title(foot(page), "Pause").click();
   assert.equal(
     await page.evaluate(
-      () => JSON.parse(localStorage.getItem("avren-guest")).listens.length,
+      () => JSON.parse(localStorage.getItem("avren-library-" + localStorage.getItem("avren-local-owner"))).listens.length,
     ),
     1,
   );
@@ -273,7 +279,7 @@ async function playback(page, log) {
   await title(dialog(page), "Play").waitFor();
   assert.deepEqual(
     await page.evaluate(() =>
-      JSON.parse(localStorage.getItem("avren-guest")).listens.map(
+      JSON.parse(localStorage.getItem("avren-library-" + localStorage.getItem("avren-local-owner"))).listens.map(
         (t) => t.feedback,
       ),
     ),
@@ -397,7 +403,7 @@ async function singleLink(page) {
   await page.reload({ waitUntil: "domcontentloaded" });
   const saved = () =>
     page.evaluate(
-      () => JSON.parse(localStorage.getItem("avren-guest")).playlists[0],
+      () => JSON.parse(localStorage.getItem("avren-library-" + localStorage.getItem("avren-local-owner"))).playlists[0],
     );
   const first = await saved();
   assert.equal(first.tracks.length, 221);
@@ -565,7 +571,7 @@ async function suggestions(page, log) {
   assert.equal(
     await page.evaluate(
       () =>
-        JSON.parse(localStorage.getItem("avren-guest")).listens[1]?.feedback,
+        JSON.parse(localStorage.getItem("avren-library-" + localStorage.getItem("avren-local-owner"))).listens[1]?.feedback,
     ),
     "skipped",
   );
@@ -714,7 +720,7 @@ async function lyricsFallback(page, log) {
   assert.equal(await page.getByLabel("Lyrics text").inputValue(), "");
   assert.equal(log.filter((url) => url.endsWith("/lyrics/youtube")).length, 2);
   assert.equal(
-    await page.evaluate(() => localStorage.getItem("avren-lyric-cache-guest")),
+    await page.evaluate(() => localStorage.getItem("avren-lyric-cache-" + localStorage.getItem("avren-local-owner"))),
     null,
   );
   assert.equal(
@@ -725,12 +731,20 @@ async function lyricsFallback(page, log) {
   await title(foot(page), "Pause").click();
 }
 
-async function signIn(p, register, name = "listener") {
-  await button(p, "Sign in").click();
+async function signIn(p, register, name = "listener", devices = true) {
   if (register) await button(p, "Create an account").click();
   await p.getByLabel("Username").fill(name);
   await p.getByLabel("Password").fill("test listener pass");
-  await dialog(p).locator(".primary").click();
+  const submit = p.locator(".signin .primary");
+  const response = p.waitForResponse(r=>r.url().endsWith(register ? "/api/register" : "/api/login"));
+  await submit.click();
+  const result = await response;
+  if (result.status() === 429) {
+    await p.waitForTimeout((Number(result.headers()["retry-after"]) + 1) * 1000);
+    await submit.click();
+  } else assert.equal(result.status(), 200);
+  await p.locator(".workspace").waitFor();
+  if (!devices) return;
   await title(p, "Account settings").waitFor();
   await title(p, "Devices").click();
   await dialog(p).getByText("This device", { exact: false }).waitFor();
@@ -738,8 +752,8 @@ async function signIn(p, register, name = "listener") {
 }
 
 async function devices(browser, url) {
-  const { page: a } = await client(browser, url);
-  const { page: b } = await client(browser, url);
+  const { page: a } = await client(browser, url, 1280, "block", true);
+  const { page: b } = await client(browser, url, 1280, "block", true);
   await signIn(a, true);
   await signIn(b, false);
   await button(a, "Search").click();
@@ -913,8 +927,8 @@ async function newMixes(browser,url) {
 }
 
 async function friendsAndJam(browser, url) {
-  const { page: host } = await client(browser, url);
-  const { page: guest } = await client(browser, url);
+  const { page: host } = await client(browser, url, 1280, "block", true);
+  const { page: guest } = await client(browser, url, 1280, "block", true);
   await signIn(host, true, "host_avren");
   await signIn(guest, true, "guest_avren");
   await guest.setViewportSize({ width: 390, height: 844 });
@@ -970,8 +984,9 @@ async function friendsAndJam(browser, url) {
   await title(host, "Share queue").click();
   await button(host, "Create link").click();
   const link = await host.getByLabel("Share link").inputValue();
-  const outside = await client(browser, url);
+  const outside = await client(browser, url, 1280, "block", true);
   await outside.page.goto(link);
+  await signIn(outside.page, true, "shared_avren", false);
   await button(outside.page, "Save to library").waitFor();
   await button(host, "Send to a friend").click();
   await host.locator(".contacts .avatar").click();
@@ -1029,7 +1044,7 @@ async function automaticQuality(browser, url) {
 }
 
 async function downloads(browser, url) {
-  const { page, log } = await client(browser, url, 1280, "allow");
+  const { page, log } = await client(browser, url, 1280, "allow", true);
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await signIn(page, true, "offline_avren");
   await button(page, "Settings").click();
@@ -1083,7 +1098,12 @@ async function downloads(browser, url) {
   await title(page, "Account settings").waitFor();
   await title(page, "Account settings").click();
   await button(page, "Sign out").click();
-  await page.getByText("Choose Download song", { exact: false }).waitFor();
+  await page.getByRole("heading", {name:"Sign in to Avren"}).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("avren-local-owner")), null);
+  await page.context().setOffline(true);
+  await page.reload({waitUntil:"domcontentloaded"});
+  await page.getByRole("heading", {name:"Sign in to Avren"}).waitFor();
+  assert.equal(await page.locator(".workspace, footer").count(), 0);
   await page.close();
 }
 
@@ -1121,10 +1141,12 @@ async function studio(browser, url) {
     const item=r.request().postDataJSON().source===ep.id?ep:podcast;
     return r.fulfill({json:{name:item.title,kind:item.kind,source:item.id,tracks:songs}});
   });
-  await page.evaluate(({tracks,list})=>localStorage.setItem("avren-guest",JSON.stringify({
+  const seeded = await page.request.post(url+"/api/library", {
+    headers: {"X-Avren":"1"}, data: {
     likes:[],history:[],playlists:[{id:list,name:"Late hours",tracks}],
     listens:[{...tracks[0],at:Date.now()}],
-  })), {tracks,list});
+  }});
+  assert.equal(seeded.status(),200);
   await page.reload({waitUntil:"domcontentloaded"});
   await main.getByText("Late hours", {exact:true}).click();
   await heading("Late hours");

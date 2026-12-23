@@ -144,7 +144,8 @@ function useStudioState(start: string) {
   const searchBox = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
   const { user, library } = account;
-  const owner = user?.id || offlineOwner || "guest";
+  const owner = user?.id || offlineOwner;
+  const unlocked = ready && !!owner;
   const notify = useCallback((s: string) => {
     clearTimeout(toastId.current);
     setUndo(undefined);
@@ -177,35 +178,36 @@ function useStudioState(start: string) {
   async function load(data: Account, offline = false) {
     const request = ++loadId.current;
     const key = "avren-local-owner";
-    setDisconnected(offline);
-    if (offline) setOfflineOwner(localStorage.getItem(key) || "");
-    else {
-      setOfflineOwner("");
-      if (data.user) localStorage.setItem(key, data.user.id);
-      else localStorage.removeItem(key);
-    }
-    if (!data.user) {
-      try {
-        data.library =
-          JSON.parse(
-            (await readRecord(
-              offline && localStorage.getItem(key)
-                ? "avren-library-" + localStorage.getItem(key)
-                : "avren-guest",
-            )) || "null",
-          ) || emptyLibrary;
-      } catch {
-        data.library = emptyLibrary;
+    let cached = "";
+    if (data.user) {
+      localStorage.setItem("avren-local-expires", String(data.expires ?? 0));
+      localStorage.setItem(key, data.user.id);
+    } else if (offline && Number(localStorage.getItem("avren-local-expires")) > Date.now()) {
+      const id = localStorage.getItem(key);
+      if (id && /^[\w-]{43}$/.test(id)) {
+        try {
+          const snapshot = await readRecord("avren-library-" + id);
+          if (snapshot && localStorage.getItem(key) === id) {
+            data.library = JSON.parse(snapshot);
+            cached = id;
+          }
+        } catch {
+          /* A broken or missing snapshot requires an online sign-in. */
+        }
       }
+    } else {
+      localStorage.removeItem(key);
+      localStorage.removeItem("avren-local-expires");
     }
     if (request !== loadId.current) return;
+    setDisconnected(offline);
+    setOfflineOwner(cached);
     cache([]);
     setIncoming(null);
     setUnread(false);
     setSharing(null);
     setShareItem(null);
-    const id =
-      data.user?.id || (offline && localStorage.getItem(key)) || "guest";
+    const id = data.user?.id || cached;
     pauseHistory(localStorage.getItem("avren-private-" + id) === "true");
     try {
       const items = JSON.parse(
@@ -230,7 +232,7 @@ function useStudioState(start: string) {
     const remember=()=>{entry.top=el.scrollTop;};
     el.addEventListener("scroll",remember);
     return ()=>el.removeEventListener("scroll",remember);
-  },[page]);
+  },[page, unlocked]);
   useEffect(()=>{
     const visit=visits.current[cursor.current];
     if(visit && visit.view===page){
@@ -253,7 +255,7 @@ function useStudioState(start: string) {
     el.addEventListener("wheel",stop);
     el.addEventListener("touchstart",stop);
     return ()=>{clearTimeout(timer);stop();el.removeEventListener("wheel",stop);el.removeEventListener("touchstart",stop);};
-  },[page]);
+  },[page, unlocked]);
   useEffect(() => {
     if (
       process.env.NODE_ENV === "production" &&
@@ -337,7 +339,9 @@ function useStudioState(start: string) {
     api<Account>(
       "me",
       undefined,
-      AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]),
+      AbortSignal.any([abort.signal, AbortSignal.timeout(
+        localStorage.getItem("avren-local-owner") ? 1500 : 3500,
+      )]),
     )
       .then((data) => {
         if (!abort.signal.aborted && loadId.current === version)
@@ -363,6 +367,26 @@ function useStudioState(start: string) {
     };
   }, [start, notify]);
   useEffect(() => {
+    if (!unlocked) return;
+    const lock = () => {
+      localStorage.removeItem("avren-local-owner");
+      location.reload();
+    };
+    const changed = (event: StorageEvent) => {
+      if (event.key === "avren-local-owner" && event.newValue !== owner)
+        location.reload();
+    };
+    const expiry = Number(localStorage.getItem("avren-local-expires"));
+    const timer = offlineOwner ? setTimeout(lock, Math.max(0, expiry - Date.now())) : undefined;
+    window.addEventListener("avren-session-ended", lock);
+    window.addEventListener("storage", changed);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("avren-session-ended", lock);
+      window.removeEventListener("storage", changed);
+    };
+  }, [unlocked, owner, offlineOwner]);
+  useEffect(() => {
     if (user)
       void writeRecord(
         "avren-library-" + user.id,
@@ -370,60 +394,62 @@ function useStudioState(start: string) {
       ).catch(() => {});
   }, [user, library]);
   useEffect(() => {
-    if (!disconnected || location.hostname === "offline.avren.invalid") return;
+    if (!disconnected) return;
     const abort = new AbortController();
+    let busy = false;
     const connect = async () => {
+      if (busy) return;
+      busy = true;
       const version = loadId.current;
       try {
         const data = await api<Account>(
           "me",
           undefined,
-          AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
+          AbortSignal.any([abort.signal, AbortSignal.timeout(75000)]),
         );
-        if (!abort.signal.aborted && loadId.current === version)
+        if (!abort.signal.aborted && loadId.current === version) {
+          if (offlineOwner && data.user?.id !== offlineOwner) {
+            localStorage.removeItem("avren-local-owner");
+            location.reload();
+            return;
+          }
           await load(data);
+        }
       } catch {
         /* Keep local playback available. */
+      } finally {
+        busy = false;
       }
     };
     const timer = setInterval(() => {
       if (navigator.onLine) void connect();
     }, 20000);
+    if (navigator.onLine) void connect();
     window.addEventListener("online", connect);
     return () => {
       abort.abort();
       clearInterval(timer);
       window.removeEventListener("online", connect);
     };
-  }, [disconnected]);
+  }, [disconnected, offlineOwner]);
   async function update(next: Library) {
-    if (offlineOwner) {
+    if (!user) {
       notify("Reconnect to edit your synced library.");
       return false;
     }
-    if (!user) {
-      try {
-        await writeRecord("avren-guest", JSON.stringify(next));
-      } catch {
-        notify("Storage is full.");
-        return false;
-      }
-      setAccount((old) => (old.user ? old : { ...old, library: next }));
-    } else {
-      const changes = Object.fromEntries(
-        Object.entries(next).filter(
-          ([key, value]) => value !== library[key as keyof Library],
-        ),
+    const changes = Object.fromEntries(
+      Object.entries(next).filter(
+        ([key, value]) => value !== library[key as keyof Library],
+      ),
+    );
+    try {
+      const saved = await api<Library>("library", changes);
+      setAccount((old) =>
+        old.user?.id === user.id ? { ...old, library: saved } : old,
       );
-      try {
-        const saved = await api<Library>("library", changes);
-        setAccount((old) =>
-          old.user?.id === user.id ? { ...old, library: saved } : old,
-        );
-      } catch (err) {
-        notify(message(err));
-        return false;
-      }
+    } catch (err) {
+      notify(message(err));
+      return false;
     }
     return true;
   }
@@ -541,12 +567,10 @@ function useStudioState(start: string) {
     | undefined
   >(undefined);
   useEffect(() => {
-    // A warm deck can begin before React has rendered the previous completion.
-    if (!user && pending.current?.listens === library.listens)
-      pending.current = undefined;
-  }, [user, library.listens]);
+    pending.current = undefined;
+  }, [owner]);
   function record(t: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback">) {
-    if (incognito || offlineOwner) return;
+    if (incognito || !user) return;
     const generation = loadId.current;
     const previous =
       pending.current?.generation === generation ? pending.current : undefined;
@@ -572,8 +596,8 @@ function useStudioState(start: string) {
       generation === loadId.current && update({ ...library, listens, history });
     const saved = (previous?.saved ?? Promise.resolve(true)).then(save);
     pending.current = { generation, history, listens, saved };
-    void saved.then((success) => {
-      if ((user || !success) && pending.current?.saved === saved)
+    void saved.then(() => {
+      if (pending.current?.saved === saved)
         pending.current = undefined;
     });
   }
@@ -602,18 +626,18 @@ function useStudioState(start: string) {
     if (event === "expired")
       api<Account>("me")
         .then((data) => {
-          if (!data.user) location.reload();
+          if (!data.user) window.dispatchEvent(new Event("avren-session-ended"));
         })
         .catch(() => notify("Connection lost"));
   }
-  const downloads = useDownloads(owner, ready, notify);
+  const downloads = useDownloads(owner, unlocked, notify);
   const music = usePlayer({
     userId: user?.id,
     username: user?.name,
     fileOwner: owner,
     library,
     candidates,
-    ready,
+    ready: unlocked,
     incognito,
     frequent: (id) => library.listens?.some((t) => t.id === id) ?? false,
     remember: record,
@@ -660,6 +684,7 @@ function useStudioState(start: string) {
   return {
     owner,
     ready,
+    disconnected,
     recent,
     logSearch,
     clearSearch,

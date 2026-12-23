@@ -1,0 +1,5 @@
+{
+  "api": "https://avren-api.onrender.com",
+  "web": "https://playavren.vercel.app",
+  "bridge": "http://127.0.0.1:47643"
+}

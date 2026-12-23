@@ -1,6 +1,7 @@
 import {
   audioURL,
   automatic,
+  browserBridge,
   cachedAudio,
   dataSaver,
   fetchAudio,
@@ -61,6 +62,7 @@ class Deck {
   private readings = 0;
   private samples = new Float32Array(2048);
   constructor(ctx: AudioContext, output: AudioNode) {
+    if (browserBridge()) this.audio.crossOrigin = "anonymous";
     this.analyser = ctx.createAnalyser();
     this.level = ctx.createGain();
     this.fade = ctx.createGain();
@@ -314,8 +316,17 @@ export class AudioEngine {
     }
   }
   private waiting(value: boolean) {
-    clearTimeout(this.watchdog);
-    if (value) this.watchdog = window.setTimeout(() => this.recover(), 35000);
+    // Repeated waiting events and container retries share one deadline.
+    // Otherwise a server that never sends audio can reset the timer forever.
+    if (!value) {
+      clearTimeout(this.watchdog);
+      this.watchdog = undefined;
+    } else if (this.watchdog === undefined) {
+      this.watchdog = window.setTimeout(() => {
+        this.stop();
+        this.onError();
+      }, 18000);
+    }
     this.buffering(value);
   }
   private recover() {
@@ -337,10 +348,7 @@ export class AudioEngine {
       this.waiting(true);
       deck.format =
         webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
-      deck.audio.src =
-        "/api/audio/" +
-        encodeURIComponent(id) +
-        (deck.format === "best" ? "?format=webm" : "?format=m4a");
+      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a");
       if (position > 0) deck.audio.currentTime = position;
       deck.audio.playbackRate = this.speed;
       const token = this.generation;
@@ -529,6 +537,8 @@ export class AudioEngine {
       this.upgraded = false;
       this.quiet = 0;
       this.alt = false;
+      clearTimeout(this.watchdog);
+      this.watchdog = undefined;
       this.waiting(state.playing);
       if (
         !force &&
@@ -566,6 +576,7 @@ export class AudioEngine {
       this.waiting(false);
       return;
     }
+    if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(true);
     try {
       await audio.play();
     } catch (e) {

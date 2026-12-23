@@ -4,11 +4,12 @@
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "main": "main.cjs",
   "scripts": {
-    "build": "electron-builder --linux AppImage --win portable --x64 --publish never"
+    "build": "electron-builder --linux AppImage --win portable --x64 --publish never",
+    "prebuild": "node ../../scripts/native-tools.mjs desktop && npm --prefix ../../apps/api run build"
   },
   "devDependencies": {
     "electron": "45.8.2",
@@ -19,17 +20,32 @@
     "artifactName": "Avren-${version}-${arch}.${ext}",
     "files": [
       "main.cjs",
-      "setup.html",
-      "setup.js",
-      "icon.png"
+      "icon.png",
+      "media.cjs"
     ],
     "extraResources": [
+      {
+        "from": "../../release/tools/THIRD_PARTY.txt",
+        "to": "THIRD_PARTY.txt"
+      },
+      {
+        "from": "../../apps/web/lib/origins.json",
+        "to": "origins.json"
+      },
       {
         "from": "../../apps/web/out",
         "to": "player",
         "filter": [
           "**/*",
           "!sw.js"
+        ]
+      },
+      {
+        "from": "../../apps/api/dist",
+        "to": "engine",
+        "filter": [
+          "device-audio.js",
+          "http-error.js"
         ]
       }
     ],
@@ -38,10 +54,23 @@
     },
     "linux": {
       "category": "AudioVideo",
-      "icon": "icon.png"
+      "icon": "icon.png",
+      "extraResources": [
+        {
+          "from": "../../release/tools/yt-dlp_linux",
+          "to": "yt-dlp_linux"
+        }
+      ]
     },
     "win": {
-      "signAndEditExecutable": false
+      "signExecutable": false,
+      "icon": "icon.png",
+      "extraResources": [
+        {
+          "from": "../../release/tools/yt-dlp.exe",
+          "to": "yt-dlp.exe"
+        }
+      ]
     }
   }
 }

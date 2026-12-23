@@ -1,7 +1,9 @@
+import { mediaPath } from "./audio-cache";
 import type { Track, Library, ReleaseKind } from "./catalog";
 
 export type Member = { id: string; name: string; admin: boolean };
 export type Account = {
+  expires?: number;
   challengeInvite?: boolean;
   user: Member | null;
   library: Library;
@@ -56,15 +58,18 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch("/api/" + path, {
+  const quality = path.startsWith("quality/");
+  const response = await fetch(quality ? mediaPath(path) : "/api/" + path, {
     method: body === undefined ? "GET" : "POST",
     cache: "no-store",
     signal,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Avren": "1" },
+    headers: quality ? {} : { "Content-Type": "application/json", "X-Avren": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => null);
+  if (response.status === 401 && !quality && path !== "login" && path !== "register")
+    window.dispatchEvent(new Event("avren-session-ended"));
   if (!response.ok || !data)
     throw new ApiError(
       data?.error ?? "Avren is unavailable. Try again in a moment.",

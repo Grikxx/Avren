@@ -4,7 +4,7 @@ import { Navigation, TopBar } from "./nav";
 import { Player, NowPlaying } from "./player";
 import { Collection } from "./collection";
 import { Home, Suggestions, Results } from "./browse";
-import { Panels } from "./panels";
+import { Auth, Panels } from "./panels";
 import { StudioProvider, useStudio } from "@/lib/studio";
 import { Downloads } from "./downloads";
 import { Stats } from "./stats";
@@ -16,11 +16,22 @@ import "./dialogs.css";
 import "./design.css";
 import "./discovery.css";
 import "./stats.css";
+import "./signin.css";
 import { LocalFiles } from "./sound";
 
 function Screen() {
-  const { motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate } =
+  const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate } =
     useStudio();
+  if (!ready || !owner) {
+    return (
+      <main className="avren Midnight accent-cherry signin">
+        <section>
+          <div className="signin-logo">Avren</div>
+          {ready ? <Auth /> : <p role="status">Checking your session…</p>}
+        </section>
+      </main>
+    );
+  }
   return (
     <div
       className={

@@ -142,7 +142,6 @@ export function PlaylistImport() {
   const {
     library,
     update,
-    user,
     ready,
     importSource,
     consumeImportSource,
@@ -621,7 +620,6 @@ export function PlaylistImport() {
             />
           </label>
           {!stage && <ImportFiles load={fromFile} />}
-          {!user && <p>Guest playlists stay on this device.</p>}
         </>
       )}
       {error && <p role="alert">{error}</p>}

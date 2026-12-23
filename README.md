@@ -1,5 +1,9 @@
 # Avren
 
+[Download for Android, Windows or Linux](https://github.com/Grikxx/Avren/releases/tag/v1.0.0) · [Open the web player](https://playavren.vercel.app)
+
+Create an account or sign in on each device. The apps fetch music directly and sync your library with the Avren server. For browser streaming, keep the signed-in desktop app open on the same computer and allow local network access.
+
 See [Music in Avren](MUSIC.md) for setup, playback, full playlist imports and testing.
 
 ## Turborepo starter

@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { api, message, type Friends, type SharedMusic } from "@/lib/api";
+import origins from "@/lib/origins.json";
 import { useStudio } from "@/lib/studio";
 import { isLocal } from "@/lib/local-audio";
 import { DownloadButton } from "./downloads";
@@ -347,7 +348,8 @@ export function SharePanel() {
     wait(true);
     try {
       const { id } = await api<{ id: string }>("shares", item);
-      set(location.origin + "/#share-" + id);
+      const base = navigator.userAgent.includes("AvrenLocal/") ? origins.web : location.origin;
+      set(base + "/#share-" + id);
     } catch (e) {
       report(message(e));
     } finally {
@@ -370,8 +372,7 @@ export function SharePanel() {
             <MessageCircle /> Send to a friend
           </button>
           <p>
-            Anyone with a link can open this copy of the track list for seven
-            days.
+            Anyone with this link can sign in to open the track list for seven days.
           </p>
           {url ? (
             <>

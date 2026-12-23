@@ -1,0 +1,75 @@
+.avren.signin {
+  display: flex;
+  align-items: flex-start;
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: auto;
+  padding: max(32px, env(safe-area-inset-top)) max(7vw, env(safe-area-inset-right))
+    max(32px, env(safe-area-inset-bottom)) max(7vw, env(safe-area-inset-left));
+  background: linear-gradient(90deg, #0c090ff7, #100812ea 33%, #11081111 69%),
+    url(/art/horizon.jpg) 69% center / cover no-repeat, #0c090f;
+}
+.signin section {
+  width: min(100%, 376px);
+  margin-block: auto;
+}
+.signin-logo {
+  font-weight: 780;
+  letter-spacing: -.055em;
+  font-size: 28px;
+  line-height: 36px;
+  margin-bottom: clamp(32px, 7vh, 72px);
+  padding-left: 46px;
+  background: url(/avren.svg) left center / 36px no-repeat;
+}
+.signin h2 {
+  font-size: clamp(30px, 3vw, 40px);
+  letter-spacing: -.05em;
+}
+.signin p {
+  color: #d0c9d4;
+  line-height: 1.5;
+}
+.signin h2 + p { margin: -8px 0 12px; }
+.signin input::placeholder { color: #b4abbc; }
+.signin input {
+  font-size: 16px;
+  min-height: 48px;
+  background: #221b28d9;
+  border-color: #ffffff2b;
+}
+.signin .primary { margin-top: 8px; min-height: 48px; font-size: 16px; }
+.signin .text-btn { color: #ff8294; font-weight: 640; }
+.app-downloads {
+  padding-top: 18px;
+  margin-top: 8px;
+  border-top: 1px solid #ffffff26;
+}
+.app-downloads p { font-size: 13px; line-height: 1.5; margin: 7px 0 12px; }
+.app-downloads > div { display: flex; gap: 7px; flex-wrap: wrap; }
+.app-downloads a {
+  flex: 1 0 auto;
+  padding: 11px 8px;
+  border: 1px solid #ffffff36;
+  border-radius: 12px;
+  background: #ffffff0c;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+.app-downloads a:hover { border-color: var(--accent); background: #ffffff19; }
+@media(max-width: 760px) {
+  .avren.signin {
+    background: linear-gradient(180deg, #0c090f00 4%, #0c090f 36%),
+      url(/art/horizon.jpg) 77% top / auto 44% no-repeat, #0c090f;
+    padding-top: calc(22dvh + env(safe-area-inset-top));
+  }
+  .signin section { margin-inline: auto; }
+  .signin-logo { margin-bottom: 32px; text-shadow: 0 2px 16px #000; }
+}
+@media(max-height: 560px) {
+  .avren.signin { padding-top: max(24px, env(safe-area-inset-top)); background: #0c090f; }
+  .signin-logo { margin-bottom: 20px; }
+}

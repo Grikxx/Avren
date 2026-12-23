@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useStudio, themes } from "@/lib/studio";
 import { api, message, type Account } from "@/lib/api";
+import { browserBridge } from "@/lib/audio-cache";
 import { Recovery } from "./player";
 import { ManagePlaylist } from "./collection";
 import { Lyrics } from "./lyrics";
@@ -29,70 +30,71 @@ import { SoundPanel } from "./sound";
 import { PlaylistImport } from "./playlist-import";
 import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
 
-function ServerLink() {
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.userAgent.includes("AvrenLocal/")
-  )
-    return null;
+function AppDownloads() {
+  if (!browserBridge()) return null;
+  const root = "https://github.com/Grikxx/Avren/releases/download/v1.0.0/Avren-1.0.0";
   return (
-    <a className="action" href="/__avren/connect">
-      <MonitorSpeaker />
-      {location.hostname === "offline.avren.invalid"
-        ? "Connect server"
-        : "Change server"}
-    </a>
+    <div className="app-downloads">
+      <strong>Get Avren</strong>
+      <p>On Android, play in the app. To stream in this browser, keep the signed-in desktop app open on this computer and allow local network access.</p>
+      <div>
+        <a href={root + ".apk"}>Android APK</a>
+        <a href={root + "-x64.exe"}>Windows EXE</a>
+        <a href={root + "-x86_64.AppImage"}>Linux AppImage</a>
+      </div>
+    </div>
   );
 }
-function Auth() {
-  const { load, open, account } = useStudio();
+
+export function Auth() {
+  const { load, open, panel, account, disconnected } = useStudio();
   const [newUser, register] = useState(false);
   const [error, fail] = useState("");
   const [pending, wait] = useState(false);
-  if (
-    typeof location !== "undefined" &&
-    location.hostname === "offline.avren.invalid"
-  )
-    return (
-      <div className="stack">
-        <h2>Connect to Avren</h2>
-        <p>
-          Choose your server to sign in, search online and listen with friends.
-          Local files are ready now.
-        </p>
-        <ServerLink />
-      </div>
-    );
+  const [slow, setSlow] = useState(false);
   return (
     <form
       className="stack"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (pending) return;
         wait(true);
+        const timer = setTimeout(() => setSlow(true), 2500);
         fail("");
         try {
           const data = await api<Account>(
             newUser ? "register" : "login",
             Object.fromEntries(new FormData(e.currentTarget)),
+            AbortSignal.timeout(80000),
           );
-          load(data);
-          open("");
+          await load(data);
+          if (panel === "account") open("");
         } catch (err) {
-          fail(message(err));
+          fail(err instanceof Error && err.name === "TimeoutError"
+            ? "The server took too long. Try signing in again."
+            : message(err));
         } finally {
+          clearTimeout(timer);
+          setSlow(false);
           wait(false);
         }
       }}
     >
       <h2>{newUser ? "Create account" : "Sign in to Avren"}</h2>
-      <p>Keep your library, messages and playback together across devices.</p>
-      <ServerLink />
+      <p>{newUser
+        ? "Choose a username your friends can find you by."
+        : "Your music, playlists and friends on every device."}</p>
+      {(disconnected || slow) && (
+        <p role="status">Connecting to Avren. After a quiet spell, the server can take about a minute to wake up.</p>
+      )}
       <label>
         Username
         <input
           required
           name="name"
           autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
           pattern="[a-zA-Z0-9_]{3,24}"
           placeholder="3–24 letters, numbers or _"
         />
@@ -117,6 +119,7 @@ function Auth() {
         <button
           type="button"
           className="text-btn"
+          disabled={pending}
           onClick={() => {
             register(!newUser);
             fail("");
@@ -125,6 +128,7 @@ function Auth() {
           {newUser ? "Already registered? Sign in" : "Create an account"}
         </button>
       )}
+      <AppDownloads />
     </form>
   );
 }
@@ -161,6 +165,7 @@ function Settings() {
   return (
     <div className="stack">
       <h2>Settings</h2>
+      <AppDownloads />
       <h4>Appearance</h4>
       <ThemePicker />
       <CustomizeButton/>
@@ -193,7 +198,6 @@ function Settings() {
         Import and export
       </button>
       <h4>{user ? "@" + user.name : "Account"}</h4>
-      <ServerLink />
       {!user && (
         <button className="primary" onClick={() => open("account")}>
           Sign in

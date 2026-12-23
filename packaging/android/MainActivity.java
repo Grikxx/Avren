@@ -1,21 +1,27 @@
 package app.avren.music;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.os.Build;
+import android.view.WindowInsets;
+import android.view.ViewGroup;
+import android.graphics.Color;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayOutputStream;
 import android.os.Bundle;
 import android.content.Intent;
 import android.net.Uri;
 import android.webkit.*;
 import android.widget.*;
-import java.net.URI;
+
 import java.io.InputStream;
 import java.io.ByteArrayInputStream;
 import java.util.Collections;
 
 public class MainActivity extends Activity {
   private WebView player;
-  private static final String OFFLINE = "https://offline.avren.invalid";
-  private String server;
+  private DeviceAudio audio;
+  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+  private boolean loaded;
   private String shared = "";
 
   private void readShare(Intent intent){
@@ -24,15 +30,18 @@ public class MainActivity extends Activity {
     if(text==null || text.length()>4096)return;
     java.util.regex.Matcher url=java.util.regex.Pattern.compile("https://(?:open\\.spotify\\.com|(?:music\\.|www\\.|m\\.)?youtube\\.com|youtu\\.be)/[^\\s]+").matcher(text);
     if(url.find())shared="#import?link="+Uri.encode(url.group());
-    else if(text.startsWith(server+"/#share-") && text.substring(server.length()+1).matches("#share-[a-zA-Z0-9_-]{43}"))
-      shared=text.substring(server.length()+1);
+    else if(text.startsWith(Hosts.WEB+"/#share-") && text.substring(Hosts.WEB.length()+1).matches("#share-[a-zA-Z0-9_-]{43}"))
+      shared=text.substring(Hosts.WEB.length()+1);
   }
 
   @Override protected void onNewIntent(Intent intent){
     super.onNewIntent(intent);
     readShare(intent);
-    if(player!=null && !shared.isEmpty()){
-      player.loadUrl(server+"/"+shared);
+    showShare();
+  }
+  private void showShare(){
+    if(loaded && !shared.isEmpty()){
+      player.evaluateJavascript("location.hash=" + org.json.JSONObject.quote(shared),null);
       shared="";
     }
   }
@@ -58,32 +67,47 @@ public class MainActivity extends Activity {
 
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
-    server = getPreferences(MODE_PRIVATE).getString("server", OFFLINE);
     if(state==null)readShare(getIntent());
     connect();
   }
 
-  private void configure(){
-    EditText address = new EditText(this);
-    address.setHint("https://music.example.com");
-    address.setSingleLine(true);
-    if(!OFFLINE.equals(server)) address.setText(server);
-    AlertDialog setup = new AlertDialog.Builder(this).setTitle("Connect to Avren")
-        .setMessage("Use the same trusted HTTPS server as your other devices for music, sign-in and sync. Each server has its own local storage.")
-        .setView(address).setPositiveButton("Connect",null).setNegativeButton("Cancel",(d,i)->{if(player==null)finish();})
-        .setCancelable(false).show();
-    setup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-      try {
-        URI uri = new URI(address.getText().toString().trim());
-        boolean loop = "http".equals(uri.getScheme()) && ("localhost".equals(uri.getHost())||"127.0.0.1".equals(uri.getHost()));
-        if((!"https".equals(uri.getScheme()) && !loop)||uri.getHost()==null||uri.getUserInfo()!=null
-           ||uri.getQuery()!=null||uri.getFragment()!=null||!uri.getPath().matches("/?")) throw new IllegalArgumentException();
-        server=uri.getScheme()+"://"+uri.getRawAuthority();
-        getPreferences(MODE_PRIVATE).edit().putString("server",server).apply();
-        setup.dismiss();
-        connect();
-      } catch(Exception e) { address.setError("Use an HTTPS origin without a path."); }
-    });
+  // The container consumes system bars and cutouts before WebView lays out.
+  // With an open keyboard Android reports its full height, including the bar.
+  private void layoutPlayer() {
+    FrameLayout frame = new FrameLayout(this);
+    frame.setBackgroundColor(Color.rgb(13,13,15));
+    if (Build.VERSION.SDK_INT >= 30) {
+      getWindow().setDecorFitsSystemWindows(false);
+      frame.setOnApplyWindowInsetsListener((v, insets) -> {
+        android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+            | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+        v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+        return WindowInsets.CONSUMED;
+      });
+    } else {
+      // API 26–29 use the window's normal decor fitting and adjustResize.
+      frame.setFitsSystemWindows(true);
+    }
+    frame.addView(player, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    setContentView(frame);
+    frame.requestApplyInsets();
+  }
+
+  private void openPlayer() {
+    // Read the entry document directly from the APK. The base origin lets
+    // same-origin fetch, EventSource and audio use the API's HttpOnly cookie.
+    try (InputStream input = getAssets().open("index.html");
+         ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+      byte[] chunk = new byte[8192];
+      int n;
+      while ((n = input.read(chunk)) != -1) buffer.write(chunk,0,n);
+      String html = new String(buffer.toByteArray(), StandardCharsets.UTF_8)
+        .replace("<head>", "<head><meta http-equiv='Content-Security-Policy' content=\"" + POLICY + "\">");
+      player.loadDataWithBaseURL(Hosts.API + "/", html, "text/html", "UTF-8", Hosts.API + "/");
+    } catch (java.io.IOException error) {
+      Toast.makeText(this, "Player files are missing. Reinstall Avren.", Toast.LENGTH_LONG).show();
+      finish();
+    }
   }
 
   private static String contentType(String path){
@@ -100,24 +124,25 @@ public class MainActivity extends Activity {
   }
   private WebResourceResponse unavailable(){
     return new WebResourceResponse("application/json","UTF-8",503,"Unavailable",Collections.emptyMap(),
-      new ByteArrayInputStream("{\"error\":\"Connect an Avren server in Settings.\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+      new ByteArrayInputStream("{\"error\":\"Player resource unavailable.\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
   }
   private WebResourceResponse asset(String path){
     if(path==null || !path.matches("/[a-zA-Z0-9_./~-]*") || path.contains(".."))return unavailable();
     if(path.endsWith("/"))path+="index.html";
     try{
       InputStream data=getAssets().open(path.substring(1));
-      String policy="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
-      return new WebResourceResponse(contentType(path),null,200,"OK",Collections.singletonMap("Content-Security-Policy",policy),data);
+      return new WebResourceResponse(contentType(path),null,200,"OK",Collections.singletonMap("Content-Security-Policy",POLICY),data);
     }catch(java.io.IOException missing){return unavailable();}
   }
   private void connect(){
-    if(player!=null)player.destroy();
+    audio = new DeviceAudio(this);
     player = new WebView(this);
     WebSettings s=player.getSettings();
-    final String origin=server;
-    s.setUserAgentString(s.getUserAgentString()+" AvrenLocal/1");
+    final String origin=Hosts.API;
+    s.setUserAgentString(s.getUserAgentString()+" AvrenLocal/2");
+    player.setBackgroundColor(Color.rgb(13,13,15));
     s.setJavaScriptEnabled(true);
+    CookieManager.getInstance().setAcceptThirdPartyCookies(player, false);
     s.setDomStorageEnabled(true);
     s.setAllowFileAccess(false);
     s.setAllowContentAccess(false);
@@ -141,8 +166,10 @@ public class MainActivity extends Activity {
         Uri uri=request.getUrl();
         if(origin.equals(uri.getScheme()+"://"+uri.getEncodedAuthority())){
           String path=uri.getPath();
+          if(!request.isForMainFrame() && path!=null && path.matches("/__avren/(audio|quality)/[a-zA-Z0-9_-]{11}"))
+            return audio.serve(request);
           if(path!=null && path.startsWith("/api/") && !request.isForMainFrame())
-            return OFFLINE.equals(origin)?unavailable():null;
+            return null;
           return asset(path);
         }
         if(!request.isForMainFrame() && "https".equals(uri.getScheme()) &&
@@ -153,41 +180,40 @@ public class MainActivity extends Activity {
         if(!req.isForMainFrame())return false;
         Uri dest=req.getUrl();
         if(origin.equals(dest.getScheme()+"://"+dest.getEncodedAuthority())){
-          if("/__avren/connect".equals(dest.getPath())){configure();return true;}
           if("/__avren/share".equals(dest.getPath()) && req.hasGesture()){
             String link=dest.getQueryParameter("url");
             if(link!=null && (link.matches("https://youtu[.]be/[a-zA-Z0-9_-]{11}") ||
-              (link.startsWith(origin+"/#share-") && link.substring(origin.length()+1).matches("#share-[a-zA-Z0-9_-]{43}")))){
+              (link.startsWith(Hosts.WEB+"/#share-") && link.substring(Hosts.WEB.length()+1).matches("#share-[a-zA-Z0-9_-]{43}")))){
               Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,link);
               startActivity(Intent.createChooser(send,"Share music"));
             }
             return true;
           }
-          return !"/".equals(dest.getPath()) && !"/chat/".equals(dest.getPath());
+          return true;
         }
-        if("https".equals(dest.getScheme()) && req.hasGesture()){
+        if("https".equals(dest.getScheme()) && req.hasGesture()
+            && ("www.youtube.com".equals(dest.getHost()) || "policies.google.com".equals(dest.getHost()))){
           try{startActivity(new Intent(Intent.ACTION_VIEW,dest));}catch(Exception ignored){}
         }
         return true;
       }
-      @Override public void onReceivedError(WebView v,WebResourceRequest request,WebResourceError error){
-        if(request.isForMainFrame())configure();
+      @Override public void onPageFinished(WebView view, String url) {
+        loaded = true;
+        showShare();
       }
     });
-    player.setOnApplyWindowInsetsListener((v,insets)->{
-      v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-      return insets.consumeSystemWindowInsets();
-    });
-    setContentView(player);
-    player.loadUrl(server+"/"+shared);
-    shared="";
+    layoutPlayer();
+    openPlayer();
   }
   @Override public void onBackPressed(){
     if(player!=null && player.canGoBack())player.goBack();
-    else new AlertDialog.Builder(this).setTitle("Avren").setPositiveButton("Change server",(d,i)->configure())
-        .setNegativeButton("Exit",(d,i)->finish()).show();
+    else moveTaskToBack(true);
   }
-  @Override public void onPause(){if(player!=null) player.onPause();super.onPause();}
+  @Override public void onPause(){
+    CookieManager.getInstance().flush();
+    if(player!=null)player.onPause();
+    super.onPause();
+  }
   @Override public void onResume(){super.onResume();if(player!=null)player.onResume();}
-  @Override public void onDestroy(){if(player!=null)player.destroy();super.onDestroy();}
+  @Override public void onDestroy(){if(player!=null)player.destroy();if(audio!=null)audio.close();super.onDestroy();}
 }

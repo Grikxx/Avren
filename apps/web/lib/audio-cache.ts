@@ -1,3 +1,4 @@
+import origins from "./origins.json";
 import type { Track } from "./catalog";
 
 export const qualities = {
@@ -23,8 +24,18 @@ export type AudioCopy = {
   used: number;
 };
 export const cacheLimit = 128 * 1024 * 1024;
+export function browserBridge() {
+  return typeof location !== "undefined" && location.hostname.endsWith(".vercel.app") &&
+    !navigator.userAgent.includes("AvrenLocal/");
+}
+export function mediaPath(path: string) {
+  if (browserBridge()) return origins.bridge + "/__avren/" + path;
+  if (typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/"))
+    return "/__avren/" + path;
+  return "/api/" + path;
+}
 export const audioURL = (id: string, format: string) =>
-  "/api/audio/" +
+  mediaPath("audio/") +
   encodeURIComponent(id) +
   (format === "auto" ? "" : "?format=" + encodeURIComponent(format));
 export function dataSaver() {

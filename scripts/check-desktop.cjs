@@ -1,7 +1,7 @@
 // Exercise the packaged Linux client with an isolated profile and API-only server.
 const { _electron } = require("playwright-core");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { once } = require("node:events");
@@ -12,7 +12,7 @@ Object.assign(process.env, {
   TURSO_DATABASE_URL: "",
   TURSO_AUTH_TOKEN: "",
   AVREN_DATA_DIR: dir,
-  AVREN_LOSSLESS_DIR: dir,
+  AVREN_API_ONLY: "1",
 });
 const { app } = require("../apps/api/dist/index.js");
 const { initialize, db } = require("../apps/api/dist/db.js");
@@ -24,10 +24,6 @@ const track = {
   duration: 4,
   coverUrl: "/art/records.jpg",
 };
-writeFileSync(
-  join(dir, track.id + ".flac"),
-  flac,
-);
 const requests = [];
 const server = http.createServer((req, res) => {
   requests.push(req.url);
@@ -36,10 +32,6 @@ const server = http.createServer((req, res) => {
       .writeHead(200, { "Content-Type": "application/json" })
       .end(JSON.stringify([track]));
   if (req.url.startsWith("/api/views/")) return res.end("{}");
-  if (req.url.startsWith("/api/quality/"))
-    return res
-      .writeHead(200, { "Content-Type": "application/json" })
-      .end(JSON.stringify({ flac: true, rates: {} }));
   if (req.url.startsWith("/api/")) app(req, res);
   else res.writeHead(404).end();
 });
@@ -50,7 +42,11 @@ async function run() {
   const port = server.address().port;
   const desktop = await _electron.launch({
     executablePath: resolve("release/desktop/linux-unpacked/avren-desktop"),
-    args: ["--ozone-platform=headless", "--user-data-dir=" + dir],
+    args: [
+      "--ozone-platform=headless",
+      "--user-data-dir=" + dir,
+      "--host-resolver-rules=MAP avren-api.onrender.com ~NOTFOUND",
+    ],
     env: { ...process.env, XDG_CONFIG_HOME: dir },
     timeout: 15000,
   });
@@ -58,19 +54,72 @@ async function run() {
     const page = await desktop.firstWindow();
     await page.setViewportSize({ width: 1280, height: 800 });
     page.setDefaultTimeout(7000);
-    await page.getByRole("button", { name: "Library", exact: true }).click();
-    await page.locator(".library-shortcuts").getByText("Downloads", { exact: true }).click();
-    await page.getByRole("heading", { name: "Downloads" }).waitFor();
-    console.log("Opened local downloads before configuration.");
-    await page.getByTitle("Sign in", { exact: true }).click();
-    await page.getByText("Connect server", { exact: true }).click();
-    await page.getByLabel("Server address").fill("http://127.0.0.1:" + port);
-    await page.getByText("Connect", { exact: true }).click();
-    await page.getByTitle("Sign in", { exact: true }).click();
+    // Use a disposable HTTP API and a synthetic track in place of the real
+    // provider. Keep the packaged protocol handlers and login checks intact.
+    await desktop.evaluate(
+      ({ session }, { port, host, fixture, song }) => {
+        const player = session.defaultSession;
+        const fetch = player.fetch.bind(player);
+        player.fetch = (url, options) => {
+          if (!url.startsWith(host + "/api/"))
+            throw Error("Unexpected request");
+          return fetch(
+            "http://127.0.0.1:" + port + url.slice(host.length),
+            options,
+          );
+        };
+        const cookies = player.cookies.get.bind(player.cookies);
+        player.cookies.get = async (filter) => {
+          if (filter.url !== host || filter.name !== "__Host-avren")
+            return cookies(filter);
+          const local = await cookies({
+            url: "http://127.0.0.1:" + port,
+            name: "avren",
+          });
+          return local.map((cookie) => ({ ...cookie, secure: true }));
+        };
+        const cache = process.getBuiltinModule("module")._cache;
+        const engine = Object.keys(cache).find((key) =>
+          key.endsWith("/engine/device-audio.js"),
+        );
+        cache[engine].exports.deviceAudio = async (
+          bin,
+          id,
+          quality,
+          method,
+          format,
+        ) => {
+          if (id !== song || !bin.endsWith("/yt-dlp_linux"))
+            throw Error("Unexpected source");
+          if (quality) return Response.json({ flac: true, rates: {} });
+          if (format !== "flac") throw Error("Expected FLAC");
+          return new Response(Buffer.from(fixture, "base64"), {
+            headers: { "Content-Type": "audio/flac" },
+          });
+        };
+      },
+      {
+        port,
+        host: require("../apps/web/lib/origins.json").api,
+        fixture: flac.toString("base64"),
+        song: track.id,
+      },
+    );
+    await page.reload();
+    assert.equal(page.url(), "https://player.avren.invalid/");
+    await page.getByRole("heading", { name: "Sign in to Avren" }).waitFor();
+    assert.equal(await page.locator("footer, .workspace, .side").count(), 0);
+    assert(requests.includes("/api/me"));
+    assert.equal(
+      await page.evaluate(
+        async () => (await fetch("/__avren/audio/01234567890")).status,
+      ),
+      401,
+    );
     await page.getByText("Create an account", { exact: true }).click();
     await page.getByLabel("Username").fill("packaged");
     await page.getByLabel("Password").fill("test desktop music");
-    await page.locator("dialog .primary").click();
+    await page.locator("form .primary").click();
     await page.getByTitle("Account settings", { exact: true }).waitFor();
     await page.getByTitle("Devices", { exact: true }).click();
     await page
@@ -83,9 +132,11 @@ async function run() {
     await button("Settings").click();
     await button("Sound settings").click();
     for (const name of ["Streaming quality", "Download quality"]) {
-      const details = page.locator(".quality-controls details").filter({hasText:name});
+      const details = page
+        .locator(".quality-controls details")
+        .filter({ hasText: name });
       await details.locator("summary").click();
-      await details.getByRole("radio", {name:"Lossless · FLAC"}).check();
+      await details.getByRole("radio", { name: "Lossless · FLAC" }).check();
     }
     await page.getByTitle("Close", { exact: true }).click();
     await button("Search").click();
@@ -96,11 +147,7 @@ async function run() {
     await page.getByTitle("Options for Test recording").first().click();
     await page.getByTitle("Download song", { exact: true }).click();
     await page.getByText("Saved to Downloads").waitFor();
-    assert(
-      requests.some(
-        (path) => path === "/api/audio/" + track.id + "?format=flac",
-      ),
-    );
+    assert(!requests.some((path) => /^\/api\/(audio|quality)\//.test(path)));
     assert(requests.every((path) => path.startsWith("/api/")));
     console.log(
       "Sign-in, session cookie and live devices worked against an API-only host.",
@@ -109,7 +156,10 @@ async function run() {
     server.closeAllConnections();
     await page.reload();
     await page.getByRole("button", { name: "Library", exact: true }).click();
-    await button("Downloads").click();
+    await page
+      .locator(".library-shortcuts")
+      .getByText("Downloads", { exact: true })
+      .click();
     await button("Play all").click();
     await page.locator("footer .timeline").getByText("0:01").waitFor();
     console.log("FLAC streamed, downloaded and played offline after reload.");
