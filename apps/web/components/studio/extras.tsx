@@ -16,10 +16,57 @@ import { StationControls } from "./song-mixes";
 import { SongInfo } from "./artists";
 import { ContinuousList } from "./list-tools";
 import { isLocal } from "@/lib/local-audio";
+import { usePosition } from "@/lib/use-player";
 import { useStudio } from "@/lib/studio";
 import { lengthLabel, time } from "@/lib/catalog";
 import { Timeline, Transport } from "./player";
 import { api, message } from "@/lib/api";
+
+function LoopControls() {
+  const { music } = useStudio();
+  const {track} = music.state;
+  const [marker, mark] = useState<{ id: string; position: number }>();
+  const start = marker?.id === track.id ? marker.position : undefined;
+  const { loop } = music.state;
+  const position = usePosition(music);
+  return (
+      <details>
+        <summary>
+          {loop
+            ? "Loop " + time(loop[0]) + " – " + time(loop[1])
+            : "Repeat a section"}
+        </summary>
+        <div className="compact">
+          <button
+            onClick={() => {
+              mark({ position, id: track.id });
+              music.apply({ loop: null });
+            }}
+          >
+            Set A {start !== undefined && time(start)}
+          </button>
+          <button
+            disabled={start === undefined || position < start + 0.5}
+            onClick={() =>
+              music.apply({ loop: [start!, position], position: start })
+            }
+          >
+            Set B
+          </button>
+          {loop && (
+            <button
+              onClick={() => {
+                mark(undefined);
+                music.apply({ loop: null });
+              }}
+            >
+              Off
+            </button>
+          )}
+        </div>
+      </details>
+  );
+}
 
 export function Queue() {
   const { music, library, update, notify, open, menu } = useStudio();
@@ -28,12 +75,9 @@ export function Queue() {
   const [minutes, set] = useState(30);
   const [selection, choose] = useState<string[] | null>(null);
   const [target, drop] = useState(-1);
-  const [marker, mark] = useState<{ id: string; position: number }>();
-  const start = marker?.id === track.id ? marker.position : undefined;
   const checked = new Set(selection);
   const picked = selection ? queue.filter((t) => checked.has(t.id)) : [];
   const movable = picked.filter((t) => t.id !== track.id);
-  const { position, loop } = music.state;
   function move(index: number, dir: number) {
     if (!dir || index + dir < 0 || index + dir >= queue.length) return;
     const next = [...queue];
@@ -133,41 +177,7 @@ export function Queue() {
           )}
         </div>
       </details>
-      <details>
-        <summary>
-          {loop
-            ? "Loop " + time(loop[0]) + " – " + time(loop[1])
-            : "Repeat a section"}
-        </summary>
-        <div className="compact">
-          <button
-            onClick={() => {
-              mark({ position, id: track.id });
-              music.apply({ loop: null });
-            }}
-          >
-            Set A {start !== undefined && time(start)}
-          </button>
-          <button
-            disabled={start === undefined || position < start + 0.5}
-            onClick={() =>
-              music.apply({ loop: [start!, position], position: start })
-            }
-          >
-            Set B
-          </button>
-          {loop && (
-            <button
-              onClick={() => {
-                mark(undefined);
-                music.apply({ loop: null });
-              }}
-            >
-              Off
-            </button>
-          )}
-        </div>
-      </details>
+      <LoopControls/>
       <div className="compact">
         <button onClick={() => choose(selection ? null : [])}>
           {selection ? "Done" : "Select"}

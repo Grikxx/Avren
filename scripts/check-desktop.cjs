@@ -143,6 +143,11 @@ async function run() {
     await page.getByLabel("Search music").fill("Test recording");
     await page.locator("main .track-info").first().click();
     await page.locator("footer .timeline").getByText("0:01").waitFor();
+    const syncs = requests.filter(url => url === "/api/me").length;
+    await button("Reload").click();
+    await page.getByText("Library updated").waitFor();
+    assert.equal(requests.filter(url => url === "/api/me").length, syncs + 1);
+    await page.locator("footer .timeline").getByText("0:02").waitFor();
     await page.locator("footer [title=Pause]").click();
     await page.getByTitle("Options for Test recording").first().click();
     await page.getByTitle("Download song", { exact: true }).click();

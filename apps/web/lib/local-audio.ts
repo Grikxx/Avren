@@ -225,6 +225,12 @@ export class AudioEngine {
   private wet = this.context.createGain();
   private active = new Deck(this.context, this.preamp);
   private spare = new Deck(this.context, this.preamp);
+  private preparing?: Promise<void>;
+  private lookahead?: AbortController;
+  private cancelLookahead() {
+    this.lookahead?.abort();
+    this.lookahead = undefined;
+  }
   private generation = 0;
   private quiet = 0;
   private speed = 1;
@@ -232,6 +238,7 @@ export class AudioEngine {
   private privateMode = false;
   private upgraded = false;
   privacy(value: boolean) {
+    if (value) this.cancelLookahead();
     if (value && !this.fading) this.spare.reset();
     this.privateMode = value;
   }
@@ -391,8 +398,10 @@ export class AudioEngine {
       (!sound.preload ||
         this.sound.quality !== sound.quality ||
         this.sound.cache !== sound.cache)
-    )
+    ) {
+      this.cancelLookahead();
       this.spare.reset();
+    }
     this.sound = sound;
     this.audio.playbackRate = this.speed;
   }
@@ -461,39 +470,55 @@ export class AudioEngine {
       })
       .catch(() => {});
   }
-  prepare(next: Track | undefined, following = false) {
+  // On a stable stream, keep the next track in the second decoder. Only
+  // after that succeeds, cache one more song for consecutive skips.
+  prepare(next: Track | undefined, following = false, later?: Track) {
     if (
       this.fading ||
       !this.wanted ||
       !this.sound.preload ||
       this.audio.paused ||
-      (next && !isLocal(next) && dataSaver())
+      (next && !isLocal(next) && (this.privateMode || dataSaver()))
     )
       return;
     if (
-      this.spare.id === this.active.id &&
-      this.audio.duration - this.audio.currentTime > 24
+      (this.spare.id === this.active.id && this.audio.duration - this.audio.currentTime > 24) ||
+      (this.active.format === "normal" && this.sound.quality === "auto" &&
+        !this.active.cached && !this.upgraded && this.audio.duration - this.audio.currentTime > 35)
     )
       return;
     if (!next || next.id === this.active.id) {
+      this.cancelLookahead();
       if (this.spare.id) this.spare.reset();
       return;
     }
     const remaining =
       (this.audio.duration - this.audio.currentTime) / this.audio.playbackRate;
-    if (
-      !Number.isFinite(remaining) ||
-      remaining >
-        Math.max(
-          dataSaver() || this.sound.quality === "saver" ? 5 : 24,
-          this.sound.crossfade + 7,
-        )
-    )
-      return;
     const spare = this.spare;
     if (spare.id !== next.id) {
-      void spare
-        .load(next, this.owner, this.sound.quality, true, this.cache)
+      this.cancelLookahead();
+      const quality = this.sound.quality;
+      if ((quality === "saver" || quality === "flac" || automatic() === "saver") &&
+          remaining > Math.max(5, this.sound.crossfade + 7)) return;
+      const owner = this.owner;
+      const controller = this.lookahead = new AbortController();
+      this.preparing = spare
+        .load(next, owner, quality, true, this.cache)
+        .then(() => {
+          if (controller.signal.aborted || !later || !this.cache ||
+              isLocal(later) || quality === "saver" || quality === "flac" ||
+              automatic() !== "auto" || !navigator.onLine) return;
+          const timer = setTimeout(async () => {
+            const { signal } = controller;
+            if (signal.aborted || this.audio.paused || this.audio.readyState < 3) return;
+            try {
+              if (await cachedAudio(owner, later.id, quality, false) || signal.aborted) return;
+              const { file, rate } = await fetchAudio(later.id, quality, signal, true);
+              if (!signal.aborted) await retain(owner, later, quality, file, rate, false);
+            } catch { /* Optional second skip. Play normally on a miss. */ }
+          }, 1200);
+          controller.signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
+        })
         .catch(() => {
           /* Retry when played. */
         });
@@ -534,16 +559,24 @@ export class AudioEngine {
     )
       this.endFade();
     if (changed) {
+      this.cancelLookahead();
       this.upgraded = false;
       this.quiet = 0;
       this.alt = false;
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
       this.waiting(state.playing);
+      if (!force && id === this.spare.id && this.spare.pending && this.preparing) {
+        // Give a near-complete download a short head start. A slow download
+        // must never gate play, which can stream from the first byte.
+        this.active.reset();
+        await Promise.race([this.preparing, new Promise(resolve => setTimeout(resolve, 350))]);
+        if (task !== this.generation) return;
+      }
       if (
         !force &&
         id === this.spare.id &&
-        this.spare.audio.readyState >= 2 &&
+        this.spare.audio.hasAttribute("src") &&
         !this.spare.audio.error
       ) {
         [this.active, this.spare] = [this.spare, this.active];
@@ -569,8 +602,10 @@ export class AudioEngine {
     if (this.fading) this.spare.audio.volume = state.volume / 100;
     audio.volume = state.volume / 100;
     this.speed = audio.playbackRate = state.speed;
-    if (change.position !== undefined || changed)
-      audio.currentTime = this.lastPosition = state.position;
+    if (change.position !== undefined || changed) {
+      this.lastPosition = state.position;
+      if (audio.currentTime !== state.position) audio.currentTime = state.position;
+    }
     if (!state.playing) {
       audio.pause();
       this.waiting(false);
@@ -587,6 +622,7 @@ export class AudioEngine {
     }
   }
   stop() {
+    this.cancelLookahead();
     this.generation++;
     this.wanted = false;
     this.fading = false;

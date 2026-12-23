@@ -12,6 +12,7 @@ import {
   SquarePlay,
 } from "lucide-react";
 import { useStudio, themes } from "@/lib/studio";
+import { useSwipe } from "./gestures";
 import { api, message, type Account } from "@/lib/api";
 import { browserBridge } from "@/lib/audio-cache";
 import { Recovery } from "./player";
@@ -19,7 +20,7 @@ import { ManagePlaylist } from "./collection";
 import { Lyrics } from "./lyrics";
 import { ArtistLinks, PlayCount } from "./artists";
 import { songArtists } from "@/lib/credits";
-import { CoverEditor } from "./artwork";
+import { Artwork, CoverEditor } from "./artwork";
 import { Backups, Queue } from "./extras";
 import { Customize, CustomizeButton } from "./customize";
 import { SongMixes } from "./song-mixes";
@@ -347,7 +348,7 @@ function Choices() {
   return (
     <>
       <div className="track-info">
-        <img draggable={false} className="now-art" src={t.coverUrl} alt="" />
+        <Artwork track={t} className="now-art" />
         <span className="labels">
           <b>{t.title}</b>
           <small><ArtistLinks track={t} /></small>
@@ -510,7 +511,8 @@ function Devices() {
 }
 
 export function Panels() {
-  const { panel, open, library, update, owner,toast,selected } = useStudio();
+  const { panel, open, library, update, owner,toast,selected,client } = useStudio();
+  const drag = useSwipe({ down: () => open("") }, true);
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (panel) {
@@ -529,6 +531,9 @@ export function Panels() {
         if (e.target === ref.current) open("");
       }}
     >
+      {client === "android" && panel && panel !== "lyrics" && (
+        <button className="phone-grip" aria-label="Dismiss sheet" {...drag} onClick={() => open("")}><span/></button>
+      )}
       {panel && panel !== "lyrics" && (
         <button className="dismiss" title="Close" onClick={() => open("")}>
           <X size={19} />

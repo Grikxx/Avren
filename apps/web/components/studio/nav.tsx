@@ -1,7 +1,7 @@
 import {
   Compass, Heart, History, House, Library, MessageCircle, Palette, Plus,
   Search, Settings2, Shield, UserRound, X, MonitorSpeaker, Disc3, DiscAlbum, Podcast,
-  Download, Users, ChevronLeft, ChevronRight, Import, Pin, AudioLines, ChartNoAxesColumn
+  Download, Users, ChevronLeft, ChevronRight, Import, Pin, AudioLines, ChartNoAxesColumn, RefreshCw,
 } from "lucide-react";
 import { useStudio } from "@/lib/studio";
 import { isPlaylist } from "@/lib/catalog";
@@ -70,7 +70,7 @@ export function Navigation() {
 }
 
 export function TopBar() {
-  const {page,user,open,query,setQuery,navigate,searchBox,logSearch,music,offlineOwner,arrows,go} = useStudio();
+  const {page,user,open,query,setQuery,navigate,searchBox,logSearch,music,offlineOwner,arrows,go,client,refresh,refreshing} = useStudio();
   const search=page==="search";
   function closeSearch(){ if(query){ setQuery("");searchBox.current?.focus(); }else if(arrows.back) go(-1);else navigate("home"); }
   return <header className={"topbar"+(search?" searching":"")}>
@@ -78,6 +78,9 @@ export function TopBar() {
     <div className="back-forward">
       <button title="Go back" disabled={!arrows.back} onClick={()=>go(-1)}><ChevronLeft/></button>
       <button title="Go forward" disabled={!arrows.forward} onClick={()=>go(1)}><ChevronRight/></button>
+      {client === "desktop" && <button title="Reload" aria-label="Reload" disabled={refreshing} onClick={refresh}>
+        <RefreshCw className={refreshing ? "buffering" : ""}/>
+      </button>}
     </div>
     {search ? <form className="search" onSubmit={e=>{e.preventDefault();logSearch();searchBox.current?.blur()}}>
       <Search size={18}/>

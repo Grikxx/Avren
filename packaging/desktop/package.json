@@ -1,10 +1,11 @@
 {
   "name": "avren-desktop",
   "productName": "Avren",
+  "desktopName": "avren-desktop.desktop",
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -20,10 +21,13 @@
     "artifactName": "Avren-${version}-${arch}.${ext}",
     "files": [
       "main.cjs",
-      "icon.png",
       "media.cjs"
     ],
     "extraResources": [
+      {
+        "from": "icon.png",
+        "to": "icon.png"
+      },
       {
         "from": "../../release/tools/THIRD_PARTY.txt",
         "to": "THIRD_PARTY.txt"
@@ -54,6 +58,7 @@
     },
     "linux": {
       "category": "AudioVideo",
+      "syncDesktopName": true,
       "icon": "icon.png",
       "extraResources": [
         {

@@ -31,6 +31,8 @@ import { defaults, rowHeights, readAppearance, type Preferences } from "./appear
 import { songArtists } from "./credits";
 import { useDownloads } from "./use-downloads";
 import { usePlayer } from "./use-player";
+import { Preloads } from "./preload";
+import { fallbackCover } from "./cover";
 
 export const themes = ["Midnight", "Ember", "Iris", "Ocean", "Forest", "Paper"] as const;
 type Theme = (typeof themes)[number];
@@ -57,6 +59,9 @@ export type Panel =
   | "queue";
 
 function useStudioState(start: string) {
+  const [client, setClient] = useState<"web" | "android" | "desktop">("web");
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [page, setPage] = useState(start);
   const [panel, open] = useState<Panel>("");
   const [selected, select] = useState<Track | null>(null);
@@ -78,6 +83,12 @@ function useStudioState(start: string) {
   }
   const [category, setCategory] = useState<SearchCategory>("song");
   const [query, setQuery] = useState("");
+  const [phoneSearch, setPhoneSearch] = useState(false);
+  function closePhoneSearch() {
+    setPhoneSearch(false);
+    setQuery("");
+    setCategory("song");
+  }
   const [recent, storeRecent] = useState<string[]>([]);
   function clearSearch() {
     localStorage.removeItem("avren-search-" + owner);
@@ -145,6 +156,8 @@ function useStudioState(start: string) {
   const content = useRef<HTMLElement>(null);
   const { user, library } = account;
   const owner = user?.id || offlineOwner;
+  const [preloads] = useState(() => new Preloads());
+  useEffect(() => () => preloads.dispose(), [owner, incognito, revision, preloads]);
   const unlocked = ready && !!owner;
   const notify = useCallback((s: string) => {
     clearTimeout(toastId.current);
@@ -155,19 +168,26 @@ function useStudioState(start: string) {
   function navigate(view: string) {
     open("");
     music.expand(false);
+    if (client === "android" && view === "search") {
+      setPhoneSearch(true);
+      return;
+    }
+    setPhoneSearch(false);
     if (view !== "search") {setQuery("");setCategory("song");}
     if (view === "chat") setUnread(false);
     else setSharing(null);
     if (view === "stats") invite(false);
+    const top = view === "suggestions" && page !== view
+      ? visits.current.slice(0, cursor.current + 1).reverse().find(v => v.view === view)?.top ?? 0 : 0;
     if (view !== page) {
       const next=++cursor.current;
-      visits.current.splice(next,Infinity,{view,top:0,query:"",category:"song"});
+      visits.current.splice(next,Infinity,{view,top,query:"",category:"song"});
       window.history.pushState({avrenIndex:next},"","#"+view);
       setArrows({back:true,forward:false});
     }
-    restoreScroll.current=0;
+    restoreScroll.current=top;
     setPage(view);
-    content.current?.scrollTo(0, 0);
+    content.current?.scrollTo(0, top);
     if(view==="search") searchBox.current?.focus();
   }
   function appearance(value: Theme) {
@@ -200,6 +220,7 @@ function useStudioState(start: string) {
       localStorage.removeItem("avren-local-expires");
     }
     if (request !== loadId.current) return;
+    if (!data.user && !cached) closePhoneSearch();
     setDisconnected(offline);
     setOfflineOwner(cached);
     cache([]);
@@ -235,10 +256,10 @@ function useStudioState(start: string) {
   },[page, unlocked]);
   useEffect(()=>{
     const visit=visits.current[cursor.current];
-    if(visit && visit.view===page){
+    if(!phoneSearch && visit && visit.view===page){
       visit.query=query;visit.category=category;
     }
-  },[page,query,category]);
+  },[page,query,category,phoneSearch]);
   useEffect(()=>{
     if (page === "search") searchBox.current?.focus({preventScroll:true});
     const el=content.current;
@@ -257,6 +278,9 @@ function useStudioState(start: string) {
     return ()=>{clearTimeout(timer);stop();el.removeEventListener("wheel",stop);el.removeEventListener("touchstart",stop);};
   },[page, unlocked]);
   useEffect(() => {
+    const ua = navigator.userAgent;
+    const android = ua.includes("AvrenLocal/") && ua.includes("Android");
+    if (ua.includes("AvrenLocal/")) setClient(ua.includes("Android") ? "android" : "desktop");
     if (
       process.env.NODE_ENV === "production" &&
       "serviceWorker" in navigator &&
@@ -267,6 +291,18 @@ function useStudioState(start: string) {
         .catch(() => notify("Offline mode unavailable"));
     const sync = () => {
       const path = location.hash.slice(1) || start;
+      if (android) {
+        const link = path.startsWith("import?") ? new URLSearchParams(path.slice(7)).get("link") : "";
+        if (path === "search" || (link && !playlistId(link) && videoId(link))) {
+          history.replaceState(history.state, "", "#" + (visits.current[cursor.current]?.view || start));
+          setQuery(link || "");
+          setCategory("song");
+          open("");
+          setPhoneSearch(true);
+          return;
+        }
+        setPhoneSearch(false);
+      }
       const index=history.state?.avrenIndex;
       const past=typeof index==="number" ? visits.current[index] : undefined;
       if(past?.view===path) cursor.current=index;
@@ -307,7 +343,8 @@ function useStudioState(start: string) {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        window.location.hash = "search";
+        if (android) setPhoneSearch(true);
+        else window.location.hash = "search";
         searchBox.current?.focus();
       }
     };
@@ -327,8 +364,7 @@ function useStudioState(start: string) {
         event.target.src.startsWith("https://") &&
         /^(i.ytimg.com|lh3.googleusercontent.com|yt3.googleusercontent.com|yt3.ggpht.com)$/.test(new URL(event.target.src).hostname)
       ) {
-        const id=event.target.dataset.video;
-        event.target.src = id && !event.target.src.includes("ytimg.com/") ? "https://i.ytimg.com/vi/"+id+"/hqdefault.jpg" : "/art/records.jpg";
+        fallbackCover(event.target);
       }
     };
     window.addEventListener("error", fallbackArt, true);
@@ -426,10 +462,14 @@ function useStudioState(start: string) {
     }, 20000);
     if (navigator.onLine) void connect();
     window.addEventListener("online", connect);
+    window.addEventListener("focus", connect);
+    window.addEventListener("avren-resume", connect);
     return () => {
       abort.abort();
       clearInterval(timer);
       window.removeEventListener("online", connect);
+      window.removeEventListener("focus", connect);
+      window.removeEventListener("avren-resume", connect);
     };
   }, [disconnected, offlineOwner]);
   async function update(next: Library) {
@@ -601,8 +641,22 @@ function useStudioState(start: string) {
         pending.current = undefined;
     });
   }
+  const manualSync = useRef(0);
   function receive(event: string, data: unknown) {
-    if (event === "friends" || event === "connected") {
+    if (event === "reconnected" && Date.now() - manualSync.current > 3000) {
+      // SSE sends current playback on connect but cannot replay missed library
+      // edits. Avoid resetting browsing, the suggestions snapshot or the queue.
+      const version = loadId.current;
+      void api<Account>("me", undefined, AbortSignal.timeout(15000)).then((snapshot) => {
+        if (loadId.current !== version || pending.current) return;
+        if (snapshot.user?.id !== owner) {
+          window.dispatchEvent(new Event("avren-session-ended"));
+          return;
+        }
+        setAccount(previous => previous === account ? snapshot : previous);
+      }).catch(() => {});
+    }
+    if (event === "friends" || event === "connected" || event === "reconnected") {
       refreshFriends((n) => n + 1);
       const challenge = (data as {challenge?:string} | null)?.challenge;
       if (challenge && page !== "stats") {
@@ -631,6 +685,38 @@ function useStudioState(start: string) {
         .catch(() => notify("Connection lost"));
   }
   const downloads = useDownloads(owner, unlocked, notify);
+  async function refresh() {
+    if (refreshing || !owner) return;
+    manualSync.current = Date.now();
+    window.dispatchEvent(new Event("avren-sync"));
+    setRefreshing(true);
+    const version = loadId.current;
+    try {
+      await pending.current?.saved;
+      const data = await api<Account>("me", undefined, AbortSignal.timeout(15000));
+      if (version !== loadId.current) return;
+      if (data.user?.id !== owner) {
+        localStorage.removeItem("avren-local-owner");
+        location.reload();
+        return;
+      }
+      if (offlineOwner) await load(data);
+      else {
+        localStorage.setItem("avren-local-expires", String(data.expires ?? 0));
+        // A newer live event or save wins over an older HTTP snapshot.
+        setAccount(previous => previous === account ? data : previous);
+        invite(!!data.challengeInvite && page !== "stats");
+      }
+      refreshFriends(n => n + 1);
+      setRevision(n => n + 1);
+      void downloads.refresh();
+      notify("Library updated");
+    } catch {
+      notify("Couldn’t refresh. Check your connection and try again.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
   const music = usePlayer({
     userId: user?.id,
     username: user?.name,
@@ -639,7 +725,6 @@ function useStudioState(start: string) {
     candidates,
     ready: unlocked,
     incognito,
-    frequent: (id) => library.listens?.some((t) => t.id === id) ?? false,
     remember: record,
     notify,
     findMusic: () => navigate("search"),
@@ -682,6 +767,13 @@ function useStudioState(start: string) {
     if (!user) open("account");
   }
   return {
+    client,
+    phoneSearch,
+    closePhoneSearch,
+    preloads,
+    refresh,
+    refreshing,
+    revision,
     owner,
     ready,
     disconnected,

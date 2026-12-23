@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines } from "lucide-react";
 import { parseLyrics } from "@/lib/lyrics";
+import { usePosition } from "@/lib/use-player";
 import { useStudio } from "@/lib/studio";
 
 type Props = { text: string; offset: number; source?: string };
 
 export function LyricLines({ text, offset, source }: Props) {
   const { music, motion } = useStudio();
-  const { track, position } = music.state;
+  const { track } = music.state;
+  const position = usePosition(music);
   const rows = useMemo(() => parseLyrics(text), [text]);
   const timed = rows.some((line) => line.at >= 0);
   const now = position + offset;

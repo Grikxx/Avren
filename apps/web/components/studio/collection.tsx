@@ -25,7 +25,7 @@ import { ContinuousList, useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
 import { DownloadButton } from "./downloads";
 import { ShareButton } from "./social";
-import {PlaylistArt,CoverEditor} from "./artwork";
+import {PlaylistArt,CoverEditor,CoverImage} from "./artwork";
 import {ArtistLinks,Artists,FollowButton} from "./artists";
 import { SongList } from "./browse";
 import { StationButton } from "./song-mixes";
@@ -225,7 +225,7 @@ function Releases({ releases }: {releases: Artist["albums"]}) {
     </div>}
     <div className="release-grid">
       {visible.map(t => <button key={t.id} title={t.title} onClick={()=>navigate((t.kind??"album")+"-"+t.id)}>
-        <span className="release-art"><img draggable={false} loading="lazy" src={t.coverUrl} alt=""/><i><ChevronRight/></i></span>
+        <span className="release-art"><CoverImage url={t.coverUrl} size={512}/><i><ChevronRight/></i></span>
         <b dir="auto">{t.title}</b>
         <small>{t.year && t.year+" · "}{releaseLabel[t.kind ?? "album"]}</small>
       </button>)}
@@ -274,7 +274,7 @@ function Release() {
   return (
     <>
       <div className={"collection-head"+(artist?" artist-head":"")}>
-        {(artist?.coverUrl || list[0]) && <img draggable={false} src={artist?.coverUrl || list[0]?.coverUrl} alt="" />}
+        {(artist?.coverUrl || list[0]) && <CoverImage url={artist?.coverUrl || list[0]!.coverUrl} size={1080}/>}
         <div>
           <small>{artist ? "Artist" : list[0] && <>{type} · {kind==="podcast" ? list[0].artist : <ArtistLinks track={list[0]} />}</>}</small>
           <h1>{release.name}</h1>
@@ -375,7 +375,7 @@ function TrackCollection({
   return (
     <>
       <div className="collection-head playlist-head">
-        {saved?<button className="edit-image" title="Change playlist cover" onClick={()=>open("edit")}><PlaylistArt entry={entry}/><Pencil/></button>:<PlaylistArt entry={entry}/>}
+        {saved?<button className="edit-image" title="Change playlist cover" onClick={()=>open("edit")}><PlaylistArt entry={entry} size={1080}/><Pencil/></button>:<PlaylistArt entry={entry} size={1080}/>}
         <div>
           <small>
             {entry.folder && entry.folder + " · "}

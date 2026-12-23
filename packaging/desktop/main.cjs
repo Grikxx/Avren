@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell, Menu } = require("electron");
+const { app, BrowserWindow, session, shell, Menu, powerMonitor, powerSaveBlocker } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 // Chromium only sees the on-device player. Only the API bridge below uses
@@ -151,8 +151,10 @@ app.whenReady().then(async () => {
     minHeight: 530,
     autoHideMenuBar: true,
     backgroundColor: "#101012",
-    icon: path.join(__dirname, "icon.png"),
+    icon: path.join(app.isPackaged ? process.resourcesPath : __dirname, "icon.png"),
     webPreferences: {
+      // A minimized window still owns the audio graph, queue and device stream.
+      backgroundThrottling: false,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -161,6 +163,38 @@ app.whenReady().then(async () => {
     },
   });
   const web = win.webContents;
+  let blocker;
+  let releaseTimer;
+  function releasePower() {
+    clearTimeout(releaseTimer);
+    if (blocker !== undefined) powerSaveBlocker.stop(blocker);
+    blocker = undefined;
+  }
+  web.on("media-started-playing", () => {
+    clearTimeout(releaseTimer);
+    blocker ??= powerSaveBlocker.start("prevent-app-suspension");
+  });
+  web.on("media-paused", () => {
+    clearTimeout(releaseTimer);
+    // The outgoing and preloaded decks can swap in either event order.
+    releaseTimer = setTimeout(() => {
+      if (!web.isDestroyed() && !web.isCurrentlyAudible()) releasePower();
+    }, 2500);
+  });
+  web.on("render-process-gone", releasePower);
+  web.on("did-start-loading", releasePower);
+  function resume() {
+    if (!web.isDestroyed())
+      void web.executeJavaScript("window.dispatchEvent(new Event('avren-resume'))").catch(() => {});
+  }
+  powerMonitor.on("resume", resume);
+  powerMonitor.on("unlock-screen", resume);
+  win.on("restore", resume);
+  win.on("closed", () => {
+    releasePower();
+    powerMonitor.off("resume", resume);
+    powerMonitor.off("unlock-screen", resume);
+  });
   web.setUserAgent(web.getUserAgent() + " AvrenLocal/2");
   web.on("will-navigate", (event) => event.preventDefault());
   web.on("will-redirect", (event) => event.preventDefault());

@@ -14,6 +14,7 @@ import {
 } from "@/lib/discover";
 import type { taste } from "@/lib/recommend";
 import { useStudio } from "@/lib/studio";
+import { CoverImage } from "./artwork";
 
 const categories = [
   ["song", "Songs", Music2],
@@ -50,7 +51,7 @@ export function MixBrowser({
   pending: boolean;
   rotation: number;
 }) {
-  const { navigate, importPlaylist, library, owner, setCategory } = useStudio();
+  const { navigate, importPlaylist, library, owner, setCategory, page, revision: sync } = useStudio();
   const [kind, choose] = useState<SearchCategory>("song");
   const [revision, refresh] = useState(0);
   const [topic, setTopic] = useState("");
@@ -78,7 +79,7 @@ export function MixBrowser({
 
   // Music shelves share one lookup per recording. EP and show searches are
   // independent of the related-song fetch, including for a follow with no ID.
-  const key = JSON.stringify([owner, revision, special, special ? queries : sources]);
+  const key = JSON.stringify([owner, sync, revision, special, special ? queries : sources]);
   const waiting = !special && pending;
   const loading = kind !== "song" && !waiting && response?.key !== key;
   useEffect(() => {
@@ -109,6 +110,7 @@ export function MixBrowser({
   ), [kind, library, profile, response, key, songs, rotation, revision]);
   const label = categories.find(([id]) => id === kind)![1];
   const busy = waiting || loading;
+  if (page !== "suggestions") return null;
   return (
     <section className="discovery">
       <header className="discover-head">
@@ -157,11 +159,7 @@ export function MixBrowser({
                   else navigate(kind + "-" + item.id);
                 }}>
                   <span className="pick-art">
-                    <img draggable={false} src={item.coverUrl || "/art/records.jpg"} alt="" loading="lazy"
-                      onError={e => {
-                        if (e.currentTarget.getAttribute("src") !== "/art/records.jpg")
-                          e.currentTarget.src = "/art/records.jpg";
-                      }}/>
+                    <CoverImage url={item.coverUrl || "/art/records.jpg"} size={512}/>
                     <i><ArrowUpRight /></i>
                   </span>
                   <span className="labels">

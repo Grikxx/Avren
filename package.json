@@ -7,6 +7,7 @@
     "start": "node scripts/start.cjs",
     "test:desktop": "node scripts/check-desktop.cjs",
     "test:browser": "node scripts/check-player.cjs",
+    "test:android": "node scripts/check-android.cjs",
     "test": "npm --prefix apps/api test",
     "admin": "npm --prefix apps/api run admin --",
     "package:desktop": "npm --prefix packaging/desktop run build",

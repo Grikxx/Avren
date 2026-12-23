@@ -10,7 +10,7 @@ import {
   statistics, libraryStats, weekdays, hourName,
   type Statistics,
 } from "@/lib/statistics";
-import { Artwork } from "./artwork";
+import { Artwork, CoverImage } from "./artwork";
 import { SongInfo } from "./artists";
 import { exportJSON } from "./extras";
 import { ContinuousList } from "./list-tools";
@@ -72,7 +72,7 @@ function Rankings({ data }: {data: Statistics}) {
             </SongInfo>
           ) : artist ? (
             <button className="rank-item" onClick={() => viewArtist(artist.name, artist.id)}>
-              <img src={artist.coverUrl} alt="" loading="lazy"/><b>{artist.name}</b>
+              <CoverImage url={artist.coverUrl}/><b>{artist.name}</b>
             </button>
           ) : view === "Albums" && track ? (
             <button className="rank-item" disabled={!row.album} onClick={() => navigate("album-" + row.album)}>

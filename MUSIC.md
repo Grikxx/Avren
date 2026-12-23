@@ -12,7 +12,7 @@
 
 - Open **Settings → Sound settings** for separate streaming and download quality. Choose Data saver, Normal, High or Highest available. The rates shown depend on the recording. Changing streaming quality reloads the current online song at the same position. Saved downloads take priority on subsequent plays.
 - Automatic streaming uses a smaller stream on slow networks when the device reports connection information. On a reported 3G connection it can switch to the higher rate once buffered. Data saving, network conditions and device support affect preloading. A first request for an unfamiliar recording can take several seconds.
-- With **Preload next song** enabled, Avren can resolve likely search results, hovered songs and the next queue entry early. The second player prepares the upcoming song near the end of playback, following queue edits, shuffle and repeat. Preloading and automatic caching can use data before you listen. Turn them off in Sound settings to limit speculative traffic.
+- With **Preload current and next two songs** and **Cache streamed songs** enabled, Avren starts playback first. On a suitable connection it can cache the full current track, prepare the next track in a second player and fetch another for a second skip. Queue changes, storage limits, data saver, privacy settings and source availability affect preloading. Turn these options off in Sound settings to limit extra data use.
 - Choose **Download song** in a song menu or use the download arrow on a playlist or album. **Library → Downloads** shows progress, cancellation, local playback and removal. Explicit downloads stay separate from the 128 MB automatic cache for upcoming songs and replays. The cache favors frequently played and recent songs. **Clear cache** keeps explicit downloads. Pause history disables new automatic audio cache entries.
 - Audio is stored in Avren on this device, per account and server. Browser storage limits and eviction still apply. Clearing app data or removing the app can erase downloads. Open the web player online once to install its offline shell. The app packages already include it. An offline restart can open the last signed-in listener’s local library snapshot while their saved session is still valid. Reconnect to edit the synced library. Sign out before sharing a device.
 - **Lossless · FLAC** needs an original file. Import personal FLAC files under **Library → Local files**. For the self-hosted web player only, the server operator can set `AVREN_LOSSLESS_DIR` to a dedicated directory containing `<11-character song ID>.flac`. Signed-in listeners on that server can stream files by song ID. Only put music you intend and have permission to share there. Compressed online streams are never relabeled as lossless.
@@ -25,6 +25,10 @@ Download [Avren 1.0.0](https://github.com/Grikxx/Avren/releases/tag/v1.0.0) and 
 - **Windows** uses a portable x64 EXE. It is unsigned and may trigger a Windows warning. Check the download against the release checksums.
 - **Linux** uses an x86-64 AppImage. Run `chmod +x Avren-1.0.0-x86_64.AppImage` and then `./Avren-1.0.0-x86_64.AppImage`. If FUSE is unavailable, try `./Avren-1.0.0-x86_64.AppImage --appimage-extract-and-run`.
 - **Web** at [playavren.vercel.app](https://playavren.vercel.app) can browse the catalog and manage your library. To stream in a desktop browser, sign in to the desktop app and leave it open on the same computer. Allow local network access when prompted. The desktop app listens on 127.0.0.1 port 47643 for requests from the player site. On Android, play in the APK.
+
+In 1.1.0, Android has Home, Stats, Discover and Library tabs. The search button opens above the current screen. Swipe across the mini-player to change songs, up to expand and down to collapse. Pull down at the top of a tab to sync. Starting local playback activates Android media controls for background playback. Force-stopping the app ends playback.
+
+The desktop apps keep playing when minimized. Click **Reload** to sync the library and connected devices without restarting playback. Device controls require a live connection to the account server.
 
 The installed apps include the interface, artwork and an audio engine. They read their interface from the device, connect to the account API over HTTPS and fetch audio directly from the source. Downloads and imported files stay on that device. Use music you have permission to play and save.
 
@@ -51,7 +55,7 @@ Open **Library → Import playlist**. Paste a public Spotify playlist or album l
 
 ## Suggestions
 
-Import a playlist, like songs, follow artists or start listening to personalize **Suggestions**. Use **Play suggestions** or choose a song to start. Home stays focused on your library.
+Import a playlist, like songs, follow artists or start listening to personalize **Suggestions**. Avren keeps the selection between visits and refreshes it on a new day or when you refresh the mix. Use **Play suggestions** or choose a song to start. Home stays focused on your library.
 
 - **For you** builds a daily mix of up to 30 songs. It learns how often you finish or skip first plays and replays. It spaces out artists and lowers the priority of recent plays.
 - **Artist mixes** use artists you often hear together in playlists or listening sessions. Pinning a playlist gives it more influence. A single large compilation contributes less than repeated pairings.
@@ -66,7 +70,7 @@ Avren searches YouTube Music anonymously. Each installed app runs yt-dlp locally
 
 - **Queue** offers selection, reordering, playback speed, a sleep timer and A–B repeat. Drag the grip or focus it and use the up and down arrow keys. Each listener's queue reopens paused on this device. An active remote player takes precedence.
 - **Sound settings** includes preloading, crossfade, volume leveling, balance, an equalizer with named presets and separate quality controls. Preloading can use data before the next song starts.
-- Opening **Lyrics** for an online song looks up the artist and title through [LRCLIB](https://lrclib.net/docs). Avren checks the recording and duration, shows word or line timing when supplied, and tries YouTube Music for plain text by song ID if needed. Tap a timed line to seek. Scrolling pauses automatic following until you choose **Follow lyrics**. Use **Edit lyrics** to choose a version, adjust timing or save your own text. Local tracks use local lyrics only.
+- With preloading enabled, Avren can fetch lyrics for the playing and next online songs after playback starts. Opening **Lyrics** reuses these results. Avren looks up the artist and title through [LRCLIB](https://lrclib.net/docs). Avren checks the recording and duration, shows word or line timing when supplied, and tries YouTube Music for plain text by song ID if needed. Tap a timed line to seek. Scrolling pauses automatic following until you choose **Follow lyrics**. Use **Edit lyrics** to choose a version, adjust timing or save your own text. Local tracks use local lyrics only.
 - Automatic lyrics are cached per listener on this device for up to seven days and 24 songs. Manual saves take priority. **Settings → Pause history** stops new automatic lyric cache entries, listening history, skip and completion feedback, recent searches and queue saves. Saved libraries and live device controls still work.
 - In a playlist, use **…** to rename, pin, organize into a folder, duplicate, export or delete. **Select** handles bulk actions and manual order. Listening stats cover the most recent 500 plays.
 

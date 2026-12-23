@@ -92,3 +92,55 @@ test("listening stats use calendar dates, previous periods, exact recorded time 
   assert.equal(libraryStats(library).unplayed,0);
   assert.equal(statistics(emptyLibrary,{days:0,from:"",to:""}).current.count,0);
 });
+
+test("preloading follows shuffle, navigation history, repeat and sleep", async () => {
+  const { upcomingTracks } = await import("../../web/lib/playback");
+  const [a,b,c,d] = [1,2,3,4].map(i=>song("Lake",i)) as [Track,Track,Track,Track];
+  const state: Playback = {track:a,queue:[a,b,c,d],playing:true,position:2,speed:1,sleep:0,
+    volume:60,repeat:0,shuffle:false,suggestions:false};
+  assert.deepEqual(upcomingTracks(state),{next:b,later:c});
+  assert.deepEqual(upcomingTracks({...state,shuffle:true,order:[a.id,d.id,c.id,b.id]}),{next:d,later:c});
+  assert.deepEqual(upcomingTracks({...state,trail:{past:[],future:[d.id,b.id]}}),{next:b,later:d});
+  assert.deepEqual(upcomingTracks({...state,track:d,repeat:1}),{next:a,later:b});
+  for (const change of [{track:d},{repeat:2 as const},{sleep:-1},{loop:[0,1] as [number,number]}])
+    assert.deepEqual(upcomingTracks({...state,...change}),{});
+});
+
+test("artist mix uses verified credits when name search misses, and balances collaborators", async t => {
+  const { buildMix } = await import("../../web/lib/mixes");
+  const id = "UC"+"Z".repeat(22);
+  const seed = {...song("Echo",1),artists:[{name:"Echo",id},{name:"Lake"}]};
+  const other = {...song("Echo",2),artistId:"UC"+"X".repeat(22)};
+  const track = {...song("Echo",3),artistId:id};
+  const collab = song("Lake",4);
+  t.mock.method(globalThis,"fetch", async (path:string, request:RequestInit) => {
+    const body = JSON.parse(String(request.body));
+    if (path === "/api/artist") return Response.json({tracks:[track,seed]});
+    return Response.json(body.query === "Lake" ? [collab] : [other]);
+  });
+  const result = await buildMix({mode:"artist",seed},emptyLibrary,[],new AbortController().signal);
+  assert.deepEqual(result.map(t=>t.id), [track.id,collab.id]);
+});
+
+test("style mix uses playlist clues, spreads beyond the lead and removes hidden and duplicate recordings", async t => {
+  const { buildMix } = await import("../../web/lib/mixes");
+  const seed = song("Echo",1);
+  const similar = song("Lake",2);
+  const hidden = song("Lake",3);
+  const repeat = {...seed,id:"12345678901",title:seed.title+" (Official Audio)"};
+  const library = {...emptyLibrary,playlists:[{id:"list-a",name:"Mellow Jazz",tracks:[seed]}],hidden:[hidden]};
+  const requests:string[] = [];
+  t.mock.method(globalThis,"fetch", async (path:string,request:RequestInit) => {
+    if (path === "/api/related") return Response.json([repeat, song("Echo",4),seed]);
+    if (path === "/api/search") {
+      requests.push(JSON.parse(String(request.body)).query);
+      return Response.json([similar,hidden]);
+    }
+    return Response.json([]);
+  });
+  const result = await buildMix({mode:"style",seed},library,[],new AbortController().signal);
+  assert.deepEqual(requests,["Mellow Jazz songs"]);
+  assert.equal(result[0]?.id,similar.id);
+  assert(!result.some(t => [seed.id,repeat.id,hidden.id].includes(t.id)));
+  assert(songStyle(tracks.find(t=>t.title==="Snooze")!).genres.includes("R&B"));
+});

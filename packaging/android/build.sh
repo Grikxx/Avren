@@ -10,9 +10,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 test -s ../../apps/web/out/index.html || { echo 'Run npm run build before packaging.'; exit 1; }
 node ../../scripts/native-tools.mjs android
-mkdir -p "$out" "$work/classes" "$work/res/drawable-nodpi" "$work/dex"
-cp ../desktop/icon.png "$work/res/drawable-nodpi/"
-cp -R res/xml "$work/res/"
+mkdir -p "$out" "$work/classes" "$work/dex"
+cp -R res "$work/res"
 "$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml -o "$work/base.apk" "$work/resources.zip"
 node > "$work/Hosts.java" <<'JS'
@@ -26,7 +25,7 @@ final class Hosts {
   static final String WEB = ${JSON.stringify(web)};
 }`);
 JS
-javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java DeviceAudio.java "$work/Hosts.java"
+javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java PlayerHost.java PlaybackService.java DeviceAudio.java "$work/Hosts.java"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$android" --output "$work/dex" "$work/classes.jar"
 # aapt skips asset directories beginning with an underscore, including _next.

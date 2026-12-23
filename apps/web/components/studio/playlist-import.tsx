@@ -3,6 +3,7 @@ import { ListMusic, Play, Search } from "lucide-react";
 import { playlistId, time, type Playlist, type Track } from "@/lib/catalog";
 import { useStudio } from "@/lib/studio";
 import { ImportFiles } from "./import-files";
+import { Artwork } from "./artwork";
 import {
   restoreImport,
   splitImport,
@@ -571,7 +572,7 @@ export function PlaylistImport() {
                         : music.play(t, tracks)
                     }
                   >
-                    <img draggable={false} alt="" loading="lazy" src={t.coverUrl} />
+                    <Artwork track={t}/>
                     <span className="labels">
                       <b>{t.title}</b>
                       <small>{t.artist}</small>

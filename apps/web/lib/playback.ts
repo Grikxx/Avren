@@ -77,6 +77,16 @@ export function adjacent(s: Playback, dir: number, ended = false) {
   return list[(index + dir + list.length) % list.length] ?? s.track;
 }
 
+export function upcomingTracks(state: Playback) {
+  if (state.loop || !state.track.id) return {};
+  const next = adjacent(state, 1, true);
+  if (!next || next.id === state.track.id) return {};
+  const later = adjacent({
+    ...state, track: next, trail: playTrail(state, {track: next}, 1),
+  }, 1, true);
+  return { next, later: later?.id !== state.track.id && later?.id !== next.id ? later : undefined };
+}
+
 export function snapshot(state: Playback) {
   // Keep artwork and file bytes in IndexedDB. Only the device's file IDs are needed.
   return JSON.stringify({

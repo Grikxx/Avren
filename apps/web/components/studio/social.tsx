@@ -1,3 +1,4 @@
+import { CoverImage } from "./artwork";
 import { useEffect, useState } from "react";
 import {
   AudioLines,
@@ -360,7 +361,7 @@ export function SharePanel() {
     <div className="stack">
       <h2>Share {item.kind}</h2>
       <div className="track-info">
-        <img draggable={false} className="now-art" src={shareArtwork(item)} alt="" />
+        <CoverImage className="now-art" url={shareArtwork(item)}/>
         <span className="labels">
           <b>{item.title}</b>
           <small>{item.tracks.length} songs</small>
@@ -437,7 +438,7 @@ export function SharedPage() {
   return (
     <>
       <div className="collection-head">
-        <img draggable={false} alt="" src={shareArtwork(item)} />
+        <CoverImage url={shareArtwork(item)} size={1080}/>
         <div>
           <small>
             Shared {item.kind==="ep"?"EP":item.kind} · {list.length} {item.kind==="podcast"?"episodes":"songs"}

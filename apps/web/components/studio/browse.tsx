@@ -34,11 +34,12 @@ import {
   type Related,
 } from "@/lib/recommend";
 import { useStudio } from "@/lib/studio";
+import { automatic } from "@/lib/audio-cache";
 import { api, message } from "@/lib/api";
 import { ShareButton } from "./social";
 import {ContinuousList} from "./list-tools";
 import { ArtistLinks, Artists, FollowButton, SongInfo } from "./artists";
-import {Artwork,RecordDisc,PlaylistArt} from "./artwork";
+import {Artwork,CoverImage,RecordDisc,PlaylistArt} from "./artwork";
 import { Explore } from "./explore";
 import { StylePicker, styleName } from "./style-picker";
 import { StationList } from "./song-mixes";
@@ -127,7 +128,7 @@ function Shelf({ items }: { items: Track[] }) {
               title={t.title + " · " + t.artist}
             >
               <span className="art">
-                <Artwork track={t}/>
+                <Artwork track={t} size={512}/>
                 <span className={playing ? "show" : ""}>
                   {playing ? (
                     <Pause fill="currentColor" />
@@ -173,7 +174,7 @@ function Spotlight(){
   const {music,library,navigate,open,user,importPlaylist,motion,design}=useStudio();
   function designCover(item:Track){
     return <>{design.artwork !== "Cover" && <RecordDisc track={item}/>}
-      {design.artwork !== "Vinyl" && <Artwork track={item} className="record-cover" />}</>;
+      {design.artwork !== "Vinyl" && <Artwork track={item} className="record-cover" size={1080}/>}</>;
   }
   const {track,playing,position}=music.state;
   const last=track.id ? track : library.history[0];
@@ -256,14 +257,42 @@ export function Home() {
   </>
 }
 
-export function Suggestions() {
-  const { music, library, candidates, owner } = useStudio();
+// Keep the feed and category selection alive between visits, without
+// keeping hidden song rows in the DOM. Only mount after audio gets priority.
+export function Suggestions({ onDaily }: { onDaily: (list: Track[]) => void }) {
+  const { page, user, music, incognito, owner } = useStudio();
+  const [started, start] = useState(false);
+  const visible = page === "suggestions";
+  const { playing, buffering, track } = music.state;
+  useEffect(() => {
+    if (started) return;
+    if (visible) { start(true); return; }
+    if (!user || incognito || !music.sound.preload || music.sound.quality === "saver" ||
+        !navigator.onLine || automatic() !== "auto" || buffering || track.id.startsWith("file:")) return;
+    const timer = setTimeout(() => start(true), playing ? 1400 : 650);
+    return () => clearTimeout(timer);
+  }, [visible, started, user, incognito, music.sound.preload, music.sound.quality, playing, buffering, track.id]);
+  return started || visible ? <Feed key={owner} onDaily={onDaily}/> : null;
+}
+
+function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
+  const { music, library: current, candidates: latest, owner, revision: sync, client } = useStudio();
   const [mood, choose] = useState("");
   const [revision, refresh] = useState(0);
   const [response, fill] = useState<{ key: string; groups: Related[] }>();
   const now = Date.now();
   const day = rotationFor(now, false);
+  // History changes on every play. Freeze the ranking inputs until a real
+  // refresh, a new day or the first personalized signal on an empty account.
+  const [source, freeze] = useState({ library: current, candidates: latest, day, sync });
+  const { library, candidates } = source;
   const profile = useMemo(() => taste(library), [library]);
+  useEffect(() => {
+    if (source.day !== day || source.sync !== sync ||
+        (!profile.seeds.size && library !== current && taste(current).seeds.size)) {
+      freeze({ library: current, candidates: latest, day, sync });
+    }
+  }, [day, sync, current, latest, library, profile, source]);
   const artists = useMemo(() => artistSeeds(profile, day), [profile, day]);
   const selected = artists.find((s) => mood === "artist/" + s.name);
   const focus = selected?.name ?? "";
@@ -284,7 +313,7 @@ export function Suggestions() {
   }
   // Depend on the actual requests, not on playhead or library object changes.
   const key = JSON.stringify([
-    owner, style,
+    owner, style, source.sync, revision,
     seeds.map(({ id, artist }) => id || artist),
     discover,
     rotation,
@@ -331,11 +360,12 @@ export function Suggestions() {
       abort.abort();
     };
   }, [pending, seeds, key, discover, library, profile, rotation, style]);
+  const listening = mood === "replay" ? current : library;
   const picks = useMemo(() => {
     if (mood === "replay")
       return topSongs(
-        replay(library.listens ?? [], profile, Date.now()),
-        library,
+        replay(listening.listens ?? [], taste(listening), Date.now()),
+        listening,
       ).map((row) => row.track);
     const pool = mix
       ? [...tracks, ...candidates]
@@ -350,6 +380,7 @@ export function Suggestions() {
     });
   }, [
     library,
+    listening,
     mood,
     mix,
     candidates,
@@ -360,7 +391,14 @@ export function Suggestions() {
     discover,
     focus,
   ]);
-  const list = on ? music.state.queue : picks;
+  const visible = useMemo(() => {
+    const hidden = new Set(current.hidden?.map(t => t.id));
+    return picks.filter(t => !hidden.has(t.id));
+  }, [current.hidden, picks]);
+  useEffect(() => {
+    if (!mood && !on && visible.length) onDaily(visible);
+  }, [visible, mood, on, onDaily]);
+  const list = on ? music.state.queue : visible;
   const covers = [...new Map([...list.slice(0, 8), ...tracks].map(t => [t.coverUrl, t])).values()].slice(0, 3);
   const fallback =
     active && !pending && !response?.groups.some((g) => g.songs.length);
@@ -386,12 +424,15 @@ export function Suggestions() {
           <h2 className={heading.length > 18 ? "long" : ""}>{heading}</h2>
           <p role="status">{note}</p>
           <div className="mix-actions">
-            <button role="switch" aria-checked={on} aria-label="Play suggestions" disabled={!list.length || pending}
+            <button role="switch" aria-checked={on} aria-label="Play suggestions" disabled={!list.length}
               onClick={() => on ? music.apply({ playing: false, suggestions: false }) : music.play(list[0]!, list, true, false)}>
               {on ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}{on ? "Pause" : "Play mix"}
             </button>
             {!on && mood !== "replay" && (
-              <button disabled={pending} title="Refresh" aria-label="Refresh" onClick={() => refresh(r => r + 1)}>
+              <button disabled={pending} title="Refresh" aria-label="Refresh" onClick={() => {
+                freeze({ library: current, candidates: latest, day, sync });
+                refresh(r => r + 1);
+              }}>
                 <RefreshCw className={pending ? "buffering" : ""}/>
               </button>
             )}
@@ -399,15 +440,15 @@ export function Suggestions() {
           </div>
         </div>
       </section>
-      <StationList songs={list}/>
+      {client !== "android" && <StationList songs={list}/>}
       </div>
       <div className="mix-tools">
         <div className="mix-filters" role="group" aria-label="Choose a mix">
           {[
             ["", "For you"],
             ["discover", "Discover"],
-            ...(library.listens?.length ? [["replay", "Replay"]] : []),
-            ...artists.filter((a, i) => i < 4 || a === selected).map(a => ["artist/" + a.name, a.artist + " mix", profile.familiar.get(a.id)?.coverUrl]),
+            ...(current.listens?.length ? [["replay", "Replay"]] : []),
+            ...artists.filter((a, i) => client !== "android" && (i < 4 || a === selected)).map(a => ["artist/" + a.name, a.artist + " mix", profile.familiar.get(a.id)?.coverUrl]),
           ].map(([item, label, photo]) => (
             <button aria-pressed={mood === item} key={item} onClick={() => select(item!)}>
               {photo && <img alt="" src={photo} draggable={false} />}<span>{label}</span>
@@ -416,7 +457,7 @@ export function Suggestions() {
         </div>
         <StylePicker value={style} onChange={select} />
       </div>
-      {pending ? <Searching kind="song"/> : list.length ? (
+      {pending && !list.length ? <Searching kind="song"/> : list.length ? (
         <>
           <div className="mix-list-title"><h2>{on ? "Your queue" : "In this mix"}</h2>
             <span>{list.length.toLocaleString()} {list.length === 1 ? "song" : "songs"}</span>
@@ -465,7 +506,7 @@ export function Results() {
     logSearch,
     clearSearch,
   } = useStudio();
-  const {category:kind,setCategory:choose}=useStudio();
+  const {category:kind,setCategory:choose,preloads,revision}=useStudio();
   const [results, setResults] = useState<(Track & {kind?:ReleaseKind; year?:string})[]>([]);
   const [status, setStatus] = useState("");
   const q = query.trim().toLowerCase();
@@ -494,7 +535,10 @@ export function Results() {
     setStatus("pending");
     const abort = new AbortController();
     const timer = setTimeout(() => {
-      api<Track[]>("search", { query: query.trim(), id, kind }, abort.signal)
+      const request = incognito
+        ? api<Track[]>("search", { query: query.trim(), id, kind }, abort.signal)
+        : preloads.search(query, kind, id);
+      request
         .then((rows) => {
           if (abort.signal.aborted) return;
           setResults(rows);
@@ -504,12 +548,12 @@ export function Results() {
         .catch((e) => {
           if (!abort.signal.aborted) setStatus(message(e));
         });
-    }, 300);
+    }, 170);
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, q, source, id, kind, playable, cache, incognito]);
+  }, [query, q, source, id, kind, playable, cache, incognito, preloads, revision]);
   // Resolve the likely search hit before a tap. Audio bytes wait for play.
   const first =
     playable && q.length >= 2 && !source ? (results[0] ?? songs[0]) : undefined;
@@ -593,7 +637,7 @@ export function Results() {
                     }}
                   >
                     <span className={"thumbnail"+(kind==="artist"?" artist":"")}>
-                      <img draggable={false} alt="" src={item.coverUrl} />
+                      <CoverImage url={item.coverUrl} />
                     </span>
                     <span className="labels">
                       <b>{item.title}</b>

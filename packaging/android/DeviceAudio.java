@@ -23,16 +23,26 @@ final class DeviceAudio {
   private final Context app;
   private final File bin, runtime;
   private final ExecutorService pool = Executors.newFixedThreadPool(2);
-  private final Map<String, Future<List<Source>>> pending = new HashMap<>();
+  private final LinkedHashMap<String, Lookup> pending = new LinkedHashMap<>();
   private final LinkedHashMap<String,List<Source>> cache = new LinkedHashMap<>();
 
   DeviceAudio(Context context) {
     app = context.getApplicationContext();
     bin = new File(app.getApplicationInfo().nativeLibraryDir);
     runtime = new File(app.getNoBackupFilesDir(), "python-0.18.1-2026.12.12-r1");
+    // Unpack once while the account screen loads, off the UI thread.
+    pool.execute(() -> {
+      try { prepare(); } catch (IOException ignored) { /* retry on first play */ }
+    });
   }
 
-  void close() { pool.shutdownNow(); }
+  void close() {
+    synchronized(cache) {
+      for (Lookup job : pending.values()) job.cancel();
+      pending.clear();
+      pool.shutdownNow();
+    }
+  }
 
   private synchronized void prepare() throws IOException {
     File ready = new File(runtime, "ready");
@@ -95,8 +105,25 @@ final class DeviceAudio {
         || u.getUserInfo() != null || u.getPort() != -1) throw new IOException();
     return u;
   }
-  private List<Source> resolve(String id) throws Exception {
+  // Aborting a fetch in WebView doesn't interrupt shouldInterceptRequest.
+  // Keep at most two lookups, sharing requests for the same recording. On
+  // rapid skips terminate the obsolete process, not just the Future waiting
+  // on its blocking stdout read.
+  private final class Lookup {
+    volatile Process process;
+    final Future<List<Source>> result;
+    Lookup(String id) {
+      result = pool.submit(() -> resolve(id, this));
+    }
+    void cancel() {
+      result.cancel(true);
+      Process running = process;
+      if (running != null) running.destroyForcibly();
+    }
+  }
+  private List<Source> resolve(String id, Lookup job) throws Exception {
     prepare();
+    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
     ProcessBuilder command = new ProcessBuilder(
       new File(bin, "libpython.so").getAbsolutePath(), "-B", "-s",
       new File(runtime,"yt-dlp").getAbsolutePath(),
@@ -115,6 +142,11 @@ final class DeviceAudio {
     command.directory(runtime);
     command.redirectError(new File("/dev/null"));
     Process child = command.start();
+    job.process = child;
+    if (Thread.currentThread().isInterrupted()) {
+      child.destroyForcibly();
+      throw new InterruptedException();
+    }
     ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     timer.schedule(() -> child.destroyForcibly(), 14, TimeUnit.SECONDS);
     try (InputStream input = child.getInputStream();
@@ -147,26 +179,34 @@ final class DeviceAudio {
   }
 
   private List<Source> sources(String id, boolean warm) throws Exception {
-    Future<List<Source>> job;
+    Lookup job;
     synchronized(cache) {
       List<Source> hit=cache.get(id);
       if(hit!=null && hit.get(0).expires > android.os.SystemClock.elapsedRealtime()) return hit;
       job=pending.get(id);
       if(job==null) {
-        if(pending.size() >= (warm ? 1 : 3)) throw new IOException("Busy");
-        job=pool.submit(() -> resolve(id));
+        if(warm && !pending.isEmpty()) throw new IOException("Busy");
+        if(pending.size() >= 2) {
+          String oldest = pending.keySet().iterator().next();
+          pending.remove(oldest).cancel();
+        }
+        job=new Lookup(id);
         pending.put(id,job);
       }
     }
     try {
-      List<Source> result=job.get(16, TimeUnit.SECONDS);
+      List<Source> result=job.result.get(16, TimeUnit.SECONDS);
       synchronized(cache) {
-        if(cache.size()>=64)cache.remove(cache.keySet().iterator().next());
-        cache.put(id,result);
+        if (pending.get(id) == job) {
+          if(cache.size()>=64)cache.remove(cache.keySet().iterator().next());
+          cache.put(id,result);
+        }
       }
       return result;
     } finally {
-      synchronized(cache) {pending.remove(id,job);}
+      synchronized(cache) {
+        if(pending.remove(id,job) && !job.result.isDone()) job.cancel();
+      }
     }
   }
   private static Source choose(List<Source> list,String format) throws IOException {
@@ -209,9 +249,13 @@ final class DeviceAudio {
       for(Map.Entry<String,String> h:request.getRequestHeaders().entrySet())
         if("range".equalsIgnoreCase(h.getKey()))range=h.getValue();
       if(range!=null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}"))return json(416,"{}");
-      return stream(item,range);
+      try {
+        return stream(item,range);
+      } catch (IOException e) {
+        synchronized(cache){cache.remove(id,list);}
+        throw e;
+      }
     } catch(Exception e) {
-      synchronized(cache){cache.remove(id);}
       android.util.Log.w("AvrenAudio","Local playback unavailable: " + e.getClass().getSimpleName());
       return json(502,"{\"error\":\"Audio unavailable on this device.\"}");
     }

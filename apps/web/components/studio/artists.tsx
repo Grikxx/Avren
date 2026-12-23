@@ -3,6 +3,7 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { useStudio } from "@/lib/studio";
 import { spotlights, type ArtistProfile, type Track } from "@/lib/catalog";
 import { songArtists } from "@/lib/credits";
+import { CoverImage } from "./artwork";
 
 export function ArtistLinks({ track }: { track: Track }) {
   const { viewArtist, findingArtist } = useStudio();
@@ -124,7 +125,7 @@ export function Artists({preview=false}:{preview?:boolean}) {
     <div className={"people"+(preview?" preview":"")}>
       {visible.map(profile=><article key={profile.name}>
         <button onClick={()=>viewArtist(profile.name,profile.id)} title={"View "+profile.name}>
-          <span className="portrait">{profile.coverUrl?<img draggable={false} src={profile.coverUrl} alt="" loading="lazy"/>:<UserRound/>}</span>
+          <span className="portrait">{profile.coverUrl?<CoverImage url={profile.coverUrl}/>:<UserRound/>}</span>
           <b>{profile.name}</b>
         </button>
         {!preview && <FollowButton profile={profile} compact/>}

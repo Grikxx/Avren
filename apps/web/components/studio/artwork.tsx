@@ -1,13 +1,30 @@
 import { useMemo, useRef, useState } from "react";
 import { Camera, Heart, History, RotateCcw } from "lucide-react";
 import { playlistArtwork } from "@/lib/playlist-art";
+import { coverSource, fallbackCover } from "@/lib/cover";
 import { isPlaylist, type Playlist, type Track } from "@/lib/catalog";
 
-export function Artwork({track, className}:{track:Track;className?:string}) {
-  return <img draggable={false} className={className} alt="" src={track.coverUrl} data-video={track.id} loading="lazy" />;
+type Size = 256 | 512 | 1080;
+export function CoverImage({url = "/art/records.jpg", video, className, size = 256}: {
+  url?: string; video?: string; className?: string; size?: Size;
+}) {
+  const src = coverSource(url, size);
+  const resized = src !== url;
+  return <img draggable={false} className={className} alt="" src={src} data-video={video}
+    data-original={resized ? url : undefined} data-upgraded={resized ? src : undefined}
+    decoding="async" loading={size === 1080 ? "eager" : "lazy"}
+    onLoad={resized ? e => {
+      // Some video thumbnails return a tiny placeholder with HTTP 200.
+      const image = e.currentTarget;
+      if (image.src === src && image.naturalWidth <= 120) fallbackCover(image);
+    } : undefined}/>;
 }
 
-export function PlaylistArt({ entry }: { entry: Playlist }) {
+export function Artwork({track, className, size}:{track:Track;className?:string;size?:Size}) {
+  return <CoverImage url={track.coverUrl} className={className} video={track.id} size={size}/>;
+}
+
+export function PlaylistArt({ entry, size = 512 }: { entry: Playlist; size?: Size }) {
   const special = entry.id === "liked" || entry.id === "history";
   const album = !isPlaylist(entry) ? entry.tracks[0] : undefined;
   const generate = !special && !album && !entry.cover;
@@ -18,9 +35,9 @@ export function PlaylistArt({ entry }: { entry: Playlist }) {
   return (
     <span className={"playlist-art" + (special ? " " + entry.id : "")}>
       {entry.cover || artwork ? (
-        <img draggable={false} src={entry.cover || artwork} alt="" loading="lazy" />
+        <CoverImage url={entry.cover || artwork} size={size}/>
       ) : album ? (
-        <Artwork track={album} />
+        <Artwork track={album} size={size}/>
       ) : entry.id === "liked" ? (
         <Heart fill="currentColor" />
       ) : (
@@ -45,15 +62,26 @@ export function CoverEditor({entry,cover,onChange}:{entry:Playlist;cover?:string
       await image.decode();
       const side=Math.min(image.width,image.height);
       const canvas=document.createElement("canvas");
-      canvas.width=canvas.height=Math.min(side,512);
       const ctx=canvas.getContext("2d");
       if(!ctx || !side) throw new Error();
-      ctx.drawImage(image,(image.width-side)/2,(image.height-side)/2,side,side,0,0,canvas.width,canvas.height);
-      for(const quality of [.9,.8,.68,.5]){
-        const data=canvas.toDataURL("image/jpeg",quality);
-        if(data.length<=240000 && data.startsWith("data:image/jpeg;")) {
-          onChange(data);
-          return;
+      // Keep as much detail as the synced playlist cover limit allows.
+      for (const limit of [1080, 840, 640, 512]) {
+        canvas.width=canvas.height=Math.min(side,limit);
+        ctx.imageSmoothingQuality="high";
+        ctx.drawImage(image,(image.width-side)/2,(image.height-side)/2,side,side,0,0,canvas.width,canvas.height);
+        for (const quality of (limit === 512 ? [.9,.78,.64] : [.92,.82])) {
+          const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve,"image/jpeg",quality));
+          if (!jpeg || jpeg.size > 179980) continue;
+          const data = await new Promise<string>((resolve,reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = reject;
+            reader.readAsDataURL(jpeg);
+          });
+          if (data.length<=240000 && data.startsWith("data:image/jpeg;")) {
+            onChange(data);
+            return;
+          }
         }
       }
       throw new Error();

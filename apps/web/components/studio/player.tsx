@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { isLocal } from "@/lib/local-audio";
 import { browserBridge } from "@/lib/audio-cache";
+import { usePosition } from "@/lib/use-player";
 import { useStudio } from "@/lib/studio";
 import { time } from "@/lib/catalog";
 import {Artwork,RecordDisc} from "./artwork";
@@ -74,7 +75,8 @@ export function Transport() {
 }
 export function Timeline() {
   const { music } = useStudio();
-  const { position: elapsed, track } = music.state;
+  const { track } = music.state;
+  const elapsed = usePosition(music);
   const [scrub, setScrub] = useState<number>();
   const position = scrub ?? elapsed;
   return (
@@ -121,7 +123,7 @@ export function NowPlaying() {
       </button>
       <img draggable={false} className="listening-wash" src={track.coverUrl} alt=""/>
       <div className="record-view" key={track.id}>
-        {design.artwork !== "Vinyl" && <Artwork track={track} className="record-cover" />}
+        {design.artwork !== "Vinyl" && <Artwork track={track} className="record-cover" size={1080}/>}
         {design.artwork !== "Cover" && <RecordDisc track={track}/>}
       </div>
       <div className="record-details">

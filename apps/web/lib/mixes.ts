@@ -55,7 +55,7 @@ export function interleave(artists: ArtistCredit[], pool: Track[], exclude: Trac
 }
 
 const genres = {
-  Pop: /\bpop\b/i, "R&B": /\br&?b\b/i, "Hip hop": /\b(hip[ -]?hop|rap|trap)\b/i,
+  Pop: /\bpop\b/i, "R&B": /\br\s*(?:&|n|and)\s*b\b/i, "Hip hop": /\b(hip[ -]?hop|rap|trap)\b/i,
   Rock: /\brock\b/i, Electronic: /\b(electro(nic)?|edm|synth|techno|house)\b/i,
   Alternative: /\b(indie|alternative)\b/i, Jazz: /\bjazz\b/i, Soul: /\bsoul\b/i,
   Classical: /\bclassical\b/i, Metal: /\bmetal\b/i, Country: /\bcountry\b/i,
@@ -86,6 +86,16 @@ export function songStyle(t: Track, context: string[] = []) {
 async function searchSongs(name: string, signal: AbortSignal) {
   return name.length < 2 ? [] : api<Track[]>("search", { query: name, kind: "song" }, signal).catch(() => []);
 }
+async function artistSongs(artist: ArtistCredit, signal: AbortSignal) {
+  // Artist pages disambiguate names, while song search often supplies more
+  // releases. Neither a missing artist shelf nor a failed search is fatal.
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  const [page, hits] = await Promise.all([
+    artist.id ? api<{ tracks: Track[] }>("artist", {id:artist.id}, deadline).catch(() => null) : null,
+    searchSongs(artist.name.length === 1 ? artist.name + " songs" : artist.name, deadline),
+  ]);
+  return [...page?.tracks ?? [], ...hits].filter(t => matchesArtist(t, artist));
+}
 const nearby = (id: string, signal: AbortSignal) =>
   api<Track[]>("related", {id}, signal).catch(() => []);
 
@@ -95,38 +105,54 @@ export async function buildMix(request: MixRequest, library: Library, candidates
   const rotation = Math.floor(Math.random() * 1e6);
   if (request.mode === "style") {
     const { seed } = request;
+    const localClues = library.playlists.filter(p => p.tracks.some(t => t.id === seed.id)).map(p => p.name);
     const [related, shelves] = await Promise.all([
-      nearby(seed.id, signal),
-      api<CollectionPick[]>("discover", { id: seed.id }, signal).catch(() => []),
+      nearby(seed.id, AbortSignal.any([signal, AbortSignal.timeout(5500)])),
+      api<CollectionPick[]>("discover", { id: seed.id },
+        AbortSignal.any([signal, AbortSignal.timeout(2900)])).catch(() => []),
     ]);
-    const clues = shelves.filter(s => s.kind === "playlist").map(s => s.title);
+    const clues = [...localClues, ...shelves.filter(s => s.kind === "playlist").map(s => s.title)];
     const style = songStyle(seed, clues);
     const tags = [...style.moods, ...style.genres];
     const matches = (t: Track) => {
       const other = songStyle(t);
       return [...other.moods, ...other.genres].filter(tag => tags.includes(tag)).length;
     };
-    const local = tags.length ? fallback.filter(matches) : [];
-    // Related recordings are the main source even for music with no labels.
-    // Search by style only if the provider has no neighbors for this recording.
-    const alternatives = !related.length && tags.length
-      ? await searchSongs(tags.join(" ") + " songs", signal) : [];
-    const ranked = recommend(library, [...alternatives, ...local], {
-      profile, rotation, related: [{ seed: seed.id, songs: related }],
-    }).filter(t => t.id !== seed.id && recording(t) !== recording(seed));
-    const scores = new Map(ranked.map((t, i) => [t.id, matches(t) * 6 - i]));
-    return ranked.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!).slice(0, 40);
+    const local = tags.length ? fallback.filter(t => style.genres.length
+      ? songStyle(t).genres.some(tag => style.genres.includes(tag))
+      : !!matches(t)) : [];
+    const lead = mixArtists(seed)[0];
+    const otherArtist = (t: Track) => !lead || !matchesArtist(t, lead);
+    const fresh = (t: Track) => t.id !== seed.id && recording(t) !== recording(seed);
+    const diverse = new Set(related.filter(t => fresh(t) && otherArtist(t)).map(t => canonical(mainArtist(t.artist))));
+    // A provider can return an entire album by the seed artist. Add style
+    // matches in that case, and expand a different recording if untagged.
+    const similar = related.find(fresh);
+    const query = [style.moods[0], style.genres[0]].filter(Boolean).join(" ");
+    const extra = diverse.size >= 4 ? [] : query
+      ? await searchSongs(query + " songs", signal)
+      : similar && related.length > 1 ? await nearby(similar.id, signal) : [];
+    const ranked = recommend(library, local, {
+      profile, rotation, related: [{ seed: seed.id, songs: related },
+        { seed: seed.id, songs: extra, indirect: true }],
+    }).filter(fresh);
+    const provider = new Set([...related,...extra].map(t=>t.id));
+    const score = new Map(ranked.map((t,i) => [t.id,
+      matches(t) * 4 + Number(otherArtist(t)) * 8 + Number(provider.has(t.id)) * 6 - i]));
+    return ranked.sort((a, b) => score.get(b.id)! - score.get(a.id)!).slice(0, 40);
   }
   const station = request.mode === "station";
   const artists = station ? [request.artist] : mixArtists(request.seed);
   const results: Track[][] = [];
   // Limit concurrent requests for unusually long collaboration credits.
   for (let i = 0; i < artists.length && !signal.aborted; i += 3) {
-    results.push(...await Promise.all(artists.slice(i, i + 3).map(a => searchSongs(a.name, signal))));
+    results.push(...await Promise.all(artists.slice(i, i + 3).map(a => artistSongs(a, signal))));
   }
   const seed = station ? undefined : request.seed;
   const catalog = station ? request.songs ?? [] : [];
-  const pool = [...results.flat(), ...catalog, ...fallback];
+  const related = seed && results.some(group => !group.some(t => recording(t) !== recording(seed)))
+    ? await nearby(seed.id, signal) : [];
+  const pool = [...results.flat(), ...related, ...catalog, ...fallback];
   const eligible = pool.filter(t => artists.some(a => matchesArtist(t, a)));
   const ranked = recommend(library, eligible, { profile, rotation });
   return interleave(artists, ranked, seed ? [seed] : []).slice(0, 40);

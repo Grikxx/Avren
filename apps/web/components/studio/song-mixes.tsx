@@ -7,7 +7,7 @@ import { mixArtists, songStyle, type MixRequest } from "@/lib/mixes";
 import { spotlights, type ArtistProfile, type Track } from "@/lib/catalog";
 import { normalized } from "@/lib/credits";
 import { useStudio } from "@/lib/studio";
-import { Artwork } from "./artwork";
+import { Artwork, CoverImage } from "./artwork";
 
 export function StationList({ songs }: { songs: Track[] }) {
   const { music, library } = useStudio();
@@ -32,7 +32,7 @@ export function StationList({ songs }: { songs: Track[] }) {
       <button key={name} aria-label={"Start " + name + " station"}
         title={"Start " + name + " station"} disabled={!!music.mixPending}
         onClick={() => void music.startMix({ mode: "station", artist: { name, id }, songs })}>
-        <img alt="" draggable={false} src={coverUrl}/>
+        <CoverImage url={coverUrl}/>
         <b>{name}</b>
         {music.mixPending === name ? <LoaderCircle className="buffering"/> : <ArrowUpRight/>}
       </button>

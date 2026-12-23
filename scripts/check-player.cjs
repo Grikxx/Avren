@@ -531,7 +531,9 @@ async function suggestions(page, log) {
   await title(page.locator("main .song-list").first(), "Unlike").waitFor();
   await button(page, "Home").click();
   assert.equal(await page.locator(".mix-filters").count(), 0);
-  assert(!log.some((url) => url.endsWith("/related")));
+  await page.waitForFunction(() => performance.getEntriesByType("resource").some(r => r.name.endsWith("/related")));
+  const lookups = () => log.filter(url => url.endsWith("/related")).length;
+  const primed = lookups();
   await button(page, "Suggestions").click();
   await page.getByText("Inspired by The Echoes").waitFor();
   assert.equal(
@@ -539,12 +541,18 @@ async function suggestions(page, log) {
     "Fourth",
   );
   assert.equal(await page.getByText("Fourth (Official Audio)").count(), 0);
+  assert.equal(lookups(), primed, "Use the mix warmed before opening Suggestions");
   await button(page, "The Echoes mix").click();
   await page.getByRole("heading", { name: "The Echoes mix" }).waitFor();
   assert.equal(
     await page.locator("main .track-row b").first().innerText(),
     "Fourth",
   );
+  const count = lookups();
+  await button(page, "Home").click();
+  await button(page, "Suggestions").click();
+  await page.getByRole("heading", { name: "The Echoes mix" }).waitFor();
+  assert.equal(lookups(), count, "Revisiting Suggestions must keep the selected mix");
   await button(page, "Discover").click();
   await page.getByRole("heading", { name: "Discover weekly" }).waitFor();
   assert.equal(

@@ -1,5 +1,7 @@
 "use client";
 
+import { Fragment, useCallback, useState } from "react";
+import { type Track } from "@/lib/catalog";
 import { Navigation, TopBar } from "./nav";
 import { Player, NowPlaying } from "./player";
 import { Collection } from "./collection";
@@ -18,13 +20,24 @@ import "./discovery.css";
 import "./stats.css";
 import "./signin.css";
 import { LocalFiles } from "./sound";
+import { AndroidBar, AndroidHome, AndroidPlayer, AndroidTabs, RefreshIndicator } from "./android";
+import { useAndroidNavigation } from "./gestures";
+import { BackgroundLookups } from "./preload";
+import "./android.css";
 
 function Screen() {
-  const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate } =
+  const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate,client,incognito,phoneSearch } =
     useStudio();
+  const android = client === "android";
+  const listener = owner + incognito;
+  const [daily, saveDaily] = useState<{ listener: string; tracks: Track[] }>();
+  const setDaily = useCallback((tracks: Track[]) => {
+    if (android) saveDaily({ listener, tracks });
+  }, [android, listener]);
+  useAndroidNavigation();
   if (!ready || !owner) {
     return (
-      <main className="avren Midnight accent-cherry signin">
+      <main className={"avren Midnight accent-cherry signin" + (android ? " android" : "")}>
         <section>
           <div className="signin-logo">Avren</div>
           {ready ? <Auth /> : <p role="status">Checking your session…</p>}
@@ -40,19 +53,20 @@ function Screen() {
         (music.state.playing ? "spinning " : "") +
         theme + " " +
         Object.entries(design).map(([key, value]) => key + "-" + value.toLowerCase()).join(" ") +
-        (music.expanded ? " theater" : "")
+        (music.expanded ? " theater" : "") +
+        (android ? " android" : "")
       }
     >
-      <Navigation />
-      <div className="workspace">
-        <TopBar />
-        <NowPlaying />
-        <main ref={content}>
-          <div className="page" key={page}>
+      <BackgroundLookups/>
+      {android ? <AndroidTabs/> : <Navigation />}
+      <div className="workspace" inert={android && music.expanded}>
+        {android ? <><AndroidBar/><RefreshIndicator/></> : <><TopBar /><NowPlaying /></>}
+        <main ref={content} inert={android && phoneSearch}>
+          <div className="page" data-view={page}>
+            <Suggestions key={listener} onDaily={setDaily} />
+            {page !== "suggestions" && <Fragment key={page}>
             {page === "home" ? (
-              <Home />
-            ) : page === "suggestions" ? (
-              <Suggestions key={owner} />
+              android ? <AndroidHome daily={daily?.listener === listener ? daily.tracks : []}/> : <Home />
             ) : page === "stats" ? (
               <Stats key={owner}/>
             ) : page === "search" ? (
@@ -70,10 +84,11 @@ function Screen() {
             ) : (
               <Collection />
             )}
+            </Fragment>}
           </div>
         </main>
       </div>
-      <Player />
+      {android ? <AndroidPlayer/> : <Player />}
       {toast && !panel && !music.problem && (
         <div role="status" className="toast">
           {toast}

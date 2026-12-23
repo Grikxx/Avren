@@ -1,10 +1,12 @@
 import { ArtistLinks } from "./artists";
+import { Artwork } from "./artwork";
 import { useState, useEffect, useRef } from "react";
 import { ListMusic, Music2, SlidersHorizontal, Search, X } from "lucide-react";
 import { api, message } from "@/lib/api";
 import { lyricQuery, rankLyrics, stamp, type Match } from "@/lib/lyrics";
 import { loadLyrics, type LyricSheet } from "@/lib/lyric-lookup";
 import { isLocal } from "@/lib/local-audio";
+import { usePosition } from "@/lib/use-player";
 import { useStudio } from "@/lib/studio";
 import { time } from "@/lib/catalog";
 import { Timeline, Transport, Recovery } from "./player";
@@ -18,7 +20,7 @@ export function Lyrics() {
 }
 
 function LyricsScreen({ id }: { id: string }) {
-  const { music, open, owner, incognito } = useStudio();
+  const { music, open, owner, incognito, preloads } = useStudio();
   const { track } = music.state;
   const [saved, store] = useState(() => localStorage.getItem(id) || "");
   const [sheet, show] = useState<LyricSheet>();
@@ -36,19 +38,16 @@ function LyricsScreen({ id }: { id: string }) {
     const abort = new AbortController();
     // Skip transient tracks while stepping through the queue.
     const timer = setTimeout(() => {
-      void loadLyrics(
-        { title, artist, duration, id: songId },
-        owner,
-        incognito,
-        abort.signal,
-      )
+      void (incognito
+        ? loadLyrics(track, owner, true, abort.signal)
+        : preloads.sheet(track, owner))
         .then((next) => {
           if (!abort.signal.aborted) show(next);
         })
         .catch((err) => {
           if (!abort.signal.aborted) show({ text: "", notice: message(err) });
         });
-    }, 180);
+    }, incognito ? 180 : 0);
     return () => {
       clearTimeout(timer);
       abort.abort();
@@ -64,6 +63,8 @@ function LyricsScreen({ id }: { id: string }) {
     local,
     incognito,
     attempt,
+    preloads,
+    track,
   ]);
 
   return (
@@ -72,7 +73,7 @@ function LyricsScreen({ id }: { id: string }) {
       <div className="lyric-layout">
         <div className="lyric-record">
           <header className="lyric-heading">
-            <img draggable={false} alt="" src={track.coverUrl} />
+            <Artwork track={track} size={512}/>
             <div className="labels">
               <b dir="auto">{title}</b>
               <small dir="auto"><ArtistLinks track={track} /></small>
@@ -184,7 +185,8 @@ function LyricsEditor({
   setOffset: (n: number) => void;
 }) {
   const { music } = useStudio();
-  const { track, position } = music.state;
+  const { track } = music.state;
+  const position = usePosition(music);
   const [text, write] = useState(initial);
   const [matches, show] = useState<Match[]>(alternatives ?? []);
   const [status, tell] = useState("");

@@ -1,3 +1,4 @@
+import { CoverImage } from "./artwork";
 import { useState, type ReactNode } from "react";
 import { ArrowDownRight, ArrowUpRight, ChartNoAxesColumn, Headphones, Play, Sparkles } from "lucide-react";
 import type { Rank, Statistics } from "@/lib/statistics";
@@ -78,7 +79,7 @@ export function Favorite({ data }: {data: Statistics}) {
   const artist = top?.artist;
   if (!artist || !top) return <StatsCover label="Discover" title="Find your next favorite" text="Explore a new mix in Suggestions."/>;
   return <section className="stat-favorite">
-    <img alt="" draggable={false} src={artist.coverUrl} />
+    <CoverImage url={artist.coverUrl} size={1080}/>
     <div className="eyebrow"><Sparkles/>Top artist</div>
     <div>
       <button className="favorite-name" onClick={() => viewArtist(artist.name, artist.id)}>

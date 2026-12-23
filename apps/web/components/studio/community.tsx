@@ -1,3 +1,4 @@
+import { CoverImage } from "./artwork";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -204,10 +205,8 @@ export function Chat() {
                     className="track-info shared-music"
                     onClick={() => navigate("share-" + m.attachment!.id)}
                   >
-                    <img draggable={false}
-                      className="now-art"
-                      src={m.attachment.kind==="playlist" && !m.attachment.coverUrl.startsWith("data:") ? playlistArtwork(m.attachment.title) : m.attachment.coverUrl}
-                      alt=""
+                    <CoverImage className="now-art"
+                      url={m.attachment.kind==="playlist" && !m.attachment.coverUrl.startsWith("data:") ? playlistArtwork(m.attachment.title) : m.attachment.coverUrl}
                     />
                     <span className="labels">
                       <b>{m.attachment.title}</b>

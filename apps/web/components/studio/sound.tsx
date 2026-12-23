@@ -329,9 +329,9 @@ export function SoundPanel() {
       </label>
       {(
         [
-          ["preload", "Preload next song"],
+          ["preload", "Preload current and next two songs"],
           ["normalize", "Level song volume"],
-          ["cache", "Cache upcoming and replayed songs"],
+          ["cache", "Cache streamed songs"],
           ["headroom", "Reduce gain for boosted EQ bands"],
           ["orbit", "8D stereo movement"],
           ["echo", "Echo"],
