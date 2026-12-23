@@ -157,7 +157,7 @@ final class PlayerHost {
             String[] parts = path.split("/");
             return SpotifyLocal.extract(context, parts[3], parts[4]);
           }
-          if(path!=null && path.startsWith("/api/") && !request.isForMainFrame())
+          if(path!=null && (path.startsWith("/api/") || "/hi".equals(path)) && !request.isForMainFrame())
             return null;
           return asset(path);
         }

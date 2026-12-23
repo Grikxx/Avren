@@ -106,6 +106,19 @@ app.whenReady().then(async () => {
           request.signal,
           authorized,
         );
+      if (url.pathname === "/hi" && ["GET", "HEAD"].includes(request.method)) {
+        try {
+          return await player.fetch(api + "/hi", {
+            method: request.method,
+            cache: "no-store",
+            bypassCustomProtocolHandlers: true,
+            redirect: "error",
+            credentials: "omit",
+          });
+        } catch {
+          return new Response(null, { status: 503 });
+        }
+      }
       if (url.pathname.startsWith("/api/")) {
         if (
           !["GET", "HEAD", "POST"].includes(request.method) ||
@@ -115,7 +128,7 @@ app.whenReady().then(async () => {
           return new Response(null, { status: 403 });
         try {
           const headers = new Headers();
-          for (const key of ["content-type", "x-avren", "range", "accept"]) {
+          for (const key of ["content-type", "x-avren", "x-avren-patch", "if-none-match", "range", "accept"]) {
             const value = request.headers.get(key);
             if (value) headers.set(key, value);
           }

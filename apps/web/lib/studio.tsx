@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   api,
+  apiMe,
   type Account,
   type Message,
   type SharedMusic,
@@ -196,6 +197,7 @@ function useStudioState(start: string) {
     localStorage.setItem("avren-theme", value);
   }
   const loadId = useRef(0);
+  const meEtag = useRef<{ owner: string; tag: string } | undefined>(undefined);
   async function load(data: Account, offline = false) {
     const request = ++loadId.current;
     const key = "avren-local-owner";
@@ -377,16 +379,17 @@ function useStudioState(start: string) {
     window.addEventListener("keydown", shortcut);
     const abort = new AbortController();
     const version = loadId.current;
-    api<Account>(
-      "me",
+    apiMe(
       undefined,
       AbortSignal.any([abort.signal, AbortSignal.timeout(
         localStorage.getItem("avren-local-owner") ? 1500 : 3500,
       )]),
     )
-      .then((data) => {
-        if (!abort.signal.aborted && loadId.current === version)
-          void load(data);
+      .then((res) => {
+        if (!abort.signal.aborted && loadId.current === version && !res.notModified) {
+          if (res.data.user && res.etag) meEtag.current = { owner: res.data.user.id, tag: res.etag };
+          void load(res.data);
+        }
       })
       .catch(() => {
         if (!abort.signal.aborted && loadId.current === version)
@@ -438,43 +441,62 @@ function useStudioState(start: string) {
     if (!disconnected) return;
     const abort = new AbortController();
     let busy = false;
-    const connect = async () => {
+    let delayMs = 20000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleNext = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (navigator.onLine) void connect();
+        else scheduleNext();
+      }, delayMs);
+      delayMs = Math.min(60000, delayMs * 2);
+    };
+    const connect = async (resetBackoff = false) => {
+      if (resetBackoff) delayMs = 20000;
       if (busy) return;
       busy = true;
       const version = loadId.current;
       try {
-        const data = await api<Account>(
-          "me",
-          undefined,
-          AbortSignal.any([abort.signal, AbortSignal.timeout(75000)]),
+        // Lightweight HEAD /hi probe (242 B) before pulling /api/me
+        const ping = await fetch("/hi", {
+          method: "HEAD",
+          cache: "no-store",
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]),
+        });
+        if (!ping.ok) throw new Error("offline");
+        const res = await apiMe(
+          meEtag.current?.owner === offlineOwner ? meEtag.current.tag : undefined,
+          AbortSignal.any([abort.signal, AbortSignal.timeout(25000)]),
         );
         if (!abort.signal.aborted && loadId.current === version) {
-          if (offlineOwner && data.user?.id !== offlineOwner) {
+          if (res.notModified) return;
+          if (offlineOwner && res.data.user?.id !== offlineOwner) {
             localStorage.removeItem("avren-local-owner");
             location.reload();
             return;
           }
-          await load(data);
+          if (res.data.user && res.etag) meEtag.current = { owner: res.data.user.id, tag: res.etag };
+          await load(res.data);
         }
       } catch {
         /* Keep local playback available. */
       } finally {
         busy = false;
+        if (!abort.signal.aborted) scheduleNext();
       }
     };
-    const timer = setInterval(() => {
-      if (navigator.onLine) void connect();
-    }, 20000);
-    if (navigator.onLine) void connect();
-    window.addEventListener("online", connect);
-    window.addEventListener("focus", connect);
-    window.addEventListener("avren-resume", connect);
+    const wake = () => { if (navigator.onLine) void connect(true); };
+    if (navigator.onLine) void connect(true);
+    else scheduleNext();
+    window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("avren-resume", wake);
     return () => {
       abort.abort();
-      clearInterval(timer);
-      window.removeEventListener("online", connect);
-      window.removeEventListener("focus", connect);
-      window.removeEventListener("avren-resume", connect);
+      clearTimeout(timer);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("avren-resume", wake);
     };
   }, [disconnected, offlineOwner]);
   async function update(next: Library) {
@@ -489,6 +511,7 @@ function useStudioState(start: string) {
     );
     try {
       const saved = await api<Library | { ok: true; patch: Partial<Library> }>("library", changes);
+      meEtag.current = undefined;
       setAccount((old) => {
         if (old.user?.id !== user.id) return old;
         const merged =
@@ -659,16 +682,18 @@ function useStudioState(start: string) {
   }
   const manualSync = useRef(0);
   function receive(event: string, data: unknown) {
-    if (event === "reconnected" && Date.now() - manualSync.current > 3000) {
-      // SSE sends current playback on connect but cannot replay missed library
-      // edits. Avoid resetting browsing, the suggestions snapshot or the queue.
+      if (event === "reconnected" && Date.now() - manualSync.current > 3000) {
+      // Conditional ETag GET /api/me returns 304 (0 B body) when library is unchanged.
       const version = loadId.current;
-      void api<Account>("me", undefined, AbortSignal.timeout(15000)).then((snapshot) => {
-        if (loadId.current !== version || pending.current) return;
+      const tag = meEtag.current?.owner === owner ? meEtag.current.tag : undefined;
+      void apiMe(tag, AbortSignal.timeout(15000)).then((res) => {
+        if (loadId.current !== version || pending.current || res.notModified) return;
+        const snapshot = res.data;
         if (snapshot.user?.id !== owner) {
           window.dispatchEvent(new Event("avren-session-ended"));
           return;
         }
+        if (res.etag) meEtag.current = { owner, tag: res.etag };
         setAccount(previous => previous === account ? snapshot : previous);
       }).catch(() => {});
     }
@@ -691,15 +716,19 @@ function useStudioState(start: string) {
       setIncoming(msg);
       if (msg.author !== user?.name && page !== "chat") setUnread(true);
     }
-    if (event === "library")
+    if (event === "library") {
+      meEtag.current = undefined;
       setAccount((old) => ({ ...old, library: data as Library }));
-    if (event === "library-patch")
+    }
+    if (event === "library-patch") {
+      meEtag.current = undefined;
       setAccount((old) => ({
         ...old,
         library: { ...old.library, ...(data as Partial<Library>) },
       }));
+    }
     if (event === "expired")
-      api<Account>("me")
+      api<Omit<Account, "library">>("me?lite=1")
         .then((data) => {
           if (!data.user) window.dispatchEvent(new Event("avren-session-ended"));
         })
@@ -714,8 +743,12 @@ function useStudioState(start: string) {
     const version = loadId.current;
     try {
       await pending.current?.saved;
-      const data = await api<Account>("me", undefined, AbortSignal.timeout(15000));
+      const tag = meEtag.current?.owner === owner ? meEtag.current.tag : undefined;
+      const res = await apiMe(tag, AbortSignal.timeout(15000));
       if (version !== loadId.current) return;
+      if (res.notModified) return;
+      const data = res.data;
+      if (res.etag && data.user) meEtag.current = { owner: data.user.id, tag: res.etag };
       if (data.user?.id !== owner) {
         localStorage.removeItem("avren-local-owner");
         location.reload();

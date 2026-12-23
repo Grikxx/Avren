@@ -241,26 +241,87 @@ async function session(req: Request) {
   sessionCache.delete(token);
 }
 type User = NonNullable<Awaited<ReturnType<typeof session>>>;
-async function account(id?: string, expires?: number) {
-  const row = id
+type CachedSettings = { registration: boolean; notice: string; until: number };
+let settingsCache: CachedSettings | undefined;
+async function getSettings() {
+  if (settingsCache && settingsCache.until > Date.now()) return settingsCache;
+  const row = await one("SELECT registration,notice FROM settings");
+  settingsCache = {
+    registration: !!row.registration,
+    notice: String(row.notice ?? ""),
+    until: Date.now() + 60_000,
+  };
+  return settingsCache;
+}
+const libVersions = new Map<string, string>();
+function bumpLibraryVersion(id: string) {
+  if (libVersions.size >= 512) libVersions.delete(libVersions.keys().next().value!);
+  libVersions.set(id, random().slice(0, 12));
+}
+async function account(
+  id?: string,
+  expires?: number,
+  options: { lite?: boolean; ifNoneMatch?: string } = {},
+) {
+  const settings = await getSettings();
+  const baseRow = id
     ? await one(
-        `SELECT id,name,admin,library,(
+        `SELECT id,name,admin,(
           EXISTS(SELECT 1 FROM challenges WHERE recipient=users.id AND started IS NULL) OR
           EXISTS(SELECT 1 FROM comparisons WHERE recipient=users.id AND started IS NULL)
         ) AS invited FROM users WHERE id=? AND disabled=0`,
         id,
       )
     : undefined;
-  const settings = await one("SELECT * FROM settings");
+  if (options.lite) {
+    return {
+      notModified: false as const,
+      etag: undefined,
+      body: {
+        expires: baseRow ? expires : undefined,
+        user: baseRow ? { id: baseRow.id, name: baseRow.name, admin: !!baseRow.admin } : null,
+        challengeInvite: !!baseRow?.invited,
+        registration: settings.registration,
+        notice: settings.notice,
+      },
+    };
+  }
+  const dayBucket = Math.floor((expires ?? 0) / day);
+  const metaTag = `${baseRow ? baseRow.id : "anon"}:${baseRow?.invited ? 1 : 0}:${settings.registration ? 1 : 0}:${digest(settings.notice).slice(0, 6)}:${dayBucket}`;
+  if (baseRow && options.ifNoneMatch) {
+    const knownVer = libVersions.get(String(baseRow.id));
+    if (knownVer && options.ifNoneMatch === `W/"${metaTag}:${knownVer}"`) {
+      return { notModified: true as const, etag: options.ifNoneMatch, body: undefined };
+    }
+  }
+  const libRow = baseRow
+    ? await one("SELECT library FROM users WHERE id=?", String(baseRow.id))
+    : undefined;
+  const rawLib = libRow ? String(libRow.library) : "";
+  const ver = baseRow
+    ? libVersions.get(String(baseRow.id)) ?? digest(rawLib).slice(0, 12)
+    : "empty";
+  if (baseRow && !libVersions.has(String(baseRow.id))) {
+    if (libVersions.size >= 512) libVersions.delete(libVersions.keys().next().value!);
+    libVersions.set(String(baseRow.id), ver);
+  }
+  const etag = `W/"${metaTag}:${ver}"`;
+  if (baseRow && options.ifNoneMatch && options.ifNoneMatch === etag) {
+    return { notModified: true as const, etag, body: undefined };
+  }
   return {
-    expires: row ? expires : undefined,
-    user: row ? { id: row.id, name: row.name, admin: !!row.admin } : null,
-    challengeInvite: !!row?.invited,
-    library: row
-      ? JSON.parse(String(row.library))
-      : { likes: [], history: [], playlists: [] },
-    registration: !!settings.registration,
-    notice: settings.notice,
+    notModified: false as const,
+    etag,
+    body: {
+      expires: baseRow ? expires : undefined,
+      user: baseRow ? { id: baseRow.id, name: baseRow.name, admin: !!baseRow.admin } : null,
+      challengeInvite: !!baseRow?.invited,
+      library: libRow
+        ? JSON.parse(rawLib)
+        : { likes: [], history: [], playlists: [] },
+      registration: settings.registration,
+      notice: settings.notice,
+    },
   };
 }
 api.get("/me", async (req, res) => {
@@ -273,10 +334,19 @@ api.get("/me", async (req, res) => {
       user.token,
       Date.now(),
     );
-    if (!renewed.rowsAffected) return res.json(await account());
+    if (!renewed.rowsAffected) {
+      const out = await account(undefined, undefined, { lite: req.query.lite === "1" });
+      return res.json(out.body);
+    }
     res.cookie(cookie, rawCookie(req), { ...flags, maxAge });
   }
-  res.json(await account(user?.id, user?.expires));
+  const out = await account(user?.id, user?.expires, {
+    lite: req.query.lite === "1",
+    ifNoneMatch: req.get("If-None-Match"),
+  });
+  if (out.etag) res.setHeader("ETag", out.etag);
+  if (out.notModified) return res.status(304).end();
+  res.json(out.body);
 });
 const loginLimit = limit(12);
 const credentials = z.object({ name, password: z.string().min(10).max(128) });
@@ -333,7 +403,7 @@ api.post(
     );
     res
       .cookie(cookie, token, { ...flags, maxAge })
-      .json(await account(id, expires));
+      .json((await account(id, expires)).body);
   },
 );
 // Everything except the session bootstrap and sign-in requires a valid account.
@@ -661,6 +731,7 @@ api.post("/library", async (req, res) => {
   const { id } = member(res);
   const change = library.partial().strict().parse(req.body);
   if (change.listens) invalidateStatsCache();
+  bumpLibraryVersion(id);
   const patchMode = req.get("X-Avren-Patch") === "1";
   if (patchMode) {
     await query(
@@ -776,6 +847,7 @@ api.post("/admin", async (req, res) => {
       Number(input.registration),
       input.notice,
     );
+    settingsCache = undefined;
   }
   res.json({ ok: true });
 });

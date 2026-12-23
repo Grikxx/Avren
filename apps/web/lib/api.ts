@@ -87,6 +87,32 @@ export async function api<T>(
   return data;
 }
 
+export async function apiMe(
+  etag?: string,
+  signal?: AbortSignal,
+): Promise<{ notModified: true; etag?: string } | { notModified: false; data: Account; etag?: string }> {
+  const headers: Record<string, string> = { "X-Avren": "1" };
+  if (etag) headers["If-None-Match"] = etag;
+  const response = await fetch("/api/me", {
+    method: "GET",
+    cache: "no-store",
+    signal,
+    credentials: "same-origin",
+    headers,
+  });
+  const nextEtag = response.headers.get("ETag") ?? etag;
+  if (response.status === 304) return { notModified: true, etag: nextEtag };
+  const data = await response.json().catch(() => null);
+  if (response.status === 401) window.dispatchEvent(new Event("avren-session-ended"));
+  if (!response.ok || !data)
+    throw new ApiError(
+      data?.error ?? "Avren is unavailable. Try again in a moment.",
+      response.status,
+      Number(response.headers.get("Retry-After")) || 0,
+    );
+  return { notModified: false, data: data as Account, etag: nextEtag };
+}
+
 export function message(error: unknown) {
   return error instanceof Error ? error.message : "Please try again.";
 }
