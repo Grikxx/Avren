@@ -56,7 +56,7 @@ async function resolveAudio(binary: string, id: string): Promise<Source[]> {
         "--socket-timeout",
         "6",
         "--extractor-retries",
-        "0",
+        "1",
         "--no-playlist",
         "--skip-download",
         "--format",
@@ -102,10 +102,16 @@ async function resolveAudio(binary: string, id: string): Promise<Source[]> {
   }
 }
 
-function audioSources(binary: string, id: string) {
+function audioSources(binary: string, id: string, refresh = false) {
+  if (refresh) urls.delete(id);
   const found = urls.get(id);
-  if (found && found.until > Date.now()) return found.sources;
-  if (urls.size >= 100) urls.delete(urls.keys().next().value!);
+  if (found && found.until > Date.now()) {
+    // Refresh insertion order for LRU retention.
+    urls.delete(id);
+    urls.set(id, found);
+    return found.sources;
+  }
+  if (urls.size >= 160) urls.delete(urls.keys().next().value!);
   const sources = resolveAudio(binary, id).catch((err) => {
     if (urls.get(id)?.sources === sources) urls.delete(id);
     throw err;
@@ -183,13 +189,14 @@ export async function deviceAudio(
   signal: AbortSignal,
   warm = false,
   flac = false,
+  refresh = false,
 ): Promise<Response> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(id) || !["GET", "HEAD"].includes(method))
     throw new HttpError(400, "Invalid track.");
   if (quality) {
-    if (warm && pending >= 1 && !urls.has(id))
+    if (warm && pending >= 2 && !urls.has(id))
       throw new HttpError(503, "Audio is busy.");
-    const list = await audioSources(binary, id).catch((e) => {
+    const list = await audioSources(binary, id, refresh).catch((e) => {
       if (flac) return [];
       throw e;
     });
@@ -209,7 +216,7 @@ export async function deviceAudio(
   )
     throw new HttpError(400, "Unknown streaming quality.");
   return withAudioRetry(async () => {
-    const source = audioSources(binary, id);
+    const source = audioSources(binary, id, refresh);
     const { url, rate } = selectSource(await source, format);
     signal.throwIfAborted();
     try {

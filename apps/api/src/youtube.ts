@@ -47,12 +47,18 @@ function resetClient(failed?: Promise<Client>) {
 // Search and playlist metadata share an anonymous session.
 async function client() {
   if (!shared || expires < Date.now()) {
-    expires = Date.now() + 30 * 60 * 1000;
+    expires = Date.now() + 2 * 60 * 60 * 1000;
     const next = import("youtubei.js")
-      .then(({ Innertube, Log }) => {
+      .then(({ Innertube, Log, UniversalCache }) => {
         Log.setLevel(Log.Level.ERROR);
+        const location = process.env.AVREN_YT_LOCATION?.trim() || undefined;
+        const lang = process.env.AVREN_YT_LANG?.trim() || undefined;
         return Innertube.create({
           retrieve_player: false,
+          generate_session_locally: true,
+          cache: new UniversalCache(true),
+          ...(location ? { location } : {}),
+          ...(lang ? { lang } : {}),
           fetch: (input, init) =>
             fetch(input, { ...init, signal: AbortSignal.timeout(12000) }),
         });
@@ -70,6 +76,9 @@ async function withClient<T>(work: (yt: Client) => Promise<T>): Promise<T> {
   try {
     return await work(await first);
   } catch (error) {
+    // Only rebuild the shared session when it may be stale; avoid churning
+    // on ordinary 4xx/HttpError responses.
+    if (error instanceof HttpError && error.status < 500) throw error;
     resetClient(first);
     const fresh = client();
     try {
@@ -268,17 +277,21 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
 }
 
 // Cache anonymous, single-song results only. No library or user IDs enter this cache.
-function cachedLookup<T>(read: (id: string) => Promise<T>) {
+function cachedLookup<T>(read: (id: string) => Promise<T>, limit = 512, ttl = 45 * 60_000) {
   const cache = new Map<string, { expires: number; rows: Promise<T> }>();
   return (id: string) => {
     const cached = cache.get(id);
-    if (cached && cached.expires > Date.now()) return cached.rows;
+    if (cached && cached.expires > Date.now()) {
+      cache.delete(id);
+      cache.set(id, cached);
+      return cached.rows;
+    }
     const rows = read(id).catch(() => {
       if (cache.get(id)?.rows === rows) cache.delete(id);
       throw new HttpError(502, "Related music is temporarily unavailable.");
     });
-    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
-    cache.set(id, { expires: Date.now() + 30 * 60_000, rows });
+    if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+    cache.set(id, { expires: Date.now() + ttl, rows });
     return rows;
   };
 }
@@ -380,9 +393,11 @@ async function relatedSongs(id: string) {
   const result: BasicSong[] = [];
   const seen = new Set([id]);
   // A shared music video can produce a list of video edits with long intros.
-  // Prefer the album recording as the starting point when the credits match.
+  // Prefer the album recording only when the initial list is thin, avoiding
+  // an unnecessary extra round-trip on every related lookup.
   const first = page.contents[0];
   if (
+    page.contents.length < 12 &&
     first instanceof YTNodes.PlaylistPanelVideo &&
     first.video_id === id &&
     first.endpoint?.payload.watchEndpointMusicSupportedConfigs

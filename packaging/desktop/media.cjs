@@ -39,6 +39,8 @@ async function audio(url, method, range, signal, authorized) {
       range,
       signal,
       url.searchParams.get("warm") === "1",
+      false,
+      url.searchParams.get("refresh") === "1",
     );
   } catch (e) {
     return Response.json(

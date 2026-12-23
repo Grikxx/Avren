@@ -174,6 +174,8 @@ export function usePlayer({
   const owner = useRef("");
   const savedQueue = useRef<Track[]>([]);
   const reported = useRef<Playback | null>(null);
+  const segmentsRef = useRef<{ id: string; items: { start: number; end: number; category: string }[]; skipped: Set<number> }>({ id: "", items: [], skipped: new Set() });
+  const segmentCache = useRef(new Map<string, { start: number; end: number; category: string }[]>());
   const { track, playing, queue } = state;
   function save(next: Playback, force = false) {
     if (
@@ -262,6 +264,36 @@ export function usePlayer({
     return () => clearTimeout(warmTimer.current);
   }, [incognito, fileOwner, warm]);
   const upcoming = useRef<ReturnType<typeof upcomingTracks>>({});
+  useEffect(() => {
+    const id = track.id;
+    if (!ready || !id || isLocal(track) || !sound.skipScript || remote || !navigator.onLine) {
+      segmentsRef.current = { id: "", items: [], skipped: new Set() };
+      return;
+    }
+    const cached = segmentCache.current.get(id);
+    if (cached) {
+      segmentsRef.current = { id, items: cached, skipped: new Set() };
+      return;
+    }
+    segmentsRef.current = { id, items: [], skipped: new Set() };
+    const controller = new AbortController();
+    void api<{ segments?: { start: number; end: number; category: string }[] }>(
+      "segments/" + id,
+      undefined,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const items = Array.isArray(res?.segments) ? res.segments : [];
+        if (segmentCache.current.size >= 256)
+          segmentCache.current.delete(segmentCache.current.keys().next().value!);
+        segmentCache.current.set(id, items);
+        if (current.current.track.id === id)
+          segmentsRef.current = { id, items, skipped: new Set() };
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [track.id, ready, sound.skipScript, remote]);
   useEffect(() => {
     const s = current.current;
     upcoming.current = !remote && sound.preload ? upcomingTracks(s) : {};
@@ -658,6 +690,29 @@ export function usePlayer({
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
     const old = current.current;
+    if (
+      !guest() &&
+      old.playing &&
+      sound.skipScript &&
+      !isLocal(old.track) &&
+      segmentsRef.current.id === old.track.id &&
+      segmentsRef.current.items.length
+    ) {
+      const hit = segmentsRef.current.items.findIndex(
+        (seg, idx) =>
+          !segmentsRef.current.skipped.has(idx) &&
+          value >= seg.start &&
+          value < seg.end - 0.5 &&
+          seg.end < duration - 0.5,
+      );
+      if (hit >= 0) {
+        const seg = segmentsRef.current.items[hit]!;
+        segmentsRef.current.skipped.add(hit);
+        notify("Skipped non-music part");
+        execute({ position: seg.end });
+        return;
+      }
+    }
     if (!guest() && old.playing && old.loop && value >= old.loop[1]) {
       execute({ position: old.loop[0] });
       return;
@@ -709,7 +764,7 @@ export function usePlayer({
       engine.current?.remember(old.track);
     if (old.playing && !guest()) engine.current?.upgrade(old.track);
     if (old.playing && !old.buffering && value > 0)
-      engine.current?.prepare(upcoming.current.next, guest(), upcoming.current.later);
+      engine.current?.prepare(upcoming.current.next, guest(), upcoming.current.later, upcoming.current.third);
   }
   function failure(msg: string) {
     if (isRemote()) return;
@@ -837,26 +892,43 @@ export function usePlayer({
   const listener = !!jam.session && jam.session.host !== username;
   useEffect(() => {
     const station = state.station;
-    if (!station || !playing || remote || listener || state.trail?.future.length) return;
+    const mix = state.mix;
+    if ((!station && !mix) || !playing || remote || listener || state.trail?.future.length) return;
     const order = playOrder(current.current);
     const index = order.findIndex(t => t.id === track.id);
     if (index < 0 || index < order.length - 4) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
-      const pool = await stationCandidates(station, order[index]!,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
       const s = current.current;
-      if (controller.signal.aborted || !s.playing || s.queue !== queue ||
-          s.track.id !== track.id || !s.station || isRemote() || callbacks.current.guest()) return;
-      refillAt.current = Date.now() + 15000;
-      const next = extendStation(station, order, track.id, pool, callbacks.current.library);
-      if (next) callbacks.current.commit({
-        ...s, queue: next, order: s.shuffle ? next.map(t => t.id) : [],
-        trail: playTrail(s, {queue: next}),
-      });
+      if (station) {
+        const pool = await stationCandidates(station, order[index]!, signal);
+        if (controller.signal.aborted || !s.playing || s.queue !== queue ||
+            s.track.id !== track.id || !s.station || isRemote() || callbacks.current.guest()) return;
+        refillAt.current = Date.now() + 15000;
+        const next = extendStation(station, order, track.id, pool, callbacks.current.library);
+        if (next) callbacks.current.commit({
+          ...s, queue: next, order: s.shuffle ? next.map(t => t.id) : [],
+          trail: playTrail(s, {queue: next}),
+        });
+      } else if (mix && !isLocal(order[index]!)) {
+        const related = await api<Track[]>("related", { id: order[index]!.id }, signal).catch(() => []);
+        if (controller.signal.aborted || !s.playing || s.queue !== queue ||
+            s.track.id !== track.id || !s.mix || isRemote() || callbacks.current.guest()) return;
+        refillAt.current = Date.now() + 15000;
+        const seen = new Set(order.map(t => t.id));
+        const additions = related.filter(t => !seen.has(t.id)).slice(0, 12);
+        if (!additions.length) return;
+        const retained = order.slice(Math.max(0, index - 24));
+        const next = [...retained, ...additions];
+        callbacks.current.commit({
+          ...s, queue: next, order: s.shuffle ? next.map(t => t.id) : [],
+          trail: playTrail(s, { queue: next }),
+        });
+      }
     }, Math.max(0, refillAt.current - Date.now()));
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [state.station, playing, remote, listener, state.order, state.shuffle, state.trail, track.id, queue]);
+  }, [state.station, state.mix, playing, remote, listener, state.order, state.shuffle, state.trail, track.id, queue]);
   useEffect(() => {
     if (!ready) return;
     owner.current = fileOwner;

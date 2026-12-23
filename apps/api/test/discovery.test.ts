@@ -98,10 +98,10 @@ test("preloading follows shuffle, navigation history, repeat and sleep", async (
   const [a,b,c,d] = [1,2,3,4].map(i=>song("Lake",i)) as [Track,Track,Track,Track];
   const state: Playback = {track:a,queue:[a,b,c,d],playing:true,position:2,speed:1,sleep:0,
     volume:60,repeat:0,shuffle:false,suggestions:false};
-  assert.deepEqual(upcomingTracks(state),{next:b,later:c});
-  assert.deepEqual(upcomingTracks({...state,shuffle:true,order:[a.id,d.id,c.id,b.id]}),{next:d,later:c});
-  assert.deepEqual(upcomingTracks({...state,trail:{past:[],future:[d.id,b.id]}}),{next:b,later:d});
-  assert.deepEqual(upcomingTracks({...state,track:d,repeat:1}),{next:a,later:b});
+  assert.deepEqual(upcomingTracks(state),{next:b,later:c,third:d});
+  assert.deepEqual(upcomingTracks({...state,shuffle:true,order:[a.id,d.id,c.id,b.id]}),{next:d,later:c,third:b});
+  assert.deepEqual(upcomingTracks({...state,trail:{past:[],future:[d.id,b.id]}}),{next:b,later:d,third:undefined});
+  assert.deepEqual(upcomingTracks({...state,track:d,repeat:1}),{next:a,later:b,third:c});
   for (const change of [{track:d},{repeat:2 as const},{sleep:-1},{loop:[0,1] as [number,number]}])
     assert.deepEqual(upcomingTracks({...state,...change}),{});
 });

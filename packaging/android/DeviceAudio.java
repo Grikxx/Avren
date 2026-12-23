@@ -129,7 +129,7 @@ final class DeviceAudio {
       new File(runtime,"yt-dlp").getAbsolutePath(),
       "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-js-runtimes",
       "--no-remote-components", "--no-warnings", "--no-playlist", "--skip-download",
-      "--socket-timeout", "6", "--extractor-retries", "0", "--format", "bestaudio",
+      "--socket-timeout", "6", "--extractor-retries", "1", "--format", "bestaudio",
       "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j", "--",
       "https://www.youtube.com/watch?v=" + id);
     String home = new File(runtime, "usr").getAbsolutePath();
@@ -178,14 +178,19 @@ final class DeviceAudio {
     }
   }
 
-  private List<Source> sources(String id, boolean warm) throws Exception {
+  private List<Source> sources(String id, boolean warm, boolean refresh) throws Exception {
     Lookup job;
     synchronized(cache) {
+      if (refresh) cache.remove(id);
       List<Source> hit=cache.get(id);
-      if(hit!=null && hit.get(0).expires > android.os.SystemClock.elapsedRealtime()) return hit;
+      if(hit!=null && hit.get(0).expires > android.os.SystemClock.elapsedRealtime()) {
+        cache.remove(id);
+        cache.put(id, hit);
+        return hit;
+      }
       job=pending.get(id);
       if(job==null) {
-        if(warm && !pending.isEmpty()) throw new IOException("Busy");
+        if(warm && pending.size() >= 2) throw new IOException("Busy");
         if(pending.size() >= 2) {
           String oldest = pending.keySet().iterator().next();
           pending.remove(oldest).cancel();
@@ -198,7 +203,7 @@ final class DeviceAudio {
       List<Source> result=job.result.get(16, TimeUnit.SECONDS);
       synchronized(cache) {
         if (pending.get(id) == job) {
-          if(cache.size()>=64)cache.remove(cache.keySet().iterator().next());
+          if(cache.size()>=96)cache.remove(cache.keySet().iterator().next());
           cache.put(id,result);
         }
       }
@@ -235,7 +240,8 @@ final class DeviceAudio {
     if(!"GET".equals(request.getMethod()) || id==null || !id.matches("[a-zA-Z0-9_-]{11}"))
       return json(400,"{}");
     try {
-      List<Source> list=sources(id,"1".equals(uri.getQueryParameter("warm")));
+      boolean refresh = "1".equals(uri.getQueryParameter("refresh"));
+      List<Source> list=sources(id,"1".equals(uri.getQueryParameter("warm")), refresh);
       if(uri.getPath().startsWith("/__avren/quality/")){
         JSONObject rates=new JSONObject();
         for(String key:new String[]{"saver","normal","high","best"}){
@@ -286,7 +292,7 @@ final class DeviceAudio {
         }
         headers.put("Cache-Control","no-store");
         headers.put("X-Avren-Kbps",String.valueOf(source.rate));
-        InputStream body=new BufferedInputStream(http.getInputStream(),65536){
+        InputStream body=new BufferedInputStream(http.getInputStream(),131072){
           @Override public void close() throws IOException {
             try{super.close();}finally{http.disconnect();}
           }

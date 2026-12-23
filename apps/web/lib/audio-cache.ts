@@ -34,10 +34,13 @@ export function mediaPath(path: string) {
     return "/__avren/" + path;
   return "/api/" + path;
 }
-export const audioURL = (id: string, format: string) =>
-  mediaPath("audio/") +
-  encodeURIComponent(id) +
-  (format === "auto" ? "" : "?format=" + encodeURIComponent(format));
+export const audioURL = (id: string, format: string, refresh = false) => {
+  const params = new URLSearchParams();
+  if (format !== "auto") params.set("format", format);
+  if (refresh) params.set("refresh", "1");
+  const query = params.toString();
+  return mediaPath("audio/") + encodeURIComponent(id) + (query ? "?" + query : "");
+};
 export function dataSaver() {
   return (
     (navigator as Navigator & { connection?: { saveData?: boolean } })

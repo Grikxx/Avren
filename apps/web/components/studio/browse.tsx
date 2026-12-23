@@ -275,11 +275,35 @@ export function Suggestions({ onDaily }: { onDaily: (list: Track[]) => void }) {
   return started || visible ? <Feed key={owner} onDaily={onDaily}/> : null;
 }
 
+const FEED_CACHE_TTL = 6 * 60 * 60_000;
+const feedMemory = new Map<string, { at: number; groups: Related[] }>();
+function readFeedCache(key: string): Related[] | undefined {
+  const mem = feedMemory.get(key);
+  if (mem && Date.now() - mem.at < FEED_CACHE_TTL) return mem.groups;
+  try {
+    const raw = localStorage.getItem("avren-feed-cache-" + key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { at?: number; groups?: Related[] };
+    if (parsed?.at && Array.isArray(parsed.groups) && Date.now() - parsed.at < FEED_CACHE_TTL) {
+      feedMemory.set(key, { at: parsed.at, groups: parsed.groups });
+      return parsed.groups;
+    }
+  } catch { /* Ignore corrupt/unavailable storage */ }
+}
+function writeFeedCache(key: string, groups: Related[]) {
+  const entry = { at: Date.now(), groups };
+  if (feedMemory.size >= 40) feedMemory.delete(feedMemory.keys().next().value!);
+  feedMemory.set(key, entry);
+  try {
+    localStorage.setItem("avren-feed-cache-" + key, JSON.stringify(entry));
+  } catch { /* Storage full; memory cache still works */ }
+}
+
 function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const { music, library: current, candidates: latest, owner, revision: sync, client } = useStudio();
   const [mood, choose] = useState("");
   const [revision, refresh] = useState(0);
-  const [response, fill] = useState<{ key: string; groups: Related[] }>();
+  const [response, fill] = useState<{ key: string; groups: Related[]; done?: boolean }>();
   const now = Date.now();
   const day = rotationFor(now, false);
   // History changes on every play. Freeze the ranking inputs until a real
@@ -319,9 +343,12 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     rotation,
   ]);
   const active = !on && ((mix && seeds.length > 0) || !!style);
-  const pending = active && response?.key !== key;
+  const cachedGroups = useMemo(() => (active && revision === 0 ? readFeedCache(key) : undefined), [active, key, revision]);
+  const currentGroups = response?.key === key ? response.groups : cachedGroups;
+  const pending = active && !currentGroups;
+  const needsFetch = active && !cachedGroups && !(response?.key === key && response.done);
   useEffect(() => {
-    if (!pending) return;
+    if (!needsFetch) return;
     const abort = new AbortController();
     let disposed = false;
     // A slow seed should not hold up the entire mix. Keep any groups that arrived.
@@ -342,7 +369,17 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     const requests = style
       ? [fromSeed({ id: "", artist: (style === "rnb" ? "R&B" : style) + " songs" })]
       : seeds.map(fromSeed);
-    void Promise.all(requests).then(async (groups) => {
+    const partial: Related[] = [];
+    const tracked = requests.map((req) =>
+      req.then((group) => {
+        if (!disposed) {
+          partial.push(group);
+          if (group.songs.length) fill({ key, groups: [...partial] });
+        }
+        return group;
+      }),
+    );
+    void Promise.all(tracked).then(async (groups) => {
       const extra: Related[] = [];
       if (discover && !abort.signal.aborted) {
         const further = explore(library, profile, groups, rotation);
@@ -352,14 +389,18 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         extra.push(...results.map((g) => ({ ...g, indirect: true })));
       }
       clearTimeout(timeout);
-      if (!disposed) fill({ key, groups: groups.concat(extra) });
+      if (!disposed) {
+        const merged = groups.concat(extra);
+        if (merged.some((g) => g.songs.length)) writeFeedCache(key, merged);
+        fill({ key, groups: merged, done: true });
+      }
     });
     return () => {
       disposed = true;
       clearTimeout(timeout);
       abort.abort();
     };
-  }, [pending, seeds, key, discover, library, profile, rotation, style]);
+  }, [needsFetch, seeds, key, discover, library, profile, rotation, style]);
   const listening = mood === "replay" ? current : library;
   const picks = useMemo(() => {
     if (mood === "replay")
@@ -376,7 +417,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       discover,
       personalized: mix,
       focus,
-      related: response?.key === key ? response.groups : [],
+      related: currentGroups ?? [],
     });
   }, [
     library,
@@ -386,8 +427,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     candidates,
     profile,
     rotation,
-    response,
-    key,
+    currentGroups,
     discover,
     focus,
   ]);
@@ -401,7 +441,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const list = on ? music.state.queue : visible;
   const covers = [...new Map([...list.slice(0, 8), ...tracks].map(t => [t.coverUrl, t])).values()].slice(0, 3);
   const fallback =
-    active && !pending && !response?.groups.some((g) => g.songs.length);
+    active && !pending && !currentGroups?.some((g) => g.songs.length);
   const heading = on ? "Playing suggestions" : discover ? "Discover weekly"
     : mood === "replay" ? "On repeat" : selected ? selected.artist + " mix"
     : style ? styleName(style) + " mix" : "Daily mix";

@@ -247,6 +247,38 @@ api.use(express.json({ limit: "768kb" }));
 api.get("/views/:id", limit(45), async (req, res) => {
   res.json(await publicViews(videoId.parse(req.params.id)));
 });
+const segmentCache = new Map<string, { expires: number; segments: { start: number; end: number; category: string }[] }>();
+api.get("/segments/:id", limit(60), async (req, res) => {
+  const id = videoId.parse(req.params.id);
+  const cached = segmentCache.get(id);
+  if (cached && cached.expires > Date.now()) {
+    segmentCache.delete(id);
+    segmentCache.set(id, cached);
+    return res.json({ segments: cached.segments });
+  }
+  try {
+    const url = new URL("https://sponsor.ajay.app/api/skipSegments");
+    url.searchParams.set("videoID", id);
+    url.searchParams.set("categories", JSON.stringify(["music_offtopic"]));
+    const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    const raw = response.ok ? await response.json() : [];
+    const segments = Array.isArray(raw)
+      ? raw.flatMap((item: { segment?: unknown; category?: unknown }) => {
+          const pair = Array.isArray(item?.segment) ? item.segment : [];
+          const start = Number(pair[0]);
+          const end = Number(pair[1]);
+          return Number.isFinite(start) && Number.isFinite(end) && end - start >= 1 && start >= 0
+            ? [{ start, end, category: typeof item.category === "string" ? item.category : "music_offtopic" }]
+            : [];
+        })
+      : [];
+    if (segmentCache.size >= 512) segmentCache.delete(segmentCache.keys().next().value!);
+    segmentCache.set(id, { expires: Date.now() + 24 * 60 * 60_000, segments });
+    res.json({ segments });
+  } catch {
+    res.json({ segments: [] });
+  }
+});
 // Only a self-hosted local installation resolves audio here. Cloud accounts
 // never proxy a listener's media or launch an audio process.
 if (process.env.AVREN_API_ONLY !== "1") {

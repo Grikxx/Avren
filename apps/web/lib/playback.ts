@@ -81,10 +81,20 @@ export function upcomingTracks(state: Playback) {
   if (state.loop || !state.track.id) return {};
   const next = adjacent(state, 1, true);
   if (!next || next.id === state.track.id) return {};
-  const later = adjacent({
+  const afterNextState = {
     ...state, track: next, trail: playTrail(state, {track: next}, 1),
-  }, 1, true);
-  return { next, later: later?.id !== state.track.id && later?.id !== next.id ? later : undefined };
+  };
+  const later = adjacent(afterNextState, 1, true);
+  const validLater = later?.id !== state.track.id && later?.id !== next.id ? later : undefined;
+  let third: Track | undefined;
+  if (validLater) {
+    const candidate = adjacent({
+      ...afterNextState, track: validLater, trail: playTrail(afterNextState, {track: validLater}, 1),
+    }, 1, true);
+    if (candidate && candidate.id !== state.track.id && candidate.id !== next.id && candidate.id !== validLater.id)
+      third = candidate;
+  }
+  return { next, later: validLater, third };
 }
 
 export function snapshot(state: Playback) {

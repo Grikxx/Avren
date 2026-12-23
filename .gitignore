@@ -43,3 +43,9 @@ yarn-error.log*
 *.jks
 release/
 .venv/
+
+#md files
+AVREN_PLAN.md
+CODEX_HANDOFF.md
+MUSIC.md
+

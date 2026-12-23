@@ -34,6 +34,7 @@ export const defaults = {
   echo: false,
   compression: false,
   skip: false,
+  skipScript: true,
   lock: true,
   quality: "auto" as Quality,
   downloadQuality: "best" as Quality,
@@ -165,6 +166,20 @@ class Deck {
       this.format === "saver" ||
       this.format === "flac"
     )
+      return;
+    // Wait until the audio element has buffered ahead so the full-song cache
+    // fetch never stalls the initial playback startup, while still caching the
+    // complete track for instant scrubbing and replay.
+    const a = this.audio;
+    let bufferedAhead = 0;
+    for (let i = 0; i < a.buffered.length; i++) {
+      if (a.buffered.start(i) <= a.currentTime + 1 && a.buffered.end(i) >= a.currentTime) {
+        bufferedAhead = a.buffered.end(i) - a.currentTime;
+        break;
+      }
+    }
+    const fullyBuffered = a.duration > 0 && a.buffered.length > 0 && a.buffered.end(a.buffered.length - 1) >= a.duration - 1;
+    if (!fullyBuffered && bufferedAhead < 5 && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
       return;
     this.stored = true;
     const quality = this.format;
@@ -330,8 +345,12 @@ export class AudioEngine {
       this.watchdog = undefined;
     } else if (this.watchdog === undefined) {
       this.watchdog = window.setTimeout(() => {
-        this.stop();
-        this.onError();
+        if (!this.alt && this.wanted && this.active.id && !this.active.id.startsWith("file:") && this.sound.quality !== "flac") {
+          this.recover();
+        } else {
+          this.stop();
+          this.onError();
+        }
       }, 18000);
     }
     this.buffering(value);
@@ -347,15 +366,18 @@ export class AudioEngine {
       !this.alt &&
       this.sound.quality !== "flac"
     ) {
-      // Reload from a new byte range. A different container can recover decode errors.
+      // Reload from a new byte range and force a fresh stream URL lookup.
+      // An expired Google CDN link or container glitch recovers without restarting the queue.
       const id = deck.id;
       const position = deck.audio.currentTime || this.lastPosition;
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
       this.alt = true;
+      clearTimeout(this.watchdog);
+      this.watchdog = undefined;
       this.waiting(true);
       deck.format =
         webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
-      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a");
+      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true);
       if (position > 0) deck.audio.currentTime = position;
       deck.audio.playbackRate = this.speed;
       const token = this.generation;
@@ -470,9 +492,9 @@ export class AudioEngine {
       })
       .catch(() => {});
   }
-  // On a stable stream, keep the next track in the second decoder. Only
-  // after that succeeds, cache one more song for consecutive skips.
-  prepare(next: Track | undefined, following = false, later?: Track) {
+  // On a stable stream, keep the next track in the second decoder and
+  // sequentially cache the following couple of songs for instant skips.
+  prepare(next: Track | undefined, following = false, later?: Track, third?: Track) {
     if (
       this.fading ||
       !this.wanted ||
@@ -502,21 +524,24 @@ export class AudioEngine {
           remaining > Math.max(5, this.sound.crossfade + 7)) return;
       const owner = this.owner;
       const controller = this.lookahead = new AbortController();
+      const queueAhead = [later, third].filter((t): t is Track => !!t && !isLocal(t));
       this.preparing = spare
         .load(next, owner, quality, true, this.cache)
         .then(() => {
-          if (controller.signal.aborted || !later || !this.cache ||
-              isLocal(later) || quality === "saver" || quality === "flac" ||
+          if (controller.signal.aborted || !queueAhead.length || !this.cache ||
+              quality === "saver" || quality === "flac" ||
               automatic() !== "auto" || !navigator.onLine) return;
           const timer = setTimeout(async () => {
             const { signal } = controller;
-            if (signal.aborted || this.audio.paused || this.audio.readyState < 3) return;
-            try {
-              if (await cachedAudio(owner, later.id, quality, false) || signal.aborted) return;
-              const { file, rate } = await fetchAudio(later.id, quality, signal, true);
-              if (!signal.aborted) await retain(owner, later, quality, file, rate, false);
-            } catch { /* Optional second skip. Play normally on a miss. */ }
-          }, 1200);
+            for (const song of queueAhead) {
+              if (signal.aborted || this.audio.paused || this.audio.readyState < 3) return;
+              try {
+                if (await cachedAudio(owner, song.id, quality, false) || signal.aborted) continue;
+                const { file, rate } = await fetchAudio(song.id, quality, signal, true);
+                if (!signal.aborted) await retain(owner, song, quality, file, rate, false);
+              } catch { /* Optional ahead-of-queue cache. Play normally on a miss. */ }
+            }
+          }, 500);
           controller.signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
         })
         .catch(() => {
@@ -566,16 +591,10 @@ export class AudioEngine {
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
       this.waiting(state.playing);
-      if (!force && id === this.spare.id && this.spare.pending && this.preparing) {
-        // Give a near-complete download a short head start. A slow download
-        // must never gate play, which can stream from the first byte.
-        this.active.reset();
-        await Promise.race([this.preparing, new Promise(resolve => setTimeout(resolve, 350))]);
-        if (task !== this.generation) return;
-      }
       if (
         !force &&
         id === this.spare.id &&
+        !this.spare.pending &&
         this.spare.audio.hasAttribute("src") &&
         !this.spare.audio.error
       ) {

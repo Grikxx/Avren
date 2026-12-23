@@ -337,6 +337,7 @@ export function SoundPanel() {
           ["echo", "Echo"],
           ["compression", "Dynamic compression"],
           ["skip", "Speed through silence"],
+          ["skipScript", "Skip non-music / story parts"],
           ["lock", "Preserve pitch at different speeds"],
         ] as const
       ).map(([key, label]) => (

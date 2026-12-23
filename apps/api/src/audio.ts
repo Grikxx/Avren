@@ -70,6 +70,9 @@ export async function streamAudio(req: Request, res: Response) {
       format,
       req.get("range"),
       abort.signal,
+      false,
+      false,
+      req.query.refresh === "1",
     );
     res.status(response.status);
     response.headers.forEach((value, key) => res.setHeader(key, value));
