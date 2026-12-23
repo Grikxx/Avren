@@ -35,7 +35,7 @@ async function audio(url, method, range, signal, authorized) {
     const skipSources = skipRaw
       .split(",")
       .map((s) => s.trim())
-      .filter((s) => ["saavn", "piped", "youtube"].includes(s));
+      .filter((s) => ["saavn", "audius", "archive", "piped", "youtube"].includes(s));
     const hint = {
       title: url.searchParams.get("title")?.slice(0, 200) || undefined,
       artist: url.searchParams.get("artist")?.slice(0, 120) || undefined,

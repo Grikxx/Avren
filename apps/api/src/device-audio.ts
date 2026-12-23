@@ -2,12 +2,20 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as wait } from "node:timers/promises";
 import { HttpError } from "./http-error";
-import { isTrustedSaavnUrl, matchSaavnTrack, type AudioSource } from "./jiosaavn";
+import { isTrustedSaavnUrl, matchSaavnTrack } from "./jiosaavn";
+import { isTrustedAudiusUrl, matchAudiusTrack } from "./audius";
+import { isTrustedArchiveUrl, matchArchiveTrack } from "./archive";
 import { resolvePiped } from "./piped";
+import { getFastPath, rememberFastPath, runHedgedRace, type MeshStage, type RaceContender } from "./mesh-router";
 import { recordFailure, recordSuccess } from "./provider-health";
 
 const run = promisify(execFile);
-type Source = { ext: "m4a" | "webm"; rate: number; url: URL; source?: "saavn" | "piped" | "youtube" };
+type Source = {
+  ext: "m4a" | "webm" | "mp3" | "flac" | "ogg";
+  rate: number;
+  url: URL;
+  source?: MeshStage;
+};
 export type TrackHint = { title?: string; artist?: string; duration?: number; skipSources?: string[] };
 
 const urls = new Map<string, { until: number; sources: Promise<Source[]> }>();
@@ -28,7 +36,7 @@ export function selectSource(list: Source[], format: unknown) {
   if (format === "normal")
     return sorted.filter((item) => item.rate <= 98).at(-1) ?? sorted[0]!;
   if (format === "high" || format === "auto")
-    return sorted.filter((item) => item.ext === "m4a").at(-1) ?? best;
+    return sorted.filter((item) => item.ext === "m4a" || item.ext === "mp3").at(-1) ?? best;
   return best;
 }
 
@@ -42,6 +50,8 @@ function mediaURL(value: string) {
     !(
       url.hostname.endsWith(".googlevideo.com") ||
       isTrustedSaavnUrl(value) ||
+      isTrustedAudiusUrl(value) ||
+      isTrustedArchiveUrl(value) ||
       url.hostname.endsWith(".kavin.rocks") ||
       url.hostname.endsWith(".private.coffee") ||
       url.hostname.endsWith(".adminforge.de")
@@ -51,36 +61,40 @@ function mediaURL(value: string) {
   return url;
 }
 
-async function resolveYtDlp(binary: string, id: string): Promise<Source[]> {
+async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): Promise<Source[]> {
   if (pending >= 4)
     throw new HttpError(503, "Audio is busy. Try again shortly.");
   pending++;
   const t0 = Date.now();
   try {
-    const args = [
-      "--ignore-config",
-      "--no-cache-dir",
-      "--no-warnings",
-      "--no-plugin-dirs",
-      "--socket-timeout",
-      "6",
-      "--extractor-retries",
-      "1",
-      "--no-playlist",
-      "--skip-download",
-      "--format",
-      "bestaudio",
-      "--print",
-      "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
-      "--",
-      "https://www.youtube.com/watch?v=" + id,
-    ];
-    const { stdout } = await run(binary, args, {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 14000,
-      maxBuffer: 2_000_000,
-    });
+    const { stdout } = await run(
+      binary,
+      [
+        "--ignore-config",
+        "--no-cache-dir",
+        "--no-warnings",
+        "--no-plugin-dirs",
+        "--socket-timeout",
+        "6",
+        "--extractor-retries",
+        "1",
+        "--no-playlist",
+        "--skip-download",
+        "--format",
+        "bestaudio",
+        "--print",
+        "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
+        "--",
+        "https://www.youtube.com/watch?v=" + id,
+      ],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 14000,
+        maxBuffer: 2_000_000,
+        signal,
+      },
+    );
     const sources: Source[] = [];
     for (const f of JSON.parse(stdout)) {
       if (
@@ -104,7 +118,7 @@ async function resolveYtDlp(binary: string, id: string): Promise<Source[]> {
     recordSuccess("youtube", Date.now() - t0);
     return sources;
   } catch (error) {
-    recordFailure("youtube");
+    if (!signal?.aborted) recordFailure("youtube");
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       throw new HttpError(503, "The audio resolver is not installed.");
     throw new HttpError(502, "This song has no available audio stream.");
@@ -113,47 +127,92 @@ async function resolveYtDlp(binary: string, id: string): Promise<Source[]> {
   }
 }
 
-// 4-tier hedged audio router:
-//   L1: JioSaavn direct 320kbps M4A (~150–350ms, zero Python)
-//   L2: Health-ranked Piped proxy (~300–800ms, circuit breaker)
-//   L3: Hardened yt-dlp safety net (covers, live, obscure uploads)
+// Architecture 4 Staggered Hedged Race (L2 fast-path -> L3 Saavn -> L4 Audius -> L7 Piped -> L9 yt-dlp -> L6 Archive).
 async function resolveAudio(binary: string, id: string, format: unknown, hint?: TrackHint): Promise<Source[]> {
   const skip = new Set((hint?.skipSources ?? []).map((s) => s.toLowerCase()));
-  const allowSaavn =
-    !skip.has("saavn") &&
-    format !== "webm" &&
-    format !== "flac" &&
-    !!hint?.title?.trim() &&
-    !!hint?.artist?.trim();
+  const hasMeta = !!hint?.title?.trim() && !!hint?.artist?.trim();
+  const wantStrictExt = format === "webm" || format === "flac";
+  const last = getFastPath(id);
+  const query = hasMeta
+    ? { title: hint!.title!, artist: hint!.artist!, duration: hint!.duration }
+    : undefined;
 
-  if (allowSaavn) {
-    const matched = await matchSaavnTrack(
-      { title: hint!.title!, artist: hint!.artist!, duration: hint!.duration },
-      AbortSignal.timeout(4500),
-    ).catch(() => undefined);
-    if (matched?.sources.length) {
-      if (saavnIds.size >= 512) saavnIds.delete(saavnIds.keys().next().value!);
-      saavnIds.set(id, matched.saavnId);
-      return matched.sources;
-    }
+  const contenders: RaceContender<Source[]>[] = [];
+
+  if (!wantStrictExt && query && !skip.has("saavn")) {
+    contenders.push({
+      stage: "saavn",
+      delayMs: last?.winner === "saavn" ? 0 : 0,
+      run: async (sig) => {
+        const hit = await matchSaavnTrack(query, sig).catch(() => undefined);
+        if (!hit?.sources.length) return;
+        if (saavnIds.size >= 512) saavnIds.delete(saavnIds.keys().next().value!);
+        saavnIds.set(id, hit.saavnId);
+        rememberFastPath(id, { winner: "saavn", saavnId: hit.saavnId, latencyMs: 250 });
+        return hit.sources;
+      },
+    });
+  }
+
+  if (!wantStrictExt && query && !skip.has("audius")) {
+    contenders.push({
+      stage: "audius",
+      delayMs: last?.winner === "audius" ? 0 : 220,
+      run: async (sig) => {
+        const hit = await matchAudiusTrack(query, sig).catch(() => undefined);
+        if (!hit?.sources.length) return;
+        rememberFastPath(id, { winner: "audius", audiusId: hit.audiusId, latencyMs: 500 });
+        return hit.sources;
+      },
+    });
   }
 
   if (!skip.has("piped")) {
-    const piped: AudioSource[] = await resolvePiped(id, AbortSignal.timeout(4500)).catch(() => []);
-    if (piped.length) {
-      if (format === "webm" || format === "m4a") {
-        if (piped.some((s) => s.ext === format)) return piped;
-      } else {
+    contenders.push({
+      stage: "piped",
+      delayMs: last?.winner === "piped" ? 0 : 320,
+      run: async (sig) => {
+        const piped = await resolvePiped(id, sig).catch(() => []);
+        if (!piped.length) return;
+        if (format === "webm" || format === "m4a") {
+          if (!piped.some((s) => s.ext === format)) return;
+        }
         return piped;
-      }
-    }
+      },
+    });
   }
 
-  return resolveYtDlp(binary, id);
+  if (!skip.has("youtube")) {
+    contenders.push({
+      stage: "youtube",
+      delayMs: last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : 550,
+      run: async (sig) => resolveYtDlp(binary, id, sig).catch(() => undefined),
+    });
+  }
+
+  if (!wantStrictExt && query && !skip.has("archive")) {
+    contenders.push({
+      stage: "archive",
+      delayMs: last?.winner === "archive" ? 0 : 850,
+      run: async (sig) => {
+        const hit = await matchArchiveTrack(query, sig).catch(() => undefined);
+        if (!hit?.sources.length) return;
+        rememberFastPath(id, { winner: "archive", archiveId: hit.archiveId, latencyMs: 900 });
+        return hit.sources;
+      },
+    });
+  }
+
+  const winner = await runHedgedRace(contenders);
+  if (winner?.value?.length) {
+    rememberFastPath(id, { winner: winner.stage, latencyMs: winner.latencyMs });
+    return winner.value;
+  }
+  throw new HttpError(502, "This song has no available audio stream.");
 }
 
 export function getKnownSaavnId(videoId: string): string | undefined {
-  return saavnIds.get(videoId);
+  return saavnIds.get(videoId) ?? getFastPath(videoId)?.saavnId;
 }
 
 function cacheKey(id: string, format: unknown, hint?: TrackHint): string {
@@ -209,7 +268,7 @@ export async function openAudio(
       }
       if (
         response.ok &&
-        /^audio\/(mp4|webm|mpeg)\b/i.test(response.headers.get("content-type") ?? "")
+        /^audio\/(mp4|webm|mpeg|flac|ogg)\b/i.test(response.headers.get("content-type") ?? "")
       )
         return response;
       await response.body?.cancel();

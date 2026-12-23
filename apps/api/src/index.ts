@@ -25,6 +25,8 @@ import { lyrics } from "./lyrics";
 import { qualities, streamAudio } from "./audio";
 import { getKnownSaavnId } from "./device-audio";
 import { matchSaavnTrack, saavnReco } from "./jiosaavn";
+import { deezerRelatedArtists } from "./deezer";
+import { getFastPath, rememberFastPath } from "./mesh-router";
 import { enrichTrack, saveTrackMeta } from "./metadata-graph";
 import { healthSnapshot } from "./provider-health";
 import { computeReward, contextBucket, loadBrainState, recordTransitionEdge, resetBanditArms, updateBanditArm } from "./bandit";
@@ -405,6 +407,48 @@ api.post("/brain/reset", limit(12), async (req, res) => {
   const armKey = typeof req.body?.armKey === "string" ? req.body.armKey : undefined;
   await resetBanditArms(user.id, armKey);
   res.json({ ok: true });
+});
+api.post("/meta/fast-check", limit(45), async (req, res) => {
+  const items = z.array(z.object({
+    id: videoId,
+    title: z.string().trim().min(1).max(200),
+    artist: z.string().trim().min(1).max(120),
+    duration: z.number().nonnegative().optional(),
+  })).min(1).max(16).parse(req.body);
+  const fastIds: string[] = [];
+  const sources: Record<string, string> = {};
+  const toProbe: typeof items = [];
+  for (const item of items) {
+    const cached = getFastPath(item.id);
+    if (cached) {
+      sources[item.id] = cached.winner;
+      if (cached.winner !== "youtube") fastIds.push(item.id);
+    } else if (toProbe.length < 6) {
+      toProbe.push(item);
+    }
+  }
+  // Quick non-blocking L3 JioSaavn probe for up to 6 uncached top candidates.
+  const abort = AbortSignal.timeout(1800);
+  await Promise.all(
+    toProbe.map(async (item) => {
+      const hit = await matchSaavnTrack(
+        { title: item.title, artist: item.artist, duration: item.duration },
+        abort,
+      ).catch(() => undefined);
+      if (hit) {
+        rememberFastPath(item.id, { winner: "saavn", saavnId: hit.saavnId, latencyMs: 250 });
+        sources[item.id] = "saavn";
+        fastIds.push(item.id);
+      }
+    }),
+  );
+  res.json({ fastIds, sources });
+});
+api.post("/deezer/related", limit(30), async (req, res) => {
+  const artist = z.string().trim().min(2).max(120).parse(req.body?.artist);
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  res.json(await deezerRelatedArtists(artist, abort.signal));
 });
 api.post("/search", limit(45), async (req, res) => {
   const data = z

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { artworkUrl, HttpError, videoId } from "./db";
-import { matchSaavnTrack } from "./jiosaavn";
+import { matchSaavnTrack, matchesCandidate, searchSaavn } from "./jiosaavn";
+import { rememberFastPath } from "./mesh-router";
 import { saveTrackMeta } from "./metadata-graph";
 
 const image = (id: string) => "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
@@ -234,6 +235,10 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
           coverUrl: artwork(item.thumbnails[0]?.url),
         }] : []));
     }
+    const saavnSearch =
+      kind === "song" && process.env.NODE_ENV !== "test"
+        ? searchSaavn(query, AbortSignal.timeout(2500), 8).catch(() => [])
+        : Promise.resolve([]);
     const type = kind === "ep" ? "album" : kind;
     const results = await yt.music.search(query, { type });
     const shelves = {
@@ -272,6 +277,28 @@ export async function search(query: string, kind: Kind = "song"): Promise<(Catal
           kind: type === "album" ? release : kind,
           year: item.year,
         });
+      }
+    }
+    if (kind === "song") {
+      const saavnHits = await saavnSearch;
+      if (saavnHits.length && rows.length) {
+        const fastSet = new Set<string>();
+        for (const r of rows as BasicSong[]) {
+          for (const s of saavnHits) {
+            if (!s.encryptedUrl) continue;
+            if (matchesCandidate({ title: r.title, artist: r.artist, duration: r.duration }, s) >= 0.72) {
+              rememberFastPath(r.id, { winner: "saavn", saavnId: s.id, latencyMs: 250 });
+              fastSet.add(r.id);
+              break;
+            }
+          }
+        }
+        // Keep fast-pipeline matches near the top while preserving relative YT order.
+        if (fastSet.size) {
+          const fast = rows.filter((r) => fastSet.has(r.id));
+          const rest = rows.filter((r) => !fastSet.has(r.id));
+          return [...fast, ...rest];
+        }
       }
     }
     return rows;

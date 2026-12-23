@@ -36,7 +36,7 @@ function parseHint(req: Request) {
   const artist = typeof req.query.artist === "string" ? req.query.artist.slice(0, 120) : undefined;
   const duration = Number(req.query.duration);
   const skipSources = typeof req.query.skipSource === "string"
-    ? req.query.skipSource.split(",").map((s) => s.trim()).filter((s) => ["saavn", "piped", "youtube"].includes(s))
+    ? req.query.skipSource.split(",").map((s) => s.trim()).filter((s) => ["saavn", "audius", "archive", "piped", "youtube"].includes(s))
     : undefined;
   return {
     title,

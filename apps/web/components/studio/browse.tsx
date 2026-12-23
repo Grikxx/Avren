@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   ArrowUpRight,CircleMinus,
   AudioLines,
@@ -305,6 +305,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const [mood, choose] = useState("");
   const [revision, refresh] = useState(0);
   const [exploreLevel, setExploreLevel] = useState(0.3);
+  const [fastSources, setFastSources] = useState<Map<string, string>>(() => new Map());
   const [response, fill] = useState<{ key: string; groups: Related[]; done?: boolean }>();
   const now = Date.now();
   const day = rotationFor(now, false);
@@ -429,13 +430,26 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         ...groups.map((g, i) => ({ tracks: g.songs, weight: 0.9, label: "Seed " + (i + 1) })),
       ]);
       const hidden = new Set(current.hidden?.map((t) => t.id));
-      const clean = fused.filter((f) => !hidden.has(f.track.id));
+      // Architecture 4: give a clean preference boost to songs already verified
+      // on fast tiers (JioSaavn 320k / Audius 320k / Archive / fast-path cache).
+      const clean = fused
+        .filter((f) => !hidden.has(f.track.id))
+        .map((f) => {
+          const src = fastSources.get(f.track.id);
+          const boost = src === "saavn" ? 1.18 : src === "audius" ? 1.12 : src && src !== "youtube" ? 1.08 : 1;
+          return { ...f, score: f.score * boost };
+        })
+        .sort((a, b) => b.score - a.score);
       const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
       return mmrSelect(clean, 30, lambda).map((item) => item.track);
     }
     const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
     return mmrSelect(
-      base.map((track, i) => ({ track, score: Math.max(0.1, base.length - i) })),
+      base.map((track, i) => {
+        const src = fastSources.get(track.id);
+        const boost = src === "saavn" ? 1.25 : src === "audius" ? 1.15 : src && src !== "youtube" ? 1.1 : 1;
+        return { track, score: Math.max(0.1, base.length - i) * boost };
+      }),
       30,
       lambda,
     ).map((item) => item.track);
@@ -452,11 +466,41 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     discover,
     focus,
     exploreLevel,
+    fastSources,
   ]);
   const visible = useMemo(() => {
     const hidden = new Set(current.hidden?.map(t => t.id));
     return picks.filter(t => !hidden.has(t.id));
   }, [current.hidden, picks]);
+  // Non-blocking Architecture 4 fast-check: discovers which Suggestion songs
+  // are instant L3 JioSaavn / L4 Audius hits and silently warms the top 2.
+  const checkedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!visible.length || !navigator.onLine) return;
+    const toCheck = visible
+      .slice(0, 12)
+      .filter((t) => /^[\w-]{11}$/.test(t.id) && !checkedRef.current.has(t.id));
+    if (!toCheck.length) return;
+    toCheck.forEach((t) => checkedRef.current.add(t.id));
+    const abort = new AbortController();
+    void api<{ fastIds?: string[]; sources?: Record<string, string> }>(
+      "meta/fast-check",
+      toCheck.map((t) => ({ id: t.id, title: t.title, artist: t.artist, duration: t.duration })),
+      AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]),
+    )
+      .then((res) => {
+        if (abort.signal.aborted || !res?.sources) return;
+        const entries = Object.entries(res.sources);
+        if (!entries.length) return;
+        setFastSources((old) => {
+          const next = new Map(old);
+          for (const [id, src] of entries) next.set(id, src);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [visible]);
   useEffect(() => {
     if (!mood && !on && visible.length) onDaily(visible);
   }, [visible, mood, on, onDaily]);
