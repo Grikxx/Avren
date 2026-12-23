@@ -23,13 +23,20 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 // Handles only the player's internal audio and quality requests.
-// Avren 2.0: L1 pure-Java JioSaavn (320kbps M4A, ~200ms, ZERO Python!) -> L3 yt-dlp fallback.
+// Avren 2.0.1: L1 pure-Java JioSaavn (320kbps M4A) -> L2 Piped (circuit breaker) -> L3 yt-dlp.
 final class DeviceAudio {
   private final Context app;
   private final File bin, runtime;
   private final ExecutorService pool = Executors.newFixedThreadPool(3);
   private final LinkedHashMap<String, Lookup> pending = new LinkedHashMap<>();
   private final LinkedHashMap<String, List<Source>> cache = new LinkedHashMap<>();
+  private static final String[] PIPED_INSTANCES = {
+    "https://pipedapi.kavin.rocks",
+    "https://api.piped.private.coffee",
+    "https://pipedapi.adminforge.de"
+  };
+  private final Map<String, Integer> pipedFails = new ConcurrentHashMap<>();
+  private final Map<String, Long> pipedOpenUntil = new ConcurrentHashMap<>();
   private static final String[] QUALIFIERS = {
     "live","remix","cover","karaoke","instrumental","slowed","reverb","sped up","8d","acoustic","lofi","demo","unplugged","mashup"
   };
@@ -107,7 +114,11 @@ final class DeviceAudio {
   private static URL validate(URL u) throws IOException {
     String host = u.getHost();
     if (!"https".equals(u.getProtocol()) || u.getUserInfo() != null || u.getPort() != -1
-        || !(host.endsWith(".googlevideo.com") || host.endsWith(".saavncdn.com")))
+        || !(host.endsWith(".googlevideo.com")
+          || host.endsWith(".saavncdn.com")
+          || host.endsWith(".kavin.rocks")
+          || host.endsWith(".private.coffee")
+          || host.endsWith(".adminforge.de")))
       throw new IOException();
     return u;
   }
@@ -244,14 +255,79 @@ final class DeviceAudio {
     }
   }
 
+  private List<Source> resolvePiped(String id) {
+    long now = android.os.SystemClock.elapsedRealtime();
+    for (String base : PIPED_INSTANCES) {
+      Long until = pipedOpenUntil.get(base);
+      if (until != null && until > now) continue;
+      HttpURLConnection http = null;
+      try {
+        http = (HttpURLConnection) new URL(base + "/streams/" + id).openConnection();
+        http.setConnectTimeout(2200);
+        http.setReadTimeout(2500);
+        http.setRequestProperty("User-Agent", "Avren/2.0.1");
+        if (http.getResponseCode() != 200) {
+          recordPipedFail(base, now);
+          continue;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = http.getInputStream()) {
+          byte[] buf = new byte[8192];
+          int n;
+          while ((n = in.read(buf)) != -1) {
+            if (out.size() + n > 1_000_000) break;
+            out.write(buf, 0, n);
+          }
+        }
+        JSONArray streams = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)).optJSONArray("audioStreams");
+        if (streams == null) { recordPipedFail(base, now); continue; }
+        List<Source> list = new ArrayList<>();
+        for (int i = 0; i < streams.length(); i++) {
+          JSONObject s = streams.optJSONObject(i);
+          if (s == null || s.optBoolean("videoOnly", false)) continue;
+          String mime = s.optString("mimeType", "");
+          String ext = mime.startsWith("audio/mp4") ? "m4a" : mime.startsWith("audio/webm") ? "webm" : null;
+          String u = s.optString("url", "");
+          int rate = (int) Math.round(s.optDouble("bitrate", 0) / 1000.0);
+          if (ext == null || u.isEmpty() || rate <= 0) continue;
+          try {
+            list.add(new Source(validate(new URL(u)), ext, rate, "piped"));
+          } catch (IOException ignored) {}
+        }
+        if (!list.isEmpty()) {
+          pipedFails.put(base, 0);
+          pipedOpenUntil.remove(base);
+          list.sort(Comparator.comparingInt(s -> s.rate));
+          return list;
+        }
+        recordPipedFail(base, now);
+      } catch (Exception ignored) {
+        recordPipedFail(base, now);
+      } finally {
+        if (http != null) http.disconnect();
+      }
+    }
+    return null;
+  }
+
+  private void recordPipedFail(String base, long now) {
+    int fails = pipedFails.getOrDefault(base, 0) + 1;
+    pipedFails.put(base, fails);
+    if (fails >= 3) pipedOpenUntil.put(base, now + 5 * 60 * 1000L);
+  }
+
   private final class Lookup {
     volatile Process process;
     final Future<List<Source>> result;
-    Lookup(String id, String title, String artist, int duration, boolean allowSaavn) {
+    Lookup(String id, String title, String artist, int duration, boolean allowSaavn, boolean allowPiped) {
       result = pool.submit(() -> {
         if (allowSaavn) {
           List<Source> saavn = resolveSaavn(title, artist, duration);
           if (saavn != null && !saavn.isEmpty()) return saavn;
+        }
+        if (allowPiped) {
+          List<Source> piped = resolvePiped(id);
+          if (piped != null && !piped.isEmpty()) return piped;
         }
         return resolveYtDlp(id, this);
       });
@@ -320,8 +396,8 @@ final class DeviceAudio {
     }
   }
 
-  private List<Source> sources(String id, boolean warm, boolean refresh, String title, String artist, int duration, boolean allowSaavn) throws Exception {
-    String key = id + "|" + (allowSaavn ? "s" : "y");
+  private List<Source> sources(String id, boolean warm, boolean refresh, String title, String artist, int duration, boolean allowSaavn, boolean allowPiped) throws Exception {
+    String key = id + "|" + (allowSaavn ? "s" : "") + (allowPiped ? "p" : "y");
     Lookup job;
     synchronized(cache) {
       if (refresh) cache.remove(key);
@@ -338,7 +414,7 @@ final class DeviceAudio {
           String oldest = pending.keySet().iterator().next();
           pending.remove(oldest).cancel();
         }
-        job = new Lookup(id, title, artist, duration, allowSaavn);
+        job = new Lookup(id, title, artist, duration, allowSaavn, allowPiped);
         pending.put(key, job);
       }
     }
@@ -400,8 +476,9 @@ final class DeviceAudio {
         && (skip == null || !skip.contains("saavn"))
         && title != null && !title.isEmpty()
         && artist != null && !artist.isEmpty();
+      boolean allowPiped = skip == null || !skip.contains("piped");
 
-      List<Source> list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn);
+      List<Source> list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn, allowPiped);
       if (uri.getPath().startsWith("/__avren/quality/")) {
         JSONObject rates = new JSONObject();
         for (String key : new String[]{"saver", "normal", "high", "best"}) {
@@ -418,7 +495,7 @@ final class DeviceAudio {
       try {
         return stream(item, range);
       } catch (IOException e) {
-        synchronized(cache) { cache.remove(id + "|" + (allowSaavn ? "s" : "y"), list); }
+        synchronized(cache) { cache.remove(id + "|" + (allowSaavn ? "s" : "") + (allowPiped ? "p" : "y"), list); }
         throw e;
       }
     } catch (Exception e) {

@@ -24,13 +24,13 @@ export async function readPlaylistGrid(
     .waitFor({ timeout: 20000 });
   const total = Number(await grid.getAttribute("aria-rowcount")) - 1;
   if (!Number.isSafeInteger(total) || total < minimum) throw incomplete();
-  const credits: { title: string; artist: string; duration: number }[] = [];
-  const missing: string[] = [];
-  let count = 0;
+  const collected = new Map<number, { title?: string; artist?: string; time?: string }>();
+  let lastSize = 0;
   let lastAdvance = Date.now();
-  while (count < total) {
+  let stallScrolls = 0;
+  while (collected.size < total) {
     signal.throwIfAborted();
-    const batch = await grid.evaluate((el, start) => {
+    const batch = await grid.evaluate((el, needScroll) => {
       const rendered = Array.from(
         el.querySelectorAll('[data-testid="tracklist-row"]'),
       );
@@ -51,42 +51,64 @@ export async function readPlaylistGrid(
           ?.textContent?.trim();
         return { index, title, artist, time };
       });
-      // Move by rendered rows, not a fixed pixel distance. Wait at gaps while
-      // Spotify loads the next section rather than skipping to a later song.
-      let next = start + 1;
-      let last = -1;
-      rows.forEach((row, i) => {
-        if (row.index === next) {
-          last = i;
-          next++;
-        }
-      });
-      if (last >= 0)
-        rendered[last].scrollIntoView({ block: "center", behavior: "instant" });
-      return { rows, total: Number(el.getAttribute("aria-rowcount")) - 1 };
-    }, count);
-    if (batch.total !== total) throw incomplete();
-    const previous = count;
-    for (const { index, title, artist, time } of batch.rows) {
-      if (index !== count + 1 || index > total) continue;
-      count++;
-      if (!title || !artist) {
-        missing.push("Unavailable or non-music entry at position " + index);
-        continue;
+      if (rendered.length) {
+        rendered[rendered.length - 1]!.scrollIntoView({
+          block: "center",
+          behavior: "instant",
+        });
       }
-      const duration =
-        time && /^\d+(:[0-5]\d){1,2}$/.test(time)
-          ? time.split(":").reduce((seconds, n) => seconds * 60 + Number(n), 0)
-          : 0;
-      credits.push({
-        title: title.slice(0, 150),
-        artist: artist.slice(0, 100),
-        duration,
-      });
+      if (needScroll) {
+        // Fallback: explicitly nudge every scrollable ancestor when virtual
+        // row scrolling stalls around track 100+.
+        let node: HTMLElement | null = el as HTMLElement;
+        while (node) {
+          if (node.scrollHeight > node.clientHeight + 20) {
+            node.scrollTop += Math.max(400, node.clientHeight * 0.85);
+          }
+          node = node.parentElement;
+        }
+        window.scrollBy(0, 800);
+      }
+      return { rows, total: Number(el.getAttribute("aria-rowcount")) - 1 };
+    }, stallScrolls > 0);
+    if (batch.total !== total) throw incomplete();
+    for (const row of batch.rows) {
+      if (row.index >= 1 && row.index <= total && !collected.has(row.index)) {
+        collected.set(row.index, {
+          title: row.title,
+          artist: row.artist,
+          time: row.time,
+        });
+      }
     }
-    if (count > previous) lastAdvance = Date.now();
-    if (Date.now() - lastAdvance > 12000) throw incomplete();
-    if (count < total) await delay(120, undefined, { signal });
+    if (collected.size > lastSize) {
+      lastSize = collected.size;
+      lastAdvance = Date.now();
+      stallScrolls = 0;
+    } else {
+      stallScrolls++;
+    }
+    if (Date.now() - lastAdvance > 18000) break;
+    if (collected.size < total) await delay(stallScrolls > 2 ? 320 : 140, undefined, { signal });
+  }
+  const credits: { title: string; artist: string; duration: number }[] = [];
+  const missing: string[] = [];
+  const ordered = [...collected.entries()].sort((a, b) => a[0] - b[0]);
+  if (ordered.length < minimum) throw incomplete();
+  for (const [index, { title, artist, time }] of ordered) {
+    if (!title || !artist) {
+      missing.push("Unavailable or non-music entry at position " + index);
+      continue;
+    }
+    const duration =
+      time && /^\d+(:[0-5]\d){1,2}$/.test(time)
+        ? time.split(":").reduce((seconds, n) => seconds * 60 + Number(n), 0)
+        : 0;
+    credits.push({
+      title: title.slice(0, 150),
+      artist: artist.slice(0, 100),
+      duration,
+    });
   }
   if (!credits.length) throw incomplete();
   return { credits, missing };
@@ -117,10 +139,12 @@ export async function publicPlaylist(
   try {
     stop.throwIfAborted();
     const { chromium } = await import("playwright-core");
+    const container = !!process.env.RENDER;
     browser = await chromium.launch({
       executablePath: process.env.CHROME_BIN || undefined,
-      chromiumSandbox: true,
-      timeout: 10000,
+      chromiumSandbox: !container,
+      args: container ? ["--no-sandbox", "--disable-dev-shm-usage"] : [],
+      timeout: 15000,
     });
     stop.throwIfAborted();
     const page = await browser.newPage({
@@ -139,14 +163,15 @@ export async function publicPlaylist(
           target.hostname,
         ) &&
         !["image", "media", "font"].includes(request.resourceType()) &&
-        (!request.isNavigationRequest() || target.href === url);
+        (!request.isNavigationRequest() || target.pathname.replace(/\/+$/, "") === "/playlist/" + id);
       return allowed ? route.continue() : route.abort();
     });
     const response = await page.goto(url, {
       waitUntil: "domcontentloaded",
-      timeout: 18000,
+      timeout: 22000,
     });
-    if (!response?.ok() || page.url() !== url) throw incomplete();
+    const finalPath = new URL(page.url()).pathname.replace(/\/+$/, "");
+    if (!response?.ok() || finalPath !== "/playlist/" + id) throw incomplete();
     return await readPlaylistGrid(page, minimum, stop);
   } finally {
     stop.removeEventListener("abort", cancel);
