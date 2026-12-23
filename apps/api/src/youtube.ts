@@ -38,11 +38,17 @@ type Kind = z.infer<typeof category>;
 type Client = import("youtubei.js").Innertube;
 let shared: Promise<Client> | undefined;
 let expires = 0;
+function resetClient(failed?: Promise<Client>) {
+  if (!failed || shared === failed) {
+    shared = undefined;
+    expires = 0;
+  }
+}
 // Search and playlist metadata share an anonymous session.
 async function client() {
   if (!shared || expires < Date.now()) {
     expires = Date.now() + 30 * 60 * 1000;
-    shared = import("youtubei.js")
+    const next = import("youtubei.js")
       .then(({ Innertube, Log }) => {
         Log.setLevel(Log.Level.ERROR);
         return Innertube.create({
@@ -52,11 +58,27 @@ async function client() {
         });
       })
       .catch((error) => {
-        shared = undefined;
+        resetClient(next);
         throw error;
       });
+    shared = next;
   }
   return shared;
+}
+async function withClient<T>(work: (yt: Client) => Promise<T>): Promise<T> {
+  const first = client();
+  try {
+    return await work(await first);
+  } catch (error) {
+    resetClient(first);
+    const fresh = client();
+    try {
+      return await work(await fresh);
+    } catch {
+      resetClient(fresh);
+      throw error;
+    }
+  }
 }
 function song(id: string, title: string, artist: string, duration = 0) {
   return {
@@ -189,59 +211,60 @@ export async function artistPage(id: string) {
 }
 type CatalogItem = { title: string; artist: string; id: string; coverUrl: string; kind?: string; year?: string };
 export async function search(query: string, kind: Kind = "song"): Promise<(CatalogItem | BasicSong)[]> {
-  const yt = await client();
-  if (kind === "podcast") {
-    const initial = await yt.music.search(query);
-    const shows = initial.filters.includes("Podcasts") ? await initial.applyFilter("Podcasts") : initial;
-    const { YTNodes } = await import("youtubei.js");
-    return (shows.contents ?? []).flatMap(shelf => (shelf.contents ?? []).flatMap(item =>
-      item instanceof YTNodes.MusicResponsiveListItem && item.item_type === "podcast_show" &&
-      item.id && /^MPSPPL[\w-]{6,84}$/.test(item.id) && item.title ? [{
-        id: item.id, kind, title: item.title, artist: item.flex_columns[1]?.title.text ?? "Podcast",
-        coverUrl: artwork(item.thumbnails[0]?.url),
-      }] : []));
-  }
-  const type = kind === "ep" ? "album" : kind;
-  const results = await yt.music.search(query, { type });
-  const shelves = {
-    song: results.songs,
-    artist: results.artists,
-    album: results.albums,
-    playlist: results.playlists,
-  };
-  const shelf =
-    shelves[type] ?? results.contents?.find((s) => s.type === "MusicShelf");
-  const items = shelf && "contents" in shelf ? shelf.contents : [];
-  const { YTNodes } = await import("youtubei.js");
-  const rows = [];
-  for (const item of items ?? []) {
-    if (!(item instanceof YTNodes.MusicResponsiveListItem)) continue;
-    const title = item.title || item.name;
-    if (!title) continue;
-    const artist =
-      item.artists?.map((a) => a.name).join(", ") ||
-      item.authors?.map((a) => a.name).join(", ") ||
-      item.author?.name ||
-      "YouTube Music";
-    if (kind === "song") {
-      if (videoId.safeParse(musicId(item)).success)
-        rows.push(musicSong(item, artist));
-    } else if(item.id) {
-      const release = releaseType(item.flex_columns[1]?.title.text);
-      if ((kind === "ep" && release !== "ep") || (kind === "album" && release === "ep")) continue;
-      const cover = item.thumbnails[0]?.url ?? "";
-      const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
-      rows.push({
-        title,
-        artist,
-        id,
-        coverUrl: artwork(cover),
-        kind: type === "album" ? release : kind,
-        year: item.year,
-      });
+  return withClient(async (yt) => {
+    if (kind === "podcast") {
+      const initial = await yt.music.search(query);
+      const shows = initial.filters.includes("Podcasts") ? await initial.applyFilter("Podcasts") : initial;
+      const { YTNodes } = await import("youtubei.js");
+      return (shows.contents ?? []).flatMap(shelf => (shelf.contents ?? []).flatMap(item =>
+        item instanceof YTNodes.MusicResponsiveListItem && item.item_type === "podcast_show" &&
+        item.id && /^MPSPPL[\w-]{6,84}$/.test(item.id) && item.title ? [{
+          id: item.id, kind, title: item.title, artist: item.flex_columns[1]?.title.text ?? "Podcast",
+          coverUrl: artwork(item.thumbnails[0]?.url),
+        }] : []));
     }
-  }
-  return rows;
+    const type = kind === "ep" ? "album" : kind;
+    const results = await yt.music.search(query, { type });
+    const shelves = {
+      song: results.songs,
+      artist: results.artists,
+      album: results.albums,
+      playlist: results.playlists,
+    };
+    const shelf =
+      shelves[type] ?? results.contents?.find((s) => s.type === "MusicShelf");
+    const items = shelf && "contents" in shelf ? shelf.contents : [];
+    const { YTNodes } = await import("youtubei.js");
+    const rows = [];
+    for (const item of items ?? []) {
+      if (!(item instanceof YTNodes.MusicResponsiveListItem)) continue;
+      const title = item.title || item.name;
+      if (!title) continue;
+      const artist =
+        item.artists?.map((a) => a.name).join(", ") ||
+        item.authors?.map((a) => a.name).join(", ") ||
+        item.author?.name ||
+        "YouTube Music";
+      if (kind === "song") {
+        if (videoId.safeParse(musicId(item)).success)
+          rows.push(musicSong(item, artist));
+      } else if(item.id) {
+        const release = releaseType(item.flex_columns[1]?.title.text);
+        if ((kind === "ep" && release !== "ep") || (kind === "album" && release === "ep")) continue;
+        const cover = item.thumbnails[0]?.url ?? "";
+        const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
+        rows.push({
+          title,
+          artist,
+          id,
+          coverUrl: artwork(cover),
+          kind: type === "album" ? release : kind,
+          year: item.year,
+        });
+      }
+    }
+    return rows;
+  });
 }
 
 // Cache anonymous, single-song results only. No library or user IDs enter this cache.
