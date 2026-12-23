@@ -247,8 +247,12 @@ api.use(express.json({ limit: "768kb" }));
 api.get("/views/:id", limit(45), async (req, res) => {
   res.json(await publicViews(videoId.parse(req.params.id)));
 });
-api.get("/quality/:id", limit(32), qualities);
-api.get("/audio/:id", limit(80), streamAudio);
+// Only a self-hosted local installation resolves audio here. Cloud accounts
+// never proxy a listener's media or launch an audio process.
+if (process.env.AVREN_API_ONLY !== "1") {
+  api.get("/quality/:id", limit(32), qualities);
+  api.get("/audio/:id", limit(80), streamAudio);
+}
 api.get("/shares/:id", limit(45), async (req, res) =>
   res.json(await readShare(req.params.id, member(res).id)),
 );

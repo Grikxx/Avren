@@ -9,7 +9,6 @@ services:
     buildCommand: >-
       npm --prefix apps/api ci --include=dev --no-audit --no-fund &&
       npm --prefix apps/api run build &&
-      node scripts/setup-audio.mjs &&
       apps/api/node_modules/.bin/playwright-core install chromium --only-shell
     startCommand: node apps/api/dist/index.js
     healthCheckPath: /hi

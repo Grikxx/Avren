@@ -1,3 +1,5 @@
+import { HttpError } from "./http-error";
+export { HttpError } from "./http-error";
 import { createClient, type InValue } from "@libsql/client";
 import { randomBytes, createHash, scrypt, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -97,14 +99,6 @@ export async function initialize() {
   await query("DELETE FROM sessions WHERE expires <= ?", Date.now());
 }
 
-export class HttpError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 export const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export const random = () => randomBytes(32).toString("base64url");
