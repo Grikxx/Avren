@@ -440,7 +440,12 @@ const errors: ErrorRequestHandler = (error, _req, res, next) => {
       .json({ error: "Invalid input or size limit exceeded." });
   if (error.code === "SQLITE_CONSTRAINT_UNIQUE")
     return res.status(409).json({ error: "Already exists." });
-  console.error("Request failed", error.name, error.code);
+  console.error(
+    "Request failed",
+    error.name,
+    error.code,
+    String(error?.message ?? "").slice(0, 200),
+  );
   res.status(503).json({ error: "Service unavailable. Please try again." });
 };
 app.use(errors);
