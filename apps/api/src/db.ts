@@ -11,7 +11,10 @@ export const production = process.env.NODE_ENV === "production";
 const directory = resolve(
   process.env.AVREN_DATA_DIR || resolve(__dirname, "../.avren"),
 );
-mkdirSync(directory, { recursive: true, mode: 0o700 });
+if (process.env.RENDER && (!process.env.TURSO_DATABASE_URL?.startsWith("libsql://") || !process.env.TURSO_AUTH_TOKEN)) {
+  throw new Error("Render requires a persistent Turso database and database token.");
+}
+if (!process.env.TURSO_DATABASE_URL) mkdirSync(directory, { recursive: true, mode: 0o700 });
 export const db = createClient({
   url:
     process.env.TURSO_DATABASE_URL || "file:" + resolve(directory, "avren.db"),

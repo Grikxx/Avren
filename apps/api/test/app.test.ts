@@ -70,8 +70,15 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   }
   const pass = "test music 2026";
   const credentials = { name: "alice", password: pass };
-  await call("admin", "", undefined, 401);
+  assert.equal((await call("me")).data.user, null);
+  for (const path of ["admin", "audio/01234567890", "quality/01234567890", "views/01234567890", "live", "shares/invalid"]) {
+    await call(path, "", undefined, 401);
+  }
+  for (const path of ["library", "search", "lyrics", "related", "playlist", "discover", "artist", "match", "validate-library"]) {
+    await call(path, "", {}, 401);
+  }
   const { cookie: a, data: alice } = await call("register", "", credentials);
+  assert(alice.expires > Date.now());
   const { cookie: b } = await call("login", "", credentials);
   const { cookie: c, data: chris } = await call("register", "", {
     ...credentials,
@@ -188,13 +195,13 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   );
   assert.equal((await call("me", c)).data.library.playlists.length, 0);
   await call("youtube", a, {}, 404);
-  await call("search", "", { kind: "video", query: "test" }, 400);
-  await call("related", "", { id: "file:local" }, 400);
-  await call("discover", "", { id: "file:local" }, 400);
-  await call("lyrics/youtube", "", { id: "file:local" }, 400);
-  await call("audio/invalid-id", "", undefined, 400);
+  await call("search", a, { kind: "video", query: "test" }, 400);
+  await call("related", a, { id: "file:local" }, 400);
+  await call("discover", a, { id: "file:local" }, 400);
+  await call("lyrics/youtube", a, { id: "file:local" }, 400);
+  await call("audio/invalid-id", a, undefined, 400);
   const badRange = await fetch(base + "audio/fHI8X4OXluQ", {
-    headers: { range: "bytes=0-3,5-6" },
+    headers: { cookie: a, range: "bytes=0-3,5-6" },
   });
   assert.equal(badRange.status, 416);
   assert.match(
@@ -380,10 +387,11 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   const {
     data: { attachment },
   } = await call("messages", a, { text: "", recipient: "chris", music });
-  await call("shares/" + attachment.id, "", undefined, 404);
+  await call("shares/" + attachment.id, "", undefined, 401);
   assert.deepEqual((await call("shares/" + attachment.id, c)).data, music);
   const { data: link } = await call("shares", c, music);
-  assert.deepEqual((await call("shares/" + link.id)).data, music);
+  await call("shares/" + link.id, "", undefined, 401);
+  assert.deepEqual((await call("shares/" + link.id, a)).data, music);
   await call(
     "shares",
     c,
@@ -391,7 +399,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     400,
   );
   await query("UPDATE shares SET expires=0 WHERE id=?", link.id);
-  await call("shares/" + link.id, "", undefined, 404);
+  await call("shares/" + link.id, a, undefined, 404);
   await call("friends", a, { action: "remove", username: "chris" });
   assert.deepEqual((await call("challenges", c)).data, []);
   assert.deepEqual((await call("comparisons", c)).data, []);
@@ -407,6 +415,11 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   await query("UPDATE users SET admin=1 WHERE id=?", alice.user.id);
   await call("admin", a, { id: chris.user.id, disabled: true });
   await call("contacts", c, undefined, 401);
+  await query("UPDATE sessions SET expires=? WHERE user_id=?", Date.now() + 60000, alice.user.id);
+  const renewed = await call("me", b);
+  assert.equal(renewed.cookie, b);
+  assert(renewed.data.expires > Date.now() + 86400000);
   await call("logout", b, { all: true });
+  await call("audio/01234567890", b, undefined, 401);
   await call("admin", a, undefined, 401);
 });

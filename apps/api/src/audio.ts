@@ -66,7 +66,7 @@ function mediaURL(value: string) {
 // Accept a catalog identifier only. No shell, arbitrary URL, credentials,
 // browser profiles, mixed-media fallback or remote executable components.
 async function resolveAudio(id: string): Promise<Source[]> {
-  if (pending >= 4)
+  if (pending >= (process.env.RENDER ? 2 : 4))
     throw new HttpError(503, "Audio is busy. Try again shortly.");
   pending++;
   try {
@@ -253,7 +253,7 @@ export async function streamAudio(req: Request, res: Response) {
         throw error;
       }
     }, abort.signal);
-    res.setHeader("Cache-Control", "private, max-age=86400");
+    res.setHeader("Cache-Control", "private, no-store");
     res.status(audio.status);
     for (const name of [
       "content-type",

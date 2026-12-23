@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: avren-api
+    runtime: node
+    region: singapore
+    plan: free
+    branch: deploy/avren
+    autoDeployTrigger: off
+    buildCommand: >-
+      npm --prefix apps/api ci --include=dev --no-audit --no-fund &&
+      npm --prefix apps/api run build &&
+      node scripts/setup-audio.mjs &&
+      apps/api/node_modules/.bin/playwright-core install chromium --only-shell
+    startCommand: node apps/api/dist/index.js
+    healthCheckPath: /hi
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: AVREN_API_ONLY
+        value: "1"
+      - key: PLAYWRIGHT_BROWSERS_PATH
+        value: "0"
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

@@ -143,7 +143,7 @@ async function storeShare(
 export function linkShare(author: string, input: unknown) {
   return storeShare(author, null, music.parse(input));
 }
-export async function readShare(id: unknown, viewer?: string) {
+export async function readShare(id: unknown, viewer: string) {
   const row = await one(
     `SELECT s.* FROM shares s JOIN users u ON u.id=s.author WHERE s.id=? AND u.disabled=0 AND
     (s.expires>? OR (s.recipient IS NOT NULL AND (s.author=? OR s.recipient=?)))`,
@@ -152,8 +152,8 @@ export async function readShare(id: unknown, viewer?: string) {
       .regex(/^[\w-]{43}$/)
       .parse(id),
     Date.now(),
-    viewer ?? "",
-    viewer ?? "",
+    viewer,
+    viewer,
   );
   if (!row)
     throw new HttpError(404, "This share is unavailable or has expired.");
