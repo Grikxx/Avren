@@ -7,7 +7,7 @@
 //   - Zero-503 guarantee (always serves partial or stale data gracefully)
 import { rememberArtistHint } from "./artist-mesh";
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { cleanText, matchesCandidate, saavnAutocomplete, searchSaavn } from "./jiosaavn";
+import { cleanText, matchesCandidate, saavnAutocomplete, searchSaavn, upgradeSaavnArt } from "./jiosaavn";
 import { rememberFastPath } from "./mesh-router";
 import { syntheticId, type SearchKind, type SearchRow } from "./search-mesh";
 
@@ -32,24 +32,36 @@ const suggestCache = new ByteLRU<string[]>(2 * 1024 * 1024, 10 * 60_000, 60 * 60
 
 function safeCover(url?: string): string {
   if (!url) return "/art/records.jpg";
+  const normalized = url.includes("saavncdn.com") ? upgradeSaavnArt(url) : url;
   if (
     /^https:\/\/(?:i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\//.test(
-      url,
+      normalized,
     )
   )
-    return url;
+    return normalized;
   return "/art/records.jpg";
 }
 
 function dedupRows(rows: SearchRow[], limit: number): SearchRow[] {
-  const seen = new Set<string>();
+  const byKey = new Map<string, SearchRow>();
+  const seenIds = new Set<string>();
   const out: SearchRow[] = [];
   for (const r of rows) {
     const k = cleanText(r.title) + "|" + cleanText(r.artist || "");
-    if (!k || seen.has(k) || seen.has(r.id)) continue;
-    seen.add(k);
-    seen.add(r.id);
-    out.push(r);
+    if (!k) continue;
+    const prev = byKey.get(k);
+    if (prev) {
+      // Upgrade generic placeholder cover with a real HTTPS image from another source
+      if (prev.coverUrl === "/art/records.jpg" && r.coverUrl && r.coverUrl !== "/art/records.jpg") {
+        prev.coverUrl = r.coverUrl;
+      }
+      continue;
+    }
+    if (seenIds.has(r.id)) continue;
+    seenIds.add(r.id);
+    const copy = { ...r };
+    byKey.set(k, copy);
+    out.push(copy);
     if (out.length >= limit) break;
   }
   return out;
@@ -259,10 +271,10 @@ export async function unifiedSearch(
       source: "saavn",
     }));
 
-    // Prefer real navigable YT entities first (clickable artist/album/playlist pages),
-    // seamlessly supplemented by JioSaavn/Deezer when YT is missing or blocked.
+    // Prefer real navigable entities with real photos (Deezer 500x500 artist portraits
+    // beat JioSaavn's default placeholder icon when YouTube is absent or blocked).
     const songs = dedupRows(mergedSongs, 16);
-    const artists = dedupRows([...yArtists, ...saavnArtists, ...(dzVal?.artists ?? [])], 10);
+    const artists = dedupRows([...yArtists, ...(dzVal?.artists ?? []), ...saavnArtists], 10);
     const albums = dedupRows([...yAlbums, ...saavnAlbums, ...(dzVal?.albums ?? [])], 12);
     const eps = dedupRows(yEps, 10);
     const playlists = dedupRows([...yPlaylists, ...saavnPlaylists, ...(dzVal?.playlists ?? [])], 10);

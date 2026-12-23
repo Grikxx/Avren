@@ -3,7 +3,7 @@
 // with ByteLRU SWR caching, single-flight coalescing, and automatic JioSaavn fastPath
 // cross-mapping so every track on an artist page starts instantly (~150ms L3 320k).
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { cleanText, decodeHtml, matchesCandidate, searchSaavn, type SaavnTrack } from "./jiosaavn";
+import { cleanText, decodeHtml, matchesCandidate, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { isHealthy, recordFailure, recordSuccess } from "./provider-health";
 import { syntheticId, type SearchRow } from "./search-mesh";
@@ -171,7 +171,7 @@ async function fetchSaavnArtist(
           const artists = (s.more_info?.artistMap?.primary_artists ?? [])
             .map((a) => decodeHtml(a?.name || "").trim())
             .filter(Boolean);
-          const cover = String(s.image || "").replace("150x150", "500x500");
+          const cover = upgradeSaavnArt(String(s.image || ""));
           return [
             {
               id: String(s.id),
@@ -180,7 +180,7 @@ async function fetchSaavnArtist(
               album: s.more_info?.album ? decodeHtml(s.more_info.album).trim() : undefined,
               year: s.year ? String(s.year) : undefined,
               duration: Math.max(0, Math.round(Number(s.more_info?.duration) || 0)),
-              coverUrl: safeArt(cover),
+              coverUrl: cover,
               encryptedUrl: s.more_info?.encrypted_media_url,
             },
           ];
@@ -193,7 +193,7 @@ async function fetchSaavnArtist(
             {
               id: syntheticId("sv", String(a.id)),
               title: decodeHtml(a.title).trim(),
-              coverUrl: safeArt(String(a.image || "").replace("150x150", "500x500")),
+              coverUrl: upgradeSaavnArt(String(a.image || "")),
               year: a.year ? String(a.year) : undefined,
               kind,
             },
@@ -213,7 +213,7 @@ async function fetchSaavnArtist(
         if (tracks.length || albums.length || data.name) {
           return {
             name: data.name ? decodeHtml(data.name).trim() : artistName || undefined,
-            coverUrl: data.image ? safeArt(data.image.replace("150x150", "500x500")) : undefined,
+            coverUrl: data.image ? upgradeSaavnArt(data.image) : undefined,
             description,
             tracks,
             albums,

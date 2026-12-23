@@ -8,6 +8,9 @@ export function coverSource(url: string, pixels: 256 | 512 | 1080) {
       return "=w" + pixels + "-h" + pixels;
     });
   }
+  if (/^https:\/\/c(?:\.sop)?\.saavncdn\.com\//.test(url)) {
+    return url.replace(/(?:50x50|150x150)(?=\.(?:jpg|jpeg|png|webp))/i, "500x500");
+  }
   if (pixels >= 512 && /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg$/.test(url))
     return url.replace("hqdefault.jpg", "maxresdefault.jpg");
   return url;
@@ -16,9 +19,10 @@ export function coverSource(url: string, pixels: 256 | 512 | 1080) {
 export function fallbackCover(image: HTMLImageElement) {
   const { original, video } = image.dataset;
   const source = image.src;
+  if (source.endsWith("/art/records.jpg")) return;
   if (original && source !== original && source === image.dataset.upgraded) {
     image.src = original;
-  } else if (video && /^[\w-]{11}$/.test(video) && !source.includes("ytimg.com/")) {
+  } else if (video && /^[\w-]{11}$/.test(video) && !/^(?:sv|au|dz)_/.test(video) && !source.includes("ytimg.com/")) {
     image.src = "https://i.ytimg.com/vi/" + video + "/hqdefault.jpg";
   } else {
     image.src = "/art/records.jpg";

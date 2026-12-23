@@ -158,7 +158,16 @@ final class PlayerHost {
           return asset(path);
         }
         if(!request.isForMainFrame() && "https".equals(uri.getScheme()) &&
-            java.util.Arrays.asList("i.ytimg.com","lh3.googleusercontent.com","yt3.googleusercontent.com","yt3.ggpht.com").contains(uri.getHost()))return null;
+            java.util.Arrays.asList(
+              "i.ytimg.com",
+              "lh3.googleusercontent.com",
+              "yt3.googleusercontent.com",
+              "yt3.ggpht.com",
+              "c.saavncdn.com",
+              "c.sop.saavncdn.com",
+              "cdn-images.dzcdn.net",
+              "e-cdns-images.dzcdn.net"
+            ).contains(uri.getHost()))return null;
         return unavailable();
       }
       @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){

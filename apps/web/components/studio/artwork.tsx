@@ -12,11 +12,12 @@ export function CoverImage({url = "/art/records.jpg", video, className, size = 2
   const resized = src !== url;
   return <img draggable={false} className={className} alt="" src={src} data-video={video}
     data-original={resized ? url : undefined} data-upgraded={resized ? src : undefined}
-    decoding="async" loading={size === 1080 ? "eager" : "lazy"}
+    decoding="async" loading="eager"
+    onError={e => fallbackCover(e.currentTarget)}
     onLoad={resized ? e => {
       // Some video thumbnails return a tiny placeholder with HTTP 200.
       const image = e.currentTarget;
-      if (image.src === src && image.naturalWidth <= 120) fallbackCover(image);
+      if (image.src === src && image.naturalWidth > 0 && image.naturalWidth <= 120) fallbackCover(image);
     } : undefined}/>;
 }
 

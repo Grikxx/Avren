@@ -2,6 +2,26 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ByteLRU, canonicalQueryKey, coalesce } from "../src/cache-pool";
 import { classifyTopResult, clearHyperSearchCaches, searchSuggestions } from "../src/hypersearch";
+import { upgradeSaavnArt } from "../src/jiosaavn";
+
+test("upgradeSaavnArt upgrades 50x50/150x150 Saavn covers to 500x500 and rejects defaults", () => {
+  assert.equal(
+    upgradeSaavnArt("https://c.saavncdn.com/396/The-Highlights-English-2021-50x50.jpg"),
+    "https://c.saavncdn.com/396/The-Highlights-English-2021-500x500.jpg",
+  );
+  assert.equal(
+    upgradeSaavnArt("http://c.saavncdn.com/123/Mix_50x50.jpg"),
+    "https://c.saavncdn.com/123/Mix_500x500.jpg",
+  );
+  assert.equal(
+    upgradeSaavnArt("https://c.saavncdn.com/820/Blinding-Lights-150x150.jpg"),
+    "https://c.saavncdn.com/820/Blinding-Lights-500x500.jpg",
+  );
+  assert.equal(
+    upgradeSaavnArt("https://www.jiosaavn.com/_i/3.0/artist-default-music.png"),
+    "/art/records.jpg",
+  );
+});
 
 test("canonicalQueryKey normalizes accents, punctuation, and token order", () => {
   assert.equal(canonicalQueryKey("The Weeknd — Blinding Lights!"), "blinding lights the weeknd");

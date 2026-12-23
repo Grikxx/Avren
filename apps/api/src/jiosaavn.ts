@@ -218,6 +218,16 @@ type RawSaavnItem = {
   };
 };
 
+export function upgradeSaavnArt(raw = ""): string {
+  const s = raw
+    .trim()
+    .replace(/^http:\/\//i, "https://")
+    .replace(/(?:50x50|150x150)(?=\.(?:jpg|jpeg|png|webp))/i, "500x500");
+  return s.startsWith("https://c.saavncdn.com/") || s.startsWith("https://c.sop.saavncdn.com/")
+    ? s
+    : "/art/records.jpg";
+}
+
 function parseItem(raw: RawSaavnItem): SaavnTrack | undefined {
   if (!raw?.id || !raw?.title) return;
   const artists = (raw.more_info?.artistMap?.primary_artists ?? [])
@@ -225,7 +235,6 @@ function parseItem(raw: RawSaavnItem): SaavnTrack | undefined {
     .filter(Boolean);
   const artist = artists.join(", ") || "Unknown";
   const duration = Math.max(0, Math.round(Number(raw.more_info?.duration) || 0));
-  const coverUrl = String(raw.image || "").replace("150x150", "500x500");
   return {
     id: String(raw.id),
     title: decodeHtml(raw.title).trim(),
@@ -233,7 +242,7 @@ function parseItem(raw: RawSaavnItem): SaavnTrack | undefined {
     album: raw.more_info?.album ? decodeHtml(raw.more_info.album).trim() : undefined,
     year: raw.year ? String(raw.year) : undefined,
     duration,
-    coverUrl: coverUrl.startsWith("https://") ? coverUrl : "/art/records.jpg",
+    coverUrl: upgradeSaavnArt(String(raw.image || "")),
     encryptedUrl: raw.more_info?.encrypted_media_url,
   };
 }
@@ -378,14 +387,13 @@ function parseAutoItem(raw: {
   more_info?: { primary_artists?: string; singers?: string; year?: string; duration?: string | number; username?: string };
 }): SaavnAutoItem | undefined {
   if (!raw?.id || !raw?.title) return;
-  const cover = String(raw.image || "").replace("150x150", "500x500");
   return {
     id: String(raw.id),
     title: decodeHtml(raw.title).trim(),
     subtitle: decodeHtml(raw.more_info?.primary_artists || raw.more_info?.singers || raw.more_info?.username || raw.description || "").trim() || undefined,
     type: raw.type,
     year: raw.more_info?.year ? String(raw.more_info.year) : undefined,
-    coverUrl: cover.startsWith("https://") ? cover : "/art/records.jpg",
+    coverUrl: upgradeSaavnArt(String(raw.image || "")),
     duration: raw.more_info?.duration ? Math.max(0, Math.round(Number(raw.more_info.duration) || 0)) : undefined,
   };
 }
