@@ -80,6 +80,8 @@
 .mix-list-title span {color:var(--muted);font-size:13px}
 .discovery .song-list:not(.continuous) {column-gap:2.5%}
 .discovery .song-list .track-row {border-bottom:1px solid var(--line);border-radius:0;padding-block:8px}
+.vibe-slider {display:flex;align-items:center;gap:10px;max-width:340px;margin:8px 0 14px;font-size:12px;color:var(--muted)}
+.vibe-slider input[type="range"] {flex:1;accent-color:var(--accent);cursor:pointer}
 .discovery .song-list .track-row:hover {border-radius:10px}
 .discovery .thumbnail {border-radius:9px}
 .release-intro {margin:8px 0 20px;gap:10px}

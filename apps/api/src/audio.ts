@@ -31,6 +31,21 @@ async function lossless(id: string) {
 const binary =
   process.env.AVREN_AUDIO_BIN || (existsSync(local) ? local : "yt-dlp");
 
+function parseHint(req: Request) {
+  const title = typeof req.query.title === "string" ? req.query.title.slice(0, 200) : undefined;
+  const artist = typeof req.query.artist === "string" ? req.query.artist.slice(0, 120) : undefined;
+  const duration = Number(req.query.duration);
+  const skipSources = typeof req.query.skipSource === "string"
+    ? req.query.skipSource.split(",").map((s) => s.trim()).filter((s) => ["saavn", "piped", "youtube"].includes(s))
+    : undefined;
+  return {
+    title,
+    artist,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : undefined,
+    skipSources,
+  };
+}
+
 export async function qualities(req: Request, res: Response) {
   const id = videoId.parse(req.params.id);
   const info = await deviceAudio(
@@ -43,6 +58,8 @@ export async function qualities(req: Request, res: Response) {
     new AbortController().signal,
     req.query.warm === "1",
     !!(await lossless(id)),
+    req.query.refresh === "1",
+    parseHint(req),
   );
   res.json(await info.json());
 }
@@ -73,6 +90,7 @@ export async function streamAudio(req: Request, res: Response) {
       false,
       false,
       req.query.refresh === "1",
+      parseHint(req),
     );
     res.status(response.status);
     response.headers.forEach((value, key) => res.setHeader(key, value));

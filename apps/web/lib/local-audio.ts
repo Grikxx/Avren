@@ -8,6 +8,7 @@ import {
   retain,
   type Quality,
 } from "./audio-cache";
+import { equalPowerCurve } from "./taste-brain";
 import type { Track } from "./catalog";
 import type { Playback } from "./use-player";
 
@@ -35,6 +36,7 @@ export const defaults = {
   compression: false,
   skip: false,
   skipScript: true,
+  equalPower: true,
   lock: true,
   quality: "auto" as Quality,
   downloadQuality: "best" as Quality,
@@ -52,6 +54,7 @@ class Deck {
   readonly level: GainNode;
   readonly fade: GainNode;
   id = "";
+  track?: Track;
   private url = "";
   private abort = new AbortController();
   format: Quality = "auto";
@@ -80,6 +83,7 @@ class Deck {
     this.abort = new AbortController();
     this.cached = this.stored = this.pending = false;
     this.id = "";
+    this.track = undefined;
     this.audio.pause();
     if (this.audio.hasAttribute("src")) {
       this.audio.removeAttribute("src");
@@ -105,6 +109,7 @@ class Deck {
     const token = this.loadId;
     const { signal } = this.abort;
     this.id = t.id;
+    this.track = t;
     this.pending = true;
     this.audio.preload = preload ? "auto" : "none";
     this.format = quality === "auto" && !preload ? automatic() : quality;
@@ -146,12 +151,17 @@ class Deck {
           this.format,
           signal,
           true,
+          { title: t.title, artist: t.artist, duration: t.duration },
         );
         if (signal.aborted) return;
         this.cached = true;
         this.audio.src = this.url = URL.createObjectURL(file);
         void retain(owner, t, this.format, file, rate, false).catch(() => {});
-      } else this.audio.src = audioURL(t.id, this.format);
+      } else this.audio.src = audioURL(t.id, this.format, false, {
+        title: t.title,
+        artist: t.artist,
+        duration: t.duration,
+      });
     } finally {
       if (this.loadId === token) this.pending = false;
     }
@@ -184,7 +194,11 @@ class Deck {
     this.stored = true;
     const quality = this.format;
     const { signal } = this.abort;
-    void fetchAudio(track.id, quality, signal, true)
+    void fetchAudio(track.id, quality, signal, true, {
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration,
+    })
       .then(({ file, rate }) => {
         if (!signal.aborted)
           return retain(owner, track, quality, file, rate, false);
@@ -214,12 +228,20 @@ class Deck {
     }
     return power < 0.000025;
   }
-  ramp(from: number, to: number, duration: number) {
+  ramp(from: number, to: number, duration: number, equalPower = true) {
     const gain = this.fade.gain;
     const now = this.fade.context.currentTime;
     gain.cancelScheduledValues(now);
-    gain.setValueAtTime(from, now);
-    gain.linearRampToValueAtTime(to, now + duration);
+    if (equalPower && duration > 0.05) {
+      gain.setValueCurveAtTime(
+        equalPowerCurve(64, to > from ? "in" : "out") as Float32Array<ArrayBuffer>,
+        now,
+        duration,
+      );
+    } else {
+      gain.setValueAtTime(from, now);
+      gain.linearRampToValueAtTime(to, now + duration);
+    }
   }
 }
 
@@ -377,7 +399,12 @@ export class AudioEngine {
       this.waiting(true);
       deck.format =
         webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
-      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true);
+      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true, {
+        title: deck.track?.title,
+        artist: deck.track?.artist,
+        duration: deck.track?.duration,
+        skipSource: "saavn",
+      });
       if (position > 0) deck.audio.currentTime = position;
       deck.audio.playbackRate = this.speed;
       const token = this.generation;
@@ -537,7 +564,11 @@ export class AudioEngine {
               if (signal.aborted || this.audio.paused || this.audio.readyState < 3) return;
               try {
                 if (await cachedAudio(owner, song.id, quality, false) || signal.aborted) continue;
-                const { file, rate } = await fetchAudio(song.id, quality, signal, true);
+                const { file, rate } = await fetchAudio(song.id, quality, signal, true, {
+                  title: song.title,
+                  artist: song.artist,
+                  duration: song.duration,
+                });
                 if (!signal.aborted) await retain(owner, song, quality, file, rate, false);
               } catch { /* Optional ahead-of-queue cache. Play normally on a miss. */ }
             }
@@ -601,8 +632,8 @@ export class AudioEngine {
         [this.active, this.spare] = [this.spare, this.active];
         if (this.transition) {
           this.fading = true;
-          this.spare.ramp(1, 0, this.transition);
-          this.active.ramp(0, 1, this.transition);
+          this.spare.ramp(1, 0, this.transition, this.sound.equalPower);
+          this.active.ramp(0, 1, this.transition, this.sound.equalPower);
         } else this.spare.reset();
       } else {
         this.spare.reset();

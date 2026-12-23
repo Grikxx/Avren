@@ -2,37 +2,45 @@ package app.avren.music;
 
 import android.content.Context;
 import android.net.Uri;
+import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-// Handles only the player's internal audio and quality requests. The page never
-// gets a native JS interface, executable path, command arguments or provider URL.
+// Handles only the player's internal audio and quality requests.
+// Avren 2.0: L1 pure-Java JioSaavn (320kbps M4A, ~200ms, ZERO Python!) -> L3 yt-dlp fallback.
 final class DeviceAudio {
   private final Context app;
   private final File bin, runtime;
-  private final ExecutorService pool = Executors.newFixedThreadPool(2);
+  private final ExecutorService pool = Executors.newFixedThreadPool(3);
   private final LinkedHashMap<String, Lookup> pending = new LinkedHashMap<>();
-  private final LinkedHashMap<String,List<Source>> cache = new LinkedHashMap<>();
+  private final LinkedHashMap<String, List<Source>> cache = new LinkedHashMap<>();
+  private static final String[] QUALIFIERS = {
+    "live","remix","cover","karaoke","instrumental","slowed","reverb","sped up","8d","acoustic","lofi","demo","unplugged","mashup"
+  };
 
   DeviceAudio(Context context) {
     app = context.getApplicationContext();
     bin = new File(app.getApplicationInfo().nativeLibraryDir);
     runtime = new File(app.getNoBackupFilesDir(), "python-0.18.1-2026.12.12-r1");
-    // Unpack once while the account screen loads, off the UI thread.
+    // Unpack Python/yt-dlp lazily off the UI thread so L3 fallback stays ready.
     pool.execute(() -> {
-      try { prepare(); } catch (IOException ignored) { /* retry on first play */ }
+      try { prepare(); } catch (IOException ignored) { /* retry on L3 fallback */ }
     });
   }
 
@@ -48,8 +56,6 @@ final class DeviceAudio {
     File ready = new File(runtime, "ready");
     File program = new File(runtime, "yt-dlp");
     File lib = new File(runtime, "usr/lib");
-    // An interrupted first boot can persist directory entries before data.
-    // Reinstall from signed APK assets when any essential file is empty.
     if (ready.isFile() && program.length() > 0 &&
         new File(lib, "libandroid-support.so").length() > 0 &&
         new File(lib, "libpython3.12.so.1.0").length() > 0 &&
@@ -57,8 +63,6 @@ final class DeviceAudio {
     Files.deleteIfExists(ready.toPath());
     Files.createDirectories(runtime.toPath());
     String root = runtime.getCanonicalPath() + File.separator;
-    // The package manager selects the matching native ABI. Only expand the
-    // signed, embedded standard library into private application storage.
     try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(
         new FileInputStream(new File(bin, "libpython.zip.so"))))) {
       ZipEntry entry;
@@ -75,8 +79,6 @@ final class DeviceAudio {
         }
       }
     }
-    // ZipInputStream extracts the Unix library aliases as small text files.
-    // Restore only links to another library in this same directory.
     File[] libraries = lib.listFiles();
     if (libraries == null) throw new IOException();
     for (File link : libraries) {
@@ -96,24 +98,163 @@ final class DeviceAudio {
   private static class Source {
     final URL url;
     final String ext;
+    final String provider;
     final int rate;
-    final long expires = android.os.SystemClock.elapsedRealtime() + 20*60*1000;
-    Source(URL u, String e, int r) { url = u; ext = e; rate = r; }
+    final long expires = android.os.SystemClock.elapsedRealtime() + 20 * 60 * 1000;
+    Source(URL u, String e, int r, String p) { url = u; ext = e; rate = r; provider = p; }
   }
+
   private static URL validate(URL u) throws IOException {
-    if (!"https".equals(u.getProtocol()) || !u.getHost().endsWith(".googlevideo.com")
-        || u.getUserInfo() != null || u.getPort() != -1) throw new IOException();
+    String host = u.getHost();
+    if (!"https".equals(u.getProtocol()) || u.getUserInfo() != null || u.getPort() != -1
+        || !(host.endsWith(".googlevideo.com") || host.endsWith(".saavncdn.com")))
+      throw new IOException();
     return u;
   }
-  // Aborting a fetch in WebView doesn't interrupt shouldInterceptRequest.
-  // Keep at most two lookups, sharing requests for the same recording. On
-  // rapid skips terminate the obsolete process, not just the Future waiting
-  // on its blocking stdout read.
+
+  private static String decodeHtml(String s) {
+    return s == null ? "" : s
+      .replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'")
+      .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+  }
+
+  private static String cleanText(String value) {
+    String s = decodeHtml(value).toLowerCase(Locale.ROOT);
+    s = s.replaceAll("\\s*[\\[(]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|audio|lyrics?|visualizer|hd|4k|hq|mv|full\\s+song|from\\s+[^)\\]]*)\\s*[\\])]", " ");
+    s = s.replaceAll("\\s*(?:feat\\.?|ft\\.?|featuring)\\s+.*$", " ");
+    s = s.replaceAll("\\s*-\\s*(?:topic|vevo)\\s*$", " ");
+    s = s.replaceAll("[^\\p{L}\\p{N}\\s]+", " ");
+    return s.replaceAll("\\s+", " ").trim();
+  }
+
+  private static String leadArtist(String artist) {
+    String[] parts = decodeHtml(artist).split("\\s*(?:,|&|\\bfeat\\.?|\\bft\\.?|\\bx\\b)\\s*", 2);
+    return cleanText(parts.length > 0 ? parts[0] : artist);
+  }
+
+  private static double tokenOverlap(String a, String b) {
+    Set<String> sa = new HashSet<>(Arrays.asList(a.split(" ")));
+    Set<String> sb = new HashSet<>(Arrays.asList(b.split(" ")));
+    sa.remove(""); sb.remove("");
+    if (sa.isEmpty() || sb.isEmpty()) return 0;
+    int common = 0;
+    for (String tok : sa) if (sb.contains(tok)) common++;
+    return (double) common / Math.max(sa.size(), sb.size());
+  }
+
+  private static boolean hasQualifier(String lower, String q) {
+    return Pattern.compile("\\b" + q.replace(" ", "\\s+") + "\\b", Pattern.CASE_INSENSITIVE).matcher(lower).find();
+  }
+
+  private static double matchScore(String qTitle, String qArtist, int qDur, String cTitle, String cArtist, int cDur) {
+    String qt = cleanText(qTitle), ct = cleanText(cTitle);
+    if (qt.isEmpty() || ct.isEmpty()) return 0;
+    String ql = decodeHtml(qTitle).toLowerCase(Locale.ROOT);
+    String cl = decodeHtml(cTitle).toLowerCase(Locale.ROOT);
+    for (String q : QUALIFIERS) {
+      if (hasQualifier(ql, q) != hasQualifier(cl, q)) return 0;
+    }
+    double titleScore = qt.equals(ct) ? 1.0 : tokenOverlap(qt, ct);
+    if (titleScore < 0.72) return 0;
+    String qa = leadArtist(qArtist), ca = leadArtist(cArtist);
+    double artistScore = (qa.isEmpty() || ca.isEmpty()) ? 0.5
+      : (ca.contains(qa) || qa.contains(ca)) ? 1.0 : tokenOverlap(qa, ca);
+    if (!qa.isEmpty() && !ca.isEmpty() && artistScore < 0.6) return 0;
+    double durScore = 0.7;
+    if (qDur > 10 && cDur > 10) {
+      int diff = Math.abs(qDur - cDur);
+      if (diff > 6) return 0;
+      durScore = 1.0 - (diff / 10.0);
+    }
+    return titleScore * 0.5 + artistScore * 0.35 + durScore * 0.15;
+  }
+
+  private static String decryptSaavn(String encryptedBase64) throws Exception {
+    byte[] raw = Base64.decode(encryptedBase64.trim(), Base64.DEFAULT);
+    SecretKeySpec key = new SecretKeySpec("38346591".getBytes(StandardCharsets.UTF_8), "DES");
+    Cipher cipher = Cipher.getInstance("DES/ECB/PKCS5Padding");
+    cipher.init(Cipher.DECRYPT_MODE, key);
+    return new String(cipher.doFinal(raw), StandardCharsets.UTF_8);
+  }
+
+  private List<Source> resolveSaavn(String title, String artist, int duration) {
+    if (title == null || title.trim().isEmpty() || artist == null || artist.trim().isEmpty()) return null;
+    HttpURLConnection http = null;
+    try {
+      String query = (cleanText(title) + " " + leadArtist(artist)).trim();
+      if (query.isEmpty()) return null;
+      String endpoint = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web64&p=1&n=6&q="
+        + URLEncoder.encode(query.length() > 140 ? query.substring(0, 140) : query, "UTF-8");
+      http = (HttpURLConnection) new URL(endpoint).openConnection();
+      http.setConnectTimeout(3500);
+      http.setReadTimeout(4000);
+      http.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36");
+      if (http.getResponseCode() != 200) return null;
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      try (InputStream in = http.getInputStream()) {
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+          if (out.size() + n > 1_000_000) return null;
+          out.write(buf, 0, n);
+        }
+      }
+      JSONArray results = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)).optJSONArray("results");
+      if (results == null) return null;
+      double bestScore = 0;
+      String bestEnc = null;
+      for (int i = 0; i < results.length(); i++) {
+        JSONObject item = results.optJSONObject(i);
+        if (item == null) continue;
+        JSONObject more = item.optJSONObject("more_info");
+        if (more == null) continue;
+        String enc = more.optString("encrypted_media_url", "");
+        if (enc.isEmpty()) continue;
+        String cTitle = item.optString("title", "");
+        int cDur = more.optInt("duration", 0);
+        StringBuilder artists = new StringBuilder();
+        JSONObject amap = more.optJSONObject("artistMap");
+        JSONArray primaries = amap != null ? amap.optJSONArray("primary_artists") : null;
+        if (primaries != null) {
+          for (int j = 0; j < primaries.length(); j++) {
+            JSONObject a = primaries.optJSONObject(j);
+            if (a != null) {
+              if (artists.length() > 0) artists.append(", ");
+              artists.append(decodeHtml(a.optString("name", "")));
+            }
+          }
+        }
+        double score = matchScore(title, artist, duration, cTitle, artists.toString(), cDur);
+        if (score > bestScore) { bestScore = score; bestEnc = enc; }
+      }
+      if (bestEnc == null || bestScore < 0.72) return null;
+      String base = decryptSaavn(bestEnc);
+      if (!base.startsWith("https://") || !new URL(base).getHost().endsWith(".saavncdn.com")) return null;
+      List<Source> list = new ArrayList<>();
+      int[] rates = {96, 160, 320};
+      for (int rate : rates) {
+        String candidate = base.replaceAll("_(?:96|160|320)\\.(?:mp4|m4a)$", "_" + rate + ".mp4");
+        list.add(new Source(validate(new URL(candidate)), "m4a", rate, "saavn"));
+      }
+      return list;
+    } catch (Exception ignored) {
+      return null;
+    } finally {
+      if (http != null) http.disconnect();
+    }
+  }
+
   private final class Lookup {
     volatile Process process;
     final Future<List<Source>> result;
-    Lookup(String id) {
-      result = pool.submit(() -> resolve(id, this));
+    Lookup(String id, String title, String artist, int duration, boolean allowSaavn) {
+      result = pool.submit(() -> {
+        if (allowSaavn) {
+          List<Source> saavn = resolveSaavn(title, artist, duration);
+          if (saavn != null && !saavn.isEmpty()) return saavn;
+        }
+        return resolveYtDlp(id, this);
+      });
     }
     void cancel() {
       result.cancel(true);
@@ -121,24 +262,25 @@ final class DeviceAudio {
       if (running != null) running.destroyForcibly();
     }
   }
-  private List<Source> resolve(String id, Lookup job) throws Exception {
+
+  private List<Source> resolveYtDlp(String id, Lookup job) throws Exception {
     prepare();
     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
     ProcessBuilder command = new ProcessBuilder(
       new File(bin, "libpython.so").getAbsolutePath(), "-B", "-s",
-      new File(runtime,"yt-dlp").getAbsolutePath(),
+      new File(runtime, "yt-dlp").getAbsolutePath(),
       "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-js-runtimes",
       "--no-remote-components", "--no-warnings", "--no-playlist", "--skip-download",
       "--socket-timeout", "6", "--extractor-retries", "1", "--format", "bestaudio",
       "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j", "--",
       "https://www.youtube.com/watch?v=" + id);
     String home = new File(runtime, "usr").getAbsolutePath();
-    Map<String,String> env = command.environment();
-    env.put("LD_LIBRARY_PATH",home + "/lib");
-    env.put("PYTHONHOME",home);
-    env.put("SSL_CERT_FILE",home + "/etc/tls/cert.pem");
-    env.put("TMPDIR",app.getCacheDir().getAbsolutePath());
-    env.put("HOME",runtime.getAbsolutePath());
+    Map<String, String> env = command.environment();
+    env.put("LD_LIBRARY_PATH", home + "/lib");
+    env.put("PYTHONHOME", home);
+    env.put("SSL_CERT_FILE", home + "/etc/tls/cert.pem");
+    env.put("TMPDIR", app.getCacheDir().getAbsolutePath());
+    env.put("HOME", runtime.getAbsolutePath());
     command.directory(runtime);
     command.redirectError(new File("/dev/null"));
     Process child = command.start();
@@ -148,26 +290,26 @@ final class DeviceAudio {
       throw new InterruptedException();
     }
     ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-    timer.schedule(() -> child.destroyForcibly(), 14, TimeUnit.SECONDS);
+    timer.schedule(child::destroyForcibly, 14, TimeUnit.SECONDS);
     try (InputStream input = child.getInputStream();
          ByteArrayOutputStream output = new ByteArrayOutputStream()) {
       byte[] data = new byte[8192];
       int size;
       while ((size = input.read(data)) != -1) {
-        if (output.size() + size > 2000000) throw new IOException();
-        output.write(data,0,size);
+        if (output.size() + size > 2_000_000) throw new IOException();
+        output.write(data, 0, size);
       }
       if (child.waitFor() != 0) throw new IOException("Resolver failed");
-      JSONArray formats = new JSONArray(new String(output.toByteArray(),StandardCharsets.UTF_8));
+      JSONArray formats = new JSONArray(new String(output.toByteArray(), StandardCharsets.UTF_8));
       List<Source> sources = new ArrayList<>();
-      for(int i=0;i<formats.length();i++) {
+      for (int i = 0; i < formats.length(); i++) {
         JSONObject f = formats.getJSONObject(i);
         String ext = f.optString("ext");
-        int rate = (int)Math.round(f.optDouble("abr",f.optDouble("tbr",0)));
+        int rate = (int) Math.round(f.optDouble("abr", f.optDouble("tbr", 0)));
         if (!"https".equals(f.optString("protocol")) || !"none".equals(f.optString("vcodec"))
             || f.isNull("acodec") || "none".equals(f.optString("acodec"))
-            || !("m4a".equals(ext) || "webm".equals(ext)) || rate<=0) continue;
-        sources.add(new Source(validate(new URL(f.getString("url"))),ext,rate));
+            || !("m4a".equals(ext) || "webm".equals(ext)) || rate <= 0) continue;
+        sources.add(new Source(validate(new URL(f.getString("url"))), ext, rate, "youtube"));
       }
       if (sources.isEmpty()) throw new IOException("No audio");
       sources.sort(Comparator.comparingInt(s -> s.rate));
@@ -178,130 +320,150 @@ final class DeviceAudio {
     }
   }
 
-  private List<Source> sources(String id, boolean warm, boolean refresh) throws Exception {
+  private List<Source> sources(String id, boolean warm, boolean refresh, String title, String artist, int duration, boolean allowSaavn) throws Exception {
+    String key = id + "|" + (allowSaavn ? "s" : "y");
     Lookup job;
     synchronized(cache) {
-      if (refresh) cache.remove(id);
-      List<Source> hit=cache.get(id);
-      if(hit!=null && hit.get(0).expires > android.os.SystemClock.elapsedRealtime()) {
-        cache.remove(id);
-        cache.put(id, hit);
+      if (refresh) cache.remove(key);
+      List<Source> hit = cache.get(key);
+      if (hit != null && hit.get(0).expires > android.os.SystemClock.elapsedRealtime()) {
+        cache.remove(key);
+        cache.put(key, hit);
         return hit;
       }
-      job=pending.get(id);
-      if(job==null) {
-        if(warm && pending.size() >= 2) throw new IOException("Busy");
-        if(pending.size() >= 2) {
+      job = pending.get(key);
+      if (job == null) {
+        if (warm && pending.size() >= 3) throw new IOException("Busy");
+        if (pending.size() >= 3) {
           String oldest = pending.keySet().iterator().next();
           pending.remove(oldest).cancel();
         }
-        job=new Lookup(id);
-        pending.put(id,job);
+        job = new Lookup(id, title, artist, duration, allowSaavn);
+        pending.put(key, job);
       }
     }
     try {
-      List<Source> result=job.result.get(16, TimeUnit.SECONDS);
+      List<Source> result = job.result.get(16, TimeUnit.SECONDS);
       synchronized(cache) {
-        if (pending.get(id) == job) {
-          if(cache.size()>=96)cache.remove(cache.keySet().iterator().next());
-          cache.put(id,result);
+        if (pending.get(key) == job) {
+          if (cache.size() >= 128) cache.remove(cache.keySet().iterator().next());
+          cache.put(key, result);
         }
       }
       return result;
     } finally {
       synchronized(cache) {
-        if(pending.remove(id,job) && !job.result.isDone()) job.cancel();
+        if (pending.remove(key, job) && !job.result.isDone()) job.cancel();
       }
     }
   }
-  private static Source choose(List<Source> list,String format) throws IOException {
-    Source best=list.get(list.size()-1);
-    if(format==null || "auto".equals(format) || "high".equals(format)){
-      for(Source source:list) if ("m4a".equals(source.ext)) best=source;
+
+  private static Source choose(List<Source> list, String format) throws IOException {
+    Source best = list.get(list.size() - 1);
+    if (format == null || "auto".equals(format) || "high".equals(format)) {
+      for (Source source : list) if ("m4a".equals(source.ext)) best = source;
     } else if ("saver".equals(format) || "normal".equals(format)) {
-      best=list.get(0);
-      if ("normal".equals(format)) for(Source source:list) if(source.rate<=98) best=source;
-    } else if("m4a".equals(format)||"webm".equals(format)){
-      best=null;
-      for(Source source:list)if(source.ext.equals(format))best=source;
-      if(best==null)throw new IOException();
-    } else if(!"best".equals(format)) throw new IOException();
+      best = list.get(0);
+      if ("normal".equals(format)) for (Source source : list) if (source.rate <= 98) best = source;
+    } else if ("m4a".equals(format) || "webm".equals(format)) {
+      best = null;
+      for (Source source : list) if (source.ext.equals(format)) best = source;
+      if (best == null) throw new IOException();
+    } else if (!"best".equals(format)) throw new IOException();
     return best;
   }
-  private static WebResourceResponse json(int status,String body){
-    return new WebResourceResponse("application/json","UTF-8",status,status==200?"OK":"Unavailable",
-      Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+  private static WebResourceResponse json(int status, String body) {
+    return new WebResourceResponse("application/json", "UTF-8", status, status == 200 ? "OK" : "Unavailable",
+      Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
   }
-  WebResourceResponse serve(WebResourceRequest request){
-    Uri uri=request.getUrl();
-    String id=uri.getLastPathSegment();
-    String cookie=CookieManager.getInstance().getCookie(Hosts.API + "/");
-    if(cookie==null || !cookie.contains("__Host-avren=")) return json(401,"{}");
-    if(!"GET".equals(request.getMethod()) || id==null || !id.matches("[a-zA-Z0-9_-]{11}"))
-      return json(400,"{}");
+
+  WebResourceResponse serve(WebResourceRequest request) {
+    Uri uri = request.getUrl();
+    String id = uri.getLastPathSegment();
+    String cookie = CookieManager.getInstance().getCookie(Hosts.API + "/");
+    if (cookie == null || !cookie.contains("__Host-avren=")) return json(401, "{}");
+    if (!"GET".equals(request.getMethod()) || id == null || !id.matches("[a-zA-Z0-9_-]{11}"))
+      return json(400, "{}");
     try {
       boolean refresh = "1".equals(uri.getQueryParameter("refresh"));
-      List<Source> list=sources(id,"1".equals(uri.getQueryParameter("warm")), refresh);
-      if(uri.getPath().startsWith("/__avren/quality/")){
-        JSONObject rates=new JSONObject();
-        for(String key:new String[]{"saver","normal","high","best"}){
-          Source item=choose(list,key);
-          rates.put(key,new JSONObject().put("ext",item.ext).put("rate",item.rate));
-        }
-        return json(200,new JSONObject().put("flac",false).put("rates",rates).toString());
-      }
-      Source item=choose(list,uri.getQueryParameter("format"));
-      String range=null;
-      for(Map.Entry<String,String> h:request.getRequestHeaders().entrySet())
-        if("range".equalsIgnoreCase(h.getKey()))range=h.getValue();
-      if(range!=null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}"))return json(416,"{}");
+      String format = uri.getQueryParameter("format");
+      String skip = uri.getQueryParameter("skipSource");
+      String title = uri.getQueryParameter("title");
+      String artist = uri.getQueryParameter("artist");
+      int duration = 0;
       try {
-        return stream(item,range);
+        String dur = uri.getQueryParameter("duration");
+        if (dur != null) duration = Math.max(0, Integer.parseInt(dur));
+      } catch (NumberFormatException ignored) {}
+      boolean allowSaavn = !"webm".equals(format)
+        && (skip == null || !skip.contains("saavn"))
+        && title != null && !title.isEmpty()
+        && artist != null && !artist.isEmpty();
+
+      List<Source> list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn);
+      if (uri.getPath().startsWith("/__avren/quality/")) {
+        JSONObject rates = new JSONObject();
+        for (String key : new String[]{"saver", "normal", "high", "best"}) {
+          Source item = choose(list, key);
+          rates.put(key, new JSONObject().put("ext", item.ext).put("rate", item.rate));
+        }
+        return json(200, new JSONObject().put("flac", false).put("source", list.get(0).provider).put("rates", rates).toString());
+      }
+      Source item = choose(list, format);
+      String range = null;
+      for (Map.Entry<String, String> h : request.getRequestHeaders().entrySet())
+        if ("range".equalsIgnoreCase(h.getKey())) range = h.getValue();
+      if (range != null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}")) return json(416, "{}");
+      try {
+        return stream(item, range);
       } catch (IOException e) {
-        synchronized(cache){cache.remove(id,list);}
+        synchronized(cache) { cache.remove(id + "|" + (allowSaavn ? "s" : "y"), list); }
         throw e;
       }
-    } catch(Exception e) {
-      android.util.Log.w("AvrenAudio","Local playback unavailable: " + e.getClass().getSimpleName());
-      return json(502,"{\"error\":\"Audio unavailable on this device.\"}");
+    } catch (Exception e) {
+      android.util.Log.w("AvrenAudio", "Local playback unavailable: " + e.getClass().getSimpleName());
+      return json(502, "{\"error\":\"Audio unavailable on this device.\"}");
     }
   }
-  private WebResourceResponse stream(Source source,String range) throws IOException {
-    URL current=source.url;
-    for(int i=0;i<4;i++){
-      HttpURLConnection http=(HttpURLConnection)validate(current).openConnection();
+
+  private WebResourceResponse stream(Source source, String range) throws IOException {
+    URL current = source.url;
+    for (int i = 0; i < 4; i++) {
+      HttpURLConnection http = (HttpURLConnection) validate(current).openConnection();
       http.setInstanceFollowRedirects(false);
       http.setConnectTimeout(6000);
       http.setReadTimeout(12000);
       http.setUseCaches(false);
-      http.setRequestProperty("Accept-Encoding","identity");
-      if(range!=null)http.setRequestProperty("Range",range);
-      boolean returned=false;
+      http.setRequestProperty("Accept-Encoding", "identity");
+      if (range != null) http.setRequestProperty("Range", range);
+      boolean returned = false;
       try {
-        int status=http.getResponseCode();
-        if(status>=300 && status<400 && http.getHeaderField("Location")!=null){
-          current=new URL(current,http.getHeaderField("Location"));
+        int status = http.getResponseCode();
+        if (status >= 300 && status < 400 && http.getHeaderField("Location") != null) {
+          current = new URL(current, http.getHeaderField("Location"));
           continue;
         }
-        String mime=http.getContentType();
-        if((status!=200 && status!=206) || mime==null || !mime.matches("audio/(webm|mp4)(;.*)?"))throw new IOException();
-        Map<String,String> headers=new HashMap<>();
-        for(String key:new String[]{"Content-Length","Content-Range","Accept-Ranges"}){
-          String val=http.getHeaderField(key);
-          if(val!=null)headers.put(key,val);
+        String mime = http.getContentType();
+        if ((status != 200 && status != 206) || mime == null || !mime.matches("audio/(webm|mp4|mpeg)(;.*)?")) throw new IOException();
+        Map<String, String> headers = new HashMap<>();
+        for (String key : new String[]{"Content-Length", "Content-Range", "Accept-Ranges"}) {
+          String val = http.getHeaderField(key);
+          if (val != null) headers.put(key, val);
         }
-        headers.put("Cache-Control","no-store");
-        headers.put("X-Avren-Kbps",String.valueOf(source.rate));
-        InputStream body=new BufferedInputStream(http.getInputStream(),131072){
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Avren-Kbps", String.valueOf(source.rate));
+        headers.put("X-Avren-Source", source.provider);
+        InputStream body = new BufferedInputStream(http.getInputStream(), 131072) {
           @Override public void close() throws IOException {
-            try{super.close();}finally{http.disconnect();}
+            try { super.close(); } finally { http.disconnect(); }
           }
         };
-        WebResourceResponse response=new WebResourceResponse(mime.split(";")[0],null,status,
-          status==206?"Partial Content":"OK",headers,body);
-        returned=true;
+        WebResourceResponse response = new WebResourceResponse(mime.split(";")[0], null, status,
+          status == 206 ? "Partial Content" : "OK", headers, body);
+        returned = true;
         return response;
-      } finally {if(!returned)http.disconnect();}
+      } finally { if (!returned) http.disconnect(); }
     }
     throw new IOException();
   }

@@ -338,6 +338,7 @@ export function SoundPanel() {
           ["compression", "Dynamic compression"],
           ["skip", "Speed through silence"],
           ["skipScript", "Skip non-music / story parts"],
+          ["equalPower", "Equal-power DJ crossfade"],
           ["lock", "Preserve pitch at different speeds"],
         ] as const
       ).map(([key, label]) => (

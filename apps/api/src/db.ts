@@ -84,6 +84,40 @@ export async function initialize() {
     );
     CREATE INDEX IF NOT EXISTS conversation ON messages(author,recipient,id);
     CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,id);
+    CREATE TABLE IF NOT EXISTS track_meta(
+      id TEXT PRIMARY KEY,
+      isrc TEXT, mbid TEXT, saavn_id TEXT,
+      title_norm TEXT, artist_norm TEXT,
+      duration INTEGER, year INTEGER,
+      bpm REAL, camelot TEXT, energy REAL, brightness REAL, loudness REAL,
+      tags_json TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS track_meta_saavn ON track_meta(saavn_id);
+    CREATE TABLE IF NOT EXISTS provider_health(
+      provider TEXT PRIMARY KEY,
+      ok_count INTEGER NOT NULL DEFAULT 0,
+      fail_count INTEGER NOT NULL DEFAULT 0,
+      ewma_ms REAL NOT NULL DEFAULT 500,
+      open_until INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS user_bandits(
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      arm_key TEXT NOT NULL,
+      context_bucket TEXT NOT NULL,
+      alpha REAL NOT NULL DEFAULT 2,
+      beta REAL NOT NULL DEFAULT 2,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY(user_id, arm_key, context_bucket)
+    );
+    CREATE TABLE IF NOT EXISTS user_transitions(
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      from_id TEXT NOT NULL,
+      to_id TEXT NOT NULL,
+      weight REAL NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY(user_id, from_id, to_id)
+    );
   `);
   const messages = await query("PRAGMA table_info(messages)");
   if (!messages.rows.some((row) => row.name === "attachment"))

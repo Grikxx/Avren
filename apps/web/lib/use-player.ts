@@ -251,7 +251,11 @@ export function usePlayer({
           warmed.current.delete(id);
           return;
         }
-        void api<AudioInfo>("quality/" + id + "?warm=1").catch(() => {
+        const params = new URLSearchParams({ warm: "1" });
+        if (track.title) params.set("title", track.title.slice(0, 200));
+        if (track.artist) params.set("artist", track.artist.slice(0, 120));
+        if (track.duration > 0) params.set("duration", String(Math.round(track.duration)));
+        void api<AudioInfo>("quality/" + id + "?" + params.toString()).catch(() => {
           warmed.current.delete(id);
         });
       }, delay);
@@ -680,12 +684,32 @@ export function usePlayer({
   }
   // Accumulate playback time locally. A seek changes position immediately,
   // but cannot contribute more than the wall time between audio samples.
+  const lastBrainTrack = useRef("");
   function flushTime(feedback?: Listen["feedback"]) {
     const s = current.current;
     const seconds = elapsed.current;
     elapsed.current = 0;
-    if (s.counted && !incognito && !isRemote() && !isLocal(s.track) && (seconds || feedback))
+    if (s.counted && !incognito && !isRemote() && !isLocal(s.track) && (seconds || feedback)) {
       remember(s.track, { seconds, feedback });
+      if (feedback && userId && navigator.onLine) {
+        const fromId = lastBrainTrack.current && lastBrainTrack.current !== s.track.id ? lastBrainTrack.current : undefined;
+        const deviceKind = /Android/.test(navigator.userAgent)
+          ? "android"
+          : navigator.userAgent.includes("AvrenLocal/")
+            ? "desktop"
+            : "web";
+        void api("brain/feedback", {
+          artist: s.track.artist,
+          fromId,
+          toId: s.track.id,
+          device: deviceKind,
+          feedback,
+          seconds,
+          duration: s.track.duration,
+        }).catch(() => {});
+        if (feedback === "completed") lastBrainTrack.current = s.track.id;
+      }
+    }
   }
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;

@@ -34,10 +34,15 @@ export function mediaPath(path: string) {
     return "/__avren/" + path;
   return "/api/" + path;
 }
-export const audioURL = (id: string, format: string, refresh = false) => {
+export type AudioHint = { title?: string; artist?: string; duration?: number; skipSource?: string };
+export const audioURL = (id: string, format: string, refresh = false, hint?: AudioHint) => {
   const params = new URLSearchParams();
   if (format !== "auto") params.set("format", format);
   if (refresh) params.set("refresh", "1");
+  if (hint?.title) params.set("title", hint.title.slice(0, 200));
+  if (hint?.artist) params.set("artist", hint.artist.slice(0, 120));
+  if (hint?.duration && hint.duration > 0) params.set("duration", String(Math.round(hint.duration)));
+  if (hint?.skipSource) params.set("skipSource", hint.skipSource);
   const query = params.toString();
   return mediaPath("audio/") + encodeURIComponent(id) + (query ? "?" + query : "");
 };
@@ -212,8 +217,9 @@ export async function fetchAudio(
   quality: Quality,
   signal: AbortSignal,
   automatic = false,
+  hint?: AudioHint,
 ) {
-  const response = await fetch(audioURL(id, quality), {
+  const response = await fetch(audioURL(id, quality, false, hint), {
     signal,
     headers: { Range: "bytes=0-" },
   });
@@ -255,7 +261,11 @@ export async function download(
     if (cached.info.pinned) return;
     return retain(owner, track, quality, cached.file, cached.info.rate, true);
   }
-  const { file, rate } = await fetchAudio(track.id, quality, signal);
+  const { file, rate } = await fetchAudio(track.id, quality, signal, false, {
+    title: track.title,
+    artist: track.artist,
+    duration: track.duration,
+  });
   signal.throwIfAborted();
   return retain(owner, track, quality, file, rate, true);
 }

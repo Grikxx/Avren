@@ -33,6 +33,7 @@ import {
   taste,
   type Related,
 } from "@/lib/recommend";
+import { mmrSelect, reciprocalRankFusion } from "@/lib/taste-brain";
 import { useStudio } from "@/lib/studio";
 import { automatic } from "@/lib/audio-cache";
 import { api, message } from "@/lib/api";
@@ -303,6 +304,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const { music, library: current, candidates: latest, owner, revision: sync, client } = useStudio();
   const [mood, choose] = useState("");
   const [revision, refresh] = useState(0);
+  const [exploreLevel, setExploreLevel] = useState(0.3);
   const [response, fill] = useState<{ key: string; groups: Related[]; done?: boolean }>();
   const now = Date.now();
   const day = rotationFor(now, false);
@@ -411,7 +413,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     const pool = mix
       ? [...tracks, ...candidates]
       : tracks.filter((t) => moods(t).includes(mood));
-    return recommend(library, pool, {
+    const base = recommend(library, pool, {
       profile,
       rotation,
       discover,
@@ -419,6 +421,24 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       focus,
       related: currentGroups ?? [],
     });
+    if (mood === "replay" || base.length <= 2) return base;
+    const groups = (currentGroups ?? []).filter((g) => g.songs.length);
+    if (groups.length >= 2) {
+      const fused = reciprocalRankFusion([
+        { tracks: base, weight: 1.5, label: "Profile" },
+        ...groups.map((g, i) => ({ tracks: g.songs, weight: 0.9, label: "Seed " + (i + 1) })),
+      ]);
+      const hidden = new Set(current.hidden?.map((t) => t.id));
+      const clean = fused.filter((f) => !hidden.has(f.track.id));
+      const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
+      return mmrSelect(clean, 30, lambda).map((item) => item.track);
+    }
+    const lambda = Math.max(0.45, Math.min(0.95, 0.92 - exploreLevel * 0.45));
+    return mmrSelect(
+      base.map((track, i) => ({ track, score: Math.max(0.1, base.length - i) })),
+      30,
+      lambda,
+    ).map((item) => item.track);
   }, [
     library,
     listening,
@@ -428,8 +448,10 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     profile,
     rotation,
     currentGroups,
+    current.hidden,
     discover,
     focus,
+    exploreLevel,
   ]);
   const visible = useMemo(() => {
     const hidden = new Set(current.hidden?.map(t => t.id));
@@ -497,6 +519,20 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         </div>
         <StylePicker value={style} onChange={select} />
       </div>
+      {!on && mood !== "replay" && list.length > 2 && (
+        <label className="vibe-slider" title="Live diversity control — re-ranks instantly with zero network calls">
+          <span>Familiar</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(exploreLevel * 100)}
+            aria-label="Familiar to Discover balance"
+            onChange={(e) => setExploreLevel(Number(e.target.value) / 100)}
+          />
+          <span>Discover</span>
+        </label>
+      )}
       {pending && !list.length ? <Searching kind="song"/> : list.length ? (
         <>
           <div className="mix-list-title"><h2>{on ? "Your queue" : "In this mix"}</h2>

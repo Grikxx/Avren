@@ -30,6 +30,18 @@ async function audio(url, method, range, signal, authorized) {
       { status: 401 },
     );
   try {
+    const duration = Number(url.searchParams.get("duration"));
+    const skipRaw = url.searchParams.get("skipSource") || "";
+    const skipSources = skipRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => ["saavn", "piped", "youtube"].includes(s));
+    const hint = {
+      title: url.searchParams.get("title")?.slice(0, 200) || undefined,
+      artist: url.searchParams.get("artist")?.slice(0, 120) || undefined,
+      duration: Number.isFinite(duration) && duration > 0 ? duration : undefined,
+      skipSources: skipSources.length ? skipSources : undefined,
+    };
     return await resolver.deviceAudio(
       binary,
       route[2],
@@ -41,6 +53,7 @@ async function audio(url, method, range, signal, authorized) {
       url.searchParams.get("warm") === "1",
       false,
       url.searchParams.get("refresh") === "1",
+      hint,
     );
   } catch (e) {
     return Response.json(
@@ -67,7 +80,7 @@ function listen({ web, bridge }, authorized) {
       res.setHeader("Access-Control-Allow-Headers", "Range");
       res.setHeader(
         "Access-Control-Expose-Headers",
-        "Content-Range, Accept-Ranges, X-Avren-Kbps",
+        "Content-Range, Accept-Ranges, X-Avren-Kbps, X-Avren-Source",
       );
       res.setHeader("Access-Control-Allow-Private-Network", "true");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");

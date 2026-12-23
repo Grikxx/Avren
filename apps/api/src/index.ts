@@ -23,6 +23,11 @@ import {
 import { spotify, matchSongs } from "./spotify";
 import { lyrics } from "./lyrics";
 import { qualities, streamAudio } from "./audio";
+import { getKnownSaavnId } from "./device-audio";
+import { matchSaavnTrack, saavnReco } from "./jiosaavn";
+import { enrichTrack, saveTrackMeta } from "./metadata-graph";
+import { healthSnapshot } from "./provider-health";
+import { computeReward, contextBucket, loadBrainState, recordTransitionEdge, resetBanditArms, updateBanditArm } from "./bandit";
 import { broadcast, connect, control, revoke, jam } from "./live";
 import { challenges, comparisons, compare, changeMatch } from "./challenges";
 import {
@@ -304,6 +309,102 @@ api.post("/related", limit(30), async (req, res) => {
 });
 api.post("/discover", limit(24), async (req, res) => {
   res.json(await discover(videoId.parse(req.body?.id)));
+});
+api.post("/meta/enrich", limit(45), async (req, res) => {
+  const input = z.object({
+    id: videoId,
+    title: z.string().trim().min(1).max(200),
+    artist: z.string().trim().min(1).max(120),
+    duration: z.number().nonnegative().optional(),
+    bpm: z.number().min(40).max(240).optional(),
+    camelot: z.string().regex(/^(?:[1-9]|1[0-2])[AB]$/).optional(),
+    energy: z.number().min(0).max(1).optional(),
+    loudness: z.number().min(-60).max(10).optional(),
+  }).parse(req.body);
+  if (input.bpm != null || input.camelot != null || input.energy != null || input.loudness != null) {
+    await saveTrackMeta({
+      id: input.id,
+      bpm: input.bpm,
+      camelot: input.camelot,
+      energy: input.energy,
+      loudness: input.loudness,
+      tags: [],
+    }, input.title, input.artist, input.duration ?? 0);
+  }
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  res.json(await enrichTrack(input.id, input.title, input.artist, input.duration ?? 0, abort.signal));
+});
+api.post("/saavn/reco", limit(30), async (req, res) => {
+  const input = z.object({
+    id: videoId.optional(),
+    title: z.string().trim().min(1).max(200),
+    artist: z.string().trim().min(1).max(120),
+    duration: z.number().nonnegative().optional(),
+  }).parse(req.body);
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  let sid = input.id ? getKnownSaavnId(input.id) : undefined;
+  if (!sid) {
+    const matched = await matchSaavnTrack(
+      { title: input.title, artist: input.artist, duration: input.duration },
+      abort.signal,
+    );
+    sid = matched?.saavnId;
+  }
+  if (!sid) return res.json([]);
+  const picks = await saavnReco(sid, abort.signal);
+  res.json(picks.slice(0, 15).map((p) => ({
+    saavnId: p.id,
+    title: p.title,
+    artist: p.artist,
+    album: p.album,
+    year: p.year,
+    duration: p.duration,
+    coverUrl: p.coverUrl,
+  })));
+});
+api.get("/brain/state", limit(40), async (req, res) => {
+  const user = member(res);
+  const state = await loadBrainState(user.id);
+  const bucket = contextBucket(Date.now(), typeof req.query.device === "string" ? req.query.device : "web");
+  res.json({ ...state, bucket, providers: healthSnapshot() });
+});
+api.post("/brain/feedback", limit(90), async (req, res) => {
+  const user = member(res);
+  const input = z.object({
+    artist: z.string().trim().min(1).max(120),
+    tags: z.array(z.string().trim().min(1).max(32)).max(6).optional(),
+    fromId: videoId.optional(),
+    toId: videoId.optional(),
+    device: z.enum(["web", "desktop", "android"]).optional(),
+    feedback: z.enum(["skipped", "completed"]).optional(),
+    seconds: z.number().nonnegative().optional(),
+    duration: z.number().nonnegative().optional(),
+    liked: z.boolean().optional(),
+    replayed: z.boolean().optional(),
+    hidden: z.boolean().optional(),
+  }).parse(req.body);
+  const reward = computeReward(input);
+  const bucket = contextBucket(Date.now(), input.device);
+  const tasks: Promise<unknown>[] = [
+    updateBanditArm(user.id, "artist:" + input.artist, bucket, reward),
+    updateBanditArm(user.id, "artist:" + input.artist, "global", reward),
+  ];
+  for (const tag of input.tags ?? []) {
+    tasks.push(updateBanditArm(user.id, "tag:" + tag, bucket, reward * 0.7));
+  }
+  if (input.fromId && input.toId) {
+    tasks.push(recordTransitionEdge(user.id, input.fromId, input.toId, reward));
+  }
+  await Promise.all(tasks);
+  res.json({ ok: true, reward, bucket });
+});
+api.post("/brain/reset", limit(12), async (req, res) => {
+  const user = member(res);
+  const armKey = typeof req.body?.armKey === "string" ? req.body.armKey : undefined;
+  await resetBanditArms(user.id, armKey);
+  res.json({ ok: true });
 });
 api.post("/search", limit(45), async (req, res) => {
   const data = z
