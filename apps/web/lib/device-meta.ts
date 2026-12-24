@@ -334,7 +334,9 @@ export async function deviceArtistPage(
     image?: string;
     bio?: string;
     topSongs?: RawSaavn[] | { songs?: RawSaavn[] };
-    topAlbums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] | { albums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] };
+    topAlbums?:
+      | { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[]
+      | { albums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[] };
     similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
   }>({
     __call: "artist.getArtistPageDetails",
@@ -356,15 +358,25 @@ export async function deviceArtistPage(
   });
   const albums = rawAlbums.flatMap((a) => {
     const aid = a.albumid || a.id;
-    if (!aid || !a.title) return [];
+    const rawTitle = a.title || a.album || a.name;
+    if (!aid || !rawTitle) return [];
     const sid = clientSyntheticId("sv", String(aid));
     rememberEntityRawId(sid, String(aid));
+    const count = Number(a.numSongs);
+    const kind: "album" | "ep" | "single" =
+      Number.isFinite(count) && count > 0
+        ? count <= 2
+          ? "single"
+          : count <= 6
+            ? "ep"
+            : "album"
+        : "album";
     return [{
       id: sid,
-      title: decodeHtmlEntities(a.title).trim(),
-      coverUrl: upgradeSaavnCover(String(a.image || "")),
+      title: decodeHtmlEntities(rawTitle).trim(),
+      coverUrl: upgradeSaavnCover(String(a.imageUrl || a.image || "")),
       year: a.year ? String(a.year) : undefined,
-      kind: "album" as const,
+      kind,
     }];
   });
   const relatedArtists = (data.similarArtists ?? []).flatMap((a) => {

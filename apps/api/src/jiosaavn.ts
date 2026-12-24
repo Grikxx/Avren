@@ -446,7 +446,7 @@ export type SaavnArtistV1 = {
   followerCount: number;
   bio?: string;
   topSongs: SaavnTrack[];
-  topAlbums: { id: string; title: string; year?: string; coverUrl: string; songCount?: number }[];
+  topAlbums: { id: string; title: string; year?: string; coverUrl: string; kind: "album" | "ep" | "single" }[];
   similarArtists: { id: string; name: string; coverUrl: string }[];
 };
 
@@ -474,7 +474,7 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
       follower_count?: string | number;
       bio?: string;
       topSongs?: RawSaavnItem[] | { songs?: RawSaavnItem[] };
-      topAlbums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string; songs?: unknown[] }[] | { albums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] };
+      topAlbums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string; songs?: unknown[] }[] | { albums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[] };
       similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
     };
     const rawSongs = Array.isArray(data.topSongs) ? data.topSongs : data.topSongs?.songs ?? [];
@@ -500,12 +500,23 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
       }),
       topAlbums: rawAlbums.flatMap((a) => {
         const id = a.albumid || a.id;
-        if (!id || !a.title) return [];
+        const title = a.title || a.album || a.name;
+        if (!id || !title) return [];
+        const count = Number(a.numSongs);
+        const kind: "album" | "ep" | "single" =
+          Number.isFinite(count) && count > 0
+            ? count <= 2
+              ? "single"
+              : count <= 6
+                ? "ep"
+                : "album"
+            : "album";
         return [{
           id: String(id),
-          title: decodeHtml(a.title).trim(),
+          title: decodeHtml(title).trim(),
           year: a.year ? String(a.year) : undefined,
-          coverUrl: upgradeSaavnArt(String(a.image || "")),
+          coverUrl: upgradeSaavnArt(String(a.imageUrl || a.image || "")),
+          kind,
         }];
       }),
       similarArtists: (data.similarArtists ?? []).flatMap((a) => {

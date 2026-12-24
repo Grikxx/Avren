@@ -145,7 +145,7 @@ async function fetchSaavnArtist(
             title: a.title,
             coverUrl: a.coverUrl,
             year: a.year,
-            kind: "album" as const,
+            kind: a.kind,
           };
         });
         return {
