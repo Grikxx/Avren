@@ -5,7 +5,7 @@
 //   - JioSaavn search.getResults (~250-380ms, play_count + 320k encUrl!)
 //   - Apple Music / iTunes song search (~380-540ms, crisp 600x600 official studio covers!)
 // Popularity-first ranking guarantees famous artists ("The Local Train") & Punjabi hits win #1.
-import { rememberArtistHint } from "./artist-mesh";
+import { rememberAlbumHint, rememberArtistHint } from "./artist-mesh";
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
 import { cleanText, saavnAutocomplete, searchSaavn, upgradeSaavnArt } from "./jiosaavn";
 import { rememberFastPath } from "./mesh-router";
@@ -212,26 +212,34 @@ export async function unifiedSearch(
     for (const a of auto?.artists ?? []) addArtist(a.id, a.title, a.coverUrl, topSet.has(cleanText(a.title)));
     const artists = [...artistMap.values()].sort((a, b) => b._s - a._s).slice(0, 10);
 
-    const albums: (SearchRow & { _s: number })[] = (auto?.albums ?? []).map((a) => ({
-      id: syntheticId("sv", a.id),
-      title: a.title,
-      artist: a.subtitle || "Album",
-      coverUrl: upgradeSaavnArt(a.coverUrl),
-      year: a.year,
-      kind: "album",
-      source: "saavn" as const,
-      _s: scoreEntity(nq, a.title, "album", { isTopQuery: topSet.has(cleanText(a.title)) }),
-    })).sort((a, b) => b._s - a._s).slice(0, 10);
+    const albums: (SearchRow & { _s: number })[] = (auto?.albums ?? []).map((a) => {
+      const sid = syntheticId("sv", a.id);
+      rememberAlbumHint(sid, { provider: "saavn", rawId: a.id, title: a.title });
+      return {
+        id: sid,
+        title: a.title,
+        artist: a.subtitle || "Album",
+        coverUrl: upgradeSaavnArt(a.coverUrl),
+        year: a.year,
+        kind: "album",
+        source: "saavn" as const,
+        _s: scoreEntity(nq, a.title, "album", { isTopQuery: topSet.has(cleanText(a.title)) }),
+      };
+    }).sort((a, b) => b._s - a._s).slice(0, 10);
 
-    const playlists: (SearchRow & { _s: number })[] = (auto?.playlists ?? []).map((p) => ({
-      id: syntheticId("sv", p.id),
-      title: p.title,
-      artist: p.subtitle || "Playlist",
-      coverUrl: upgradeSaavnArt(p.coverUrl),
-      kind: "playlist",
-      source: "saavn" as const,
-      _s: scoreEntity(nq, p.title, "playlist"),
-    })).sort((a, b) => b._s - a._s).slice(0, 8);
+    const playlists: (SearchRow & { _s: number })[] = (auto?.playlists ?? []).map((p) => {
+      const sid = syntheticId("sv", p.id);
+      rememberAlbumHint(sid, { provider: "saavn", rawId: p.id, title: p.title, kind: "playlist" });
+      return {
+        id: sid,
+        title: p.title,
+        artist: p.subtitle || "Playlist",
+        coverUrl: upgradeSaavnArt(p.coverUrl),
+        kind: "playlist",
+        source: "saavn" as const,
+        _s: scoreEntity(nq, p.title, "playlist"),
+      };
+    }).sort((a, b) => b._s - a._s).slice(0, 8);
 
     const pool = [
       ...artists.slice(0, 2).map((x) => ({ ...x, entityKind: "artist" as SearchKind })),

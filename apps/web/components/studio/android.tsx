@@ -283,13 +283,29 @@ function MiniProgress() {
   const { music } = useStudio();
   const elapsed = usePosition(music);
   const [scrubbing, setScrubbing] = useState(false);
+  const [hold, setHold] = useState<{ ratio: number; target: number; until: number } | null>(null);
   const dragging = useRef(false);
   const bar = useRef<HTMLDivElement>(null);
   const fill = useRef<HTMLElement>(null);
   const thumb = useRef<HTMLElement>(null);
   const dragRatio = useRef(0);
   const duration = music.state.track.duration || 0;
-  const ratio = duration > 0 ? Math.min(1, Math.max(0, elapsed / duration)) : 0;
+  const held = hold && Date.now() < hold.until && Math.abs(elapsed - hold.target) > 1.5;
+  const ratio = held
+    ? hold.ratio
+    : duration > 0
+      ? Math.min(1, Math.max(0, elapsed / duration))
+      : 0;
+
+  useEffect(() => {
+    if (!hold) return;
+    if (Math.abs(elapsed - hold.target) <= 1.5) {
+      setHold(null);
+      return;
+    }
+    const timer = setTimeout(() => setHold(null), Math.max(0, hold.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [hold, elapsed]);
 
   function ratioAt(clientX: number) {
     const rect = bar.current?.getBoundingClientRect();
@@ -306,18 +322,19 @@ function MiniProgress() {
   return (
     <div
       ref={bar}
-      className={"mini-progress" + (scrubbing ? " scrubbing" : "")}
+      className={"mini-progress" + (scrubbing ? " scrubbing" : "") + (held ? " held" : "")}
       role="slider"
       aria-label="Mini player seek"
       aria-valuemin={0}
       aria-valuemax={duration}
-      aria-valuenow={Math.round(elapsed)}
+      aria-valuenow={Math.round(held ? hold.target : elapsed)}
       tabIndex={duration ? 0 : -1}
       onPointerDown={(e) => {
         if (!duration) return;
         e.preventDefault();
         e.stopPropagation();
         dragging.current = true;
+        setHold(null);
         setScrubbing(true);
         e.currentTarget.setPointerCapture(e.pointerId);
         paint(ratioAt(e.clientX));
@@ -332,9 +349,11 @@ function MiniProgress() {
         e.stopPropagation();
         dragging.current = false;
         const r = ratioAt(e.clientX);
+        const target = r * duration;
         paint(r);
+        setHold({ ratio: r, target, until: Date.now() + 900 });
         setScrubbing(false);
-        music.apply({ position: r * duration });
+        music.apply({ position: target });
       }}
       onPointerCancel={(e) => {
         e.stopPropagation();

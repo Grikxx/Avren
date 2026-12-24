@@ -19,7 +19,8 @@ import {
 import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type PlayOrigin, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
 import { buildRecentGroups } from "@/lib/history-groups";
 import { api, message } from "@/lib/api";
-import { getArtistNameHint, rememberArtistNameHint } from "@/lib/search-client";
+import { getArtistNameHint, getEntityRawId, rememberArtistNameHint } from "@/lib/search-client";
+import { deviceAlbumPage, deviceArtistPage, devicePlaylistPage, hasLocalMetaBridge } from "@/lib/device-meta";
 import { useStudio } from "@/lib/studio";
 import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
@@ -60,7 +61,7 @@ export function Collection() {
         entry={{ id: page, name: "Liked Songs", tracks: library.likes }}
       />
     );
-  if (/^(artist|album|ep|single|podcast)-/.test(page)) return <Release />;
+  if (/^(artist|album|ep|single|podcast|playlist)-/.test(page)) return <Release />;
   if(page==="artists") return <Artists/>;
   const albums = page === "albums";
   const section = albums ? "album" : page === "eps" ? "ep" : page === "podcasts" ? "podcast" : null;
@@ -226,7 +227,7 @@ function Releases({ releases }: {releases: Artist["albums"]}) {
       {kinds.map(k=><button key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{releaseLabel[k]}s</button>)}
     </div>}
     <div className="release-grid">
-      {visible.map(t => <button key={t.id} title={t.title} onClick={()=>navigate((t.kind??"album")+"-"+t.id)}>
+      {visible.map(t => <button key={t.id} title={t.title} onClick={()=>{rememberArtistNameHint(t.id, t.title); navigate((t.kind??"album")+"-"+t.id);}}>
         <span className="release-art"><CoverImage url={t.coverUrl} size={512}/><i><ChevronRight/></i></span>
         <b dir="auto">{t.title}</b>
         <small>{t.year && t.year+" · "}{releaseLabel[t.kind ?? "album"]}</small>
@@ -246,15 +247,54 @@ function Release() {
     fail("");
     const request = new AbortController();
     const isArtist = page.startsWith("artist-");
-    const nameHint = isArtist
-      ? getArtistNameHint(source) ?? library.artistProfiles?.find((a) => a.id === source)?.name
-      : undefined;
+    const isPlaylistPage = page.startsWith("playlist-");
+    const pageKind = page.startsWith("ep-") ? "ep" : page.startsWith("single-") ? "single" : page.startsWith("podcast-") ? "podcast" : isPlaylistPage ? "playlist" : "album";
+    const nameHint =
+      getArtistNameHint(source) ??
+      (isArtist ? library.artistProfiles?.find((a) => a.id === source)?.name : undefined);
+    const rawId = getEntityRawId(source);
     const pending = isArtist
-      ? api<Artist>("artist", nameHint ? { id: source, name: nameHint } : { id: source }, request.signal).then((data) => {
+      ? (async () => {
+          if (hasLocalMetaBridge()) {
+            const local = await deviceArtistPage(source, nameHint, rawId, request.signal).catch(() => undefined);
+            if (local) {
+              local.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
+              local.albums?.forEach((a) => rememberArtistNameHint(a.id, a.title));
+              setArtist(local);
+              return;
+            }
+          }
+          const data = await api<Artist>(
+            "artist",
+            { id: source, ...(nameHint ? { name: nameHint } : {}), ...(rawId ? { providerId: rawId } : {}) },
+            request.signal,
+          );
           data.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
+          data.albums?.forEach((a) => rememberArtistNameHint(a.id, a.title));
           setArtist(data);
-        })
-      : api<Playlist>("playlist", { source }, request.signal).then(setAlbum);
+        })()
+      : (async () => {
+          if (source.startsWith("sv_") && hasLocalMetaBridge()) {
+            const local = isPlaylistPage
+              ? await devicePlaylistPage(source, nameHint, rawId, request.signal).catch(() => undefined)
+              : await deviceAlbumPage(source, nameHint, rawId, request.signal).catch(() => undefined);
+            if (local) {
+              setAlbum(local);
+              return;
+            }
+          }
+          const data = await api<Playlist>(
+            "playlist",
+            {
+              source,
+              ...(nameHint ? { name: nameHint } : {}),
+              ...(rawId ? { providerId: rawId } : {}),
+              ...(source.startsWith("sv_") ? { kind: pageKind } : {}),
+            },
+            request.signal,
+          );
+          setAlbum(data);
+        })();
     pending.catch((e) => {
       if (!request.signal.aborted) fail(message(e));
     });
@@ -263,15 +303,16 @@ function Release() {
   const release = artist || album;
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
   const list = release.tracks;
+  const isPlaylistPage = page.startsWith("playlist-");
   const kind: ReleaseKind = album?.kind ?? (page.startsWith("ep-") ? "ep" : page.startsWith("podcast-") ? "podcast" : page.startsWith("single-") ? "single" : "album");
-  const type = releaseLabel[kind];
-  const noun = kind==="ep" ? type : type.toLowerCase();
+  const type = isPlaylistPage ? "Playlist" : releaseLabel[kind];
+  const noun = !isPlaylistPage && kind==="ep" ? type : type.toLowerCase();
   const saved = library.playlists.find((p) => p.source === source);
   const origin: PlayOrigin | undefined = !artist
     ? {
         id: saved ? saved.id : page,
         name: saved ? saved.name : release.name,
-        kind: saved ? collectionKind(saved) : kind,
+        kind: saved ? collectionKind(saved) : isPlaylistPage ? "playlist" : kind,
         coverUrl: list[0]?.coverUrl,
         source,
       }
@@ -283,7 +324,7 @@ function Release() {
       await update({
         ...library,
         playlists: [
-          { name: release!.name, source, id, tracks: list, kind:kind==="album"?undefined:kind },
+          { name: release!.name, source, id, tracks: list, kind: isPlaylistPage || kind==="album" ? undefined : kind },
           ...library.playlists,
         ],
       })

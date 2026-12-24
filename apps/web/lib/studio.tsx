@@ -139,7 +139,27 @@ function useStudioState(start: string) {
   const [arrows,setArrows]=useState({back:false,forward:false});
   const restoreScroll=useRef(0);
   function go(delta:-1|1){
-    if(visits.current[cursor.current+delta]) window.history.go(delta);
+    const nextIdx = cursor.current + delta;
+    const entry = visits.current[nextIdx];
+    if(!entry) return;
+    if(client==="android"){
+      const cur = visits.current[cursor.current];
+      if(cur) cur.top = content.current?.scrollTop ?? cur.top;
+      cursor.current = nextIdx;
+      restoreScroll.current = entry.top ?? 0;
+      setPhoneSearch(false);
+      setArrows({back:nextIdx>0,forward:nextIdx+1<visits.current.length});
+      setPage(entry.view);
+      setQuery(entry.query ?? "");
+      setCategory(entry.category ?? "all");
+      if(entry.view==="chat") setUnread(false);
+      if(entry.view==="stats") invite(false);
+      open("");
+      window.history.replaceState({...window.history.state,avrenIndex:nextIdx},"","#"+entry.view);
+      content.current?.scrollTo(0, entry.top ?? 0);
+      return;
+    }
+    window.history.go(delta);
   }
   const [account, setAccount] = useState<Account>({
     user: null,
@@ -182,9 +202,12 @@ function useStudioState(start: string) {
     const top = view === "suggestions" && page !== view
       ? visits.current.slice(0, cursor.current + 1).reverse().find(v => v.view === view)?.top ?? 0 : 0;
     if (view !== page) {
+      const cur = visits.current[cursor.current];
+      if (cur && content.current) cur.top = content.current.scrollTop;
       const next=++cursor.current;
       visits.current.splice(next,Infinity,{view,top,query:"",category:"all"});
-      window.history.pushState({avrenIndex:next},"","#"+view);
+      if (client === "android") window.history.replaceState({avrenIndex:next},"","#"+view);
+      else window.history.pushState({avrenIndex:next},"","#"+view);
       setArrows({back:true,forward:false});
     }
     restoreScroll.current=top;

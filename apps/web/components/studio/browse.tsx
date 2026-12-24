@@ -1095,10 +1095,16 @@ export function Results() {
       rememberArtistNameHint(item.id, item.title);
       navigate("artist-" + item.id);
     } else if (k === "playlist") {
-      importPlaylist(item.id);
+      if (item.id.startsWith("sv_")) {
+        rememberArtistNameHint(item.id, item.title);
+        navigate("playlist-" + item.id);
+      } else {
+        importPlaylist(item.id);
+      }
     } else if (k === "song") {
       music.play(item, allData?.songs ?? [item], false, false);
     } else {
+      rememberArtistNameHint(item.id, item.title);
       navigate(k + "-" + item.id);
     }
   }
@@ -1289,11 +1295,13 @@ export function Results() {
                     className="track-info"
                     onClick={() => {
                       logSearch();
+                      rememberArtistNameHint(item.id, item.title);
                       if (kind === "artist") {
-                        rememberArtistNameHint(item.id, item.title);
                         navigate("artist-" + item.id);
-                      } else if (kind === "playlist") importPlaylist(item.id);
-                      else navigate((item.kind ?? kind) + "-" + item.id);
+                      } else if (kind === "playlist") {
+                        if (item.id.startsWith("sv_")) navigate("playlist-" + item.id);
+                        else importPlaylist(item.id);
+                      } else navigate((item.kind ?? kind) + "-" + item.id);
                     }}
                   >
                     <span className={"thumbnail" + (kind === "artist" ? " artist" : "")}>

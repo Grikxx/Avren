@@ -3,7 +3,7 @@
 // with ZERO YouTube radio stalling!
 import { loadBrainState, contextBucket, type BanditArm } from "./bandit";
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { cleanText, matchSaavnTrack, saavnArtistV1, saavnAutocomplete, saavnReco, saavnWebRadio, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
+import { cleanText, matchSaavnTrack, saavnArtistV1, saavnFindArtistId, saavnReco, saavnWebRadio, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { syntheticId, type SearchRow } from "./search-mesh";
 import { getKnownSaavnId } from "./device-audio";
@@ -97,8 +97,7 @@ export async function generateNovaRecFeed(req: NovaRecRequest): Promise<NovaRecR
       Promise.all(saavnSeedIds.slice(0, 2).map((sid) => saavnReco(sid, abort))).then((a) => a.flat()),
       (async (): Promise<SaavnTrack[]> => {
         if (!leadArtist) return [];
-        const auto = await saavnAutocomplete(leadArtist, abort).catch(() => undefined);
-        const aid = auto?.artists?.[0]?.id;
+        const aid = await saavnFindArtistId(leadArtist, abort).catch(() => undefined);
         if (!aid) return [];
         const v1 = await saavnArtistV1(aid, abort);
         return v1?.topSongs?.slice(0, 10) ?? [];

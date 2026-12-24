@@ -4,7 +4,8 @@ import { api } from "./api";
 import type { ReleaseKind, Track } from "./catalog";
 import { normalizeQuery } from "./fuzzy-search";
 import { deviceUnifiedSearch } from "./device-search";
-import { hasLocalMetaBridge, saavnCall } from "./device-meta";
+import { getEntityRawId, hasLocalMetaBridge, rememberEntityRawId, saavnCall } from "./device-meta";
+export { getEntityRawId, rememberEntityRawId };
 import { decodeHtmlEntities } from "./canonical";
 
 export type UnifiedRow = Track & {
@@ -116,7 +117,9 @@ export async function fetchUnifiedSearch(
   })()
     .then((data) => {
       saveHintsFromRows(data.artists ?? []);
-      if (data.topResult?.entityKind === "artist") {
+      saveHintsFromRows(data.albums ?? []);
+      saveHintsFromRows(data.playlists ?? []);
+      if (data.topResult && (data.topResult.entityKind === "artist" || data.topResult.entityKind === "album" || data.topResult.entityKind === "playlist")) {
         rememberArtistNameHint(data.topResult.id, data.topResult.title);
       }
       const entry = { at: Date.now(), data };

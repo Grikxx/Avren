@@ -1,6 +1,13 @@
 // Shared client-side metadata callers using the on-device proxy on Desktop/Android
 // (0ms Render hop, $0 Render bandwidth). Zero external dependencies.
-import { decodeHtmlEntities, upgradeAppleArt, normalizeText, matchesEdition } from "./canonical";
+import {
+  decodeHtmlEntities,
+  upgradeAppleArt,
+  normalizeText,
+  matchesEdition,
+  registerCanonicalCover,
+  registerArtistPortrait,
+} from "./canonical";
 
 export function hasLocalMetaBridge(): boolean {
   return typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/");
@@ -191,4 +198,250 @@ export function clientSyntheticId(prefix: "sv" | "dz" | "au" | "lc" | "ar", rawI
     v >>= 6n;
   }
   return `${prefix}_${out}`;
+}
+
+// Persistent syntheticId -> numeric JioSaavn raw ID map so artists, albums, EPs, and playlists
+// always resolve to the exact entity on-device (never guessing index 0 or hitting YouTube with sv_ IDs).
+const RAW_IDS_KEY = "avren-raw-ids";
+const rawIdsMap = new Map<string, string>();
+let rawIdsLoaded = false;
+function ensureRawIds() {
+  if (rawIdsLoaded || typeof localStorage === "undefined") return;
+  rawIdsLoaded = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(RAW_IDS_KEY) || "{}") as Record<string, string>;
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === "string" && /^\d{1,20}$/.test(v)) rawIdsMap.set(k, v);
+    }
+  } catch { /* ignore */ }
+}
+export function rememberEntityRawId(id: string, rawId: string) {
+  if (!id || !/^\d{1,20}$/.test(rawId)) return;
+  ensureRawIds();
+  if (rawIdsMap.size >= 1024) rawIdsMap.delete(rawIdsMap.keys().next().value!);
+  rawIdsMap.set(id, rawId);
+  try {
+    localStorage.setItem(RAW_IDS_KEY, JSON.stringify(Object.fromEntries(rawIdsMap)));
+  } catch { /* ignore quota */ }
+}
+export function getEntityRawId(id: string): string | undefined {
+  ensureRawIds();
+  return rawIdsMap.get(id);
+}
+
+type AutoNode = {
+  topquery?: { data?: { id?: string; title?: string; type?: string }[] };
+  artists?: { data?: { id?: string; title?: string }[] };
+  albums?: { data?: { id?: string; title?: string }[] };
+  playlists?: { data?: { id?: string; title?: string }[] };
+};
+
+// Strict exact-match JioSaavn artist lookup: checks autocomplete topquery + artists
+// (JioSaavn puts the exact #1 artist in topquery, NOT artists.data!) then search.getArtistResults.
+export async function findSaavnArtistId(artistName: string, signal?: AbortSignal): Promise<string | undefined> {
+  const norm = normalizeText(artistName);
+  if (!norm || !hasLocalMetaBridge()) return;
+  const auto = await saavnCall<AutoNode>({ __call: "autocomplete.get", cc: "in", query: artistName.trim().slice(0, 100) }, signal);
+  for (const x of [...(auto?.topquery?.data ?? []).filter((t) => t.type === "artist"), ...(auto?.artists?.data ?? [])]) {
+    if (x.id && normalizeText(decodeHtmlEntities(x.title || "")) === norm) return String(x.id);
+  }
+  const res = await saavnCall<{ results?: { id?: string; name?: string }[] }>({
+    __call: "search.getArtistResults",
+    api_version: "4",
+    ctx: "web64",
+    p: "1",
+    n: "8",
+    q: artistName.trim().slice(0, 100),
+  }, signal);
+  const hit = (res?.results ?? []).find((a) => a?.id && normalizeText(decodeHtmlEntities(a.name || "")) === norm);
+  return hit?.id ? String(hit.id) : undefined;
+}
+
+export async function findSaavnAlbumId(albumTitle: string, signal?: AbortSignal): Promise<string | undefined> {
+  const stripped = albumTitle.replace(/\s+\balbum\b$/i, "").trim() || albumTitle.trim();
+  const norm = normalizeText(stripped);
+  if (!norm || !hasLocalMetaBridge()) return;
+  const auto = await saavnCall<AutoNode>({ __call: "autocomplete.get", cc: "in", query: stripped.slice(0, 100) }, signal);
+  for (const x of [...(auto?.topquery?.data ?? []).filter((t) => t.type === "album"), ...(auto?.albums?.data ?? [])]) {
+    if (x.id && normalizeText(decodeHtmlEntities(x.title || "")) === norm) return String(x.id);
+  }
+  const res = await saavnCall<{ results?: { id?: string; title?: string }[] }>({
+    __call: "search.getAlbumResults",
+    api_version: "4",
+    ctx: "web64",
+    p: "1",
+    n: "8",
+    q: stripped.slice(0, 100),
+  }, signal);
+  const hit = (res?.results ?? []).find((a) => a?.id && normalizeText(decodeHtmlEntities(a.title || "")) === norm);
+  return hit?.id ? String(hit.id) : undefined;
+}
+
+export async function findSaavnPlaylistId(title: string, signal?: AbortSignal): Promise<string | undefined> {
+  const norm = normalizeText(title);
+  if (!norm || !hasLocalMetaBridge()) return;
+  const auto = await saavnCall<AutoNode>({ __call: "autocomplete.get", cc: "in", query: title.trim().slice(0, 100) }, signal);
+  for (const x of [...(auto?.topquery?.data ?? []).filter((t) => t.type === "playlist"), ...(auto?.playlists?.data ?? [])]) {
+    if (x.id && normalizeText(decodeHtmlEntities(x.title || "")) === norm) return String(x.id);
+  }
+  const res = await saavnCall<{ results?: { id?: string; title?: string }[] }>({
+    __call: "search.getPlaylistResults",
+    api_version: "4",
+    ctx: "web64",
+    p: "1",
+    n: "8",
+    q: title.trim().slice(0, 100),
+  }, signal);
+  const hit = (res?.results ?? []).find((p) => p?.id && normalizeText(decodeHtmlEntities(p.title || "")) === norm);
+  return hit?.id ? String(hit.id) : undefined;
+}
+
+function toClientTrack(s: ClientSaavnTrack, fallbackAlbum?: string) {
+  registerCanonicalCover(s.title, s.artist, s.coverUrl, 2, {
+    saavnId: s.id,
+    encUrl: s.encUrl,
+    lang: s.language,
+    playCount: s.playCount,
+  });
+  return {
+    id: clientSyntheticId("sv", s.id),
+    title: s.title.slice(0, 200),
+    artist: s.artist.slice(0, 120),
+    coverUrl: s.coverUrl,
+    duration: s.duration,
+    album: s.album || fallbackAlbum,
+    source: "saavn" as const,
+  };
+}
+
+export async function deviceArtistPage(
+  id: string,
+  nameHint?: string,
+  rawIdOverride?: string,
+  signal?: AbortSignal,
+) {
+  if (!hasLocalMetaBridge()) return;
+  const isSv = id.startsWith("sv_");
+  let rawId = rawIdOverride || getEntityRawId(id);
+  const resolvedByName = !rawId;
+  if (!rawId && nameHint && (isSv || !/^UC[\w-]{22}$/.test(id))) {
+    rawId = await findSaavnArtistId(nameHint, signal);
+  }
+  if (!rawId) return;
+  const data = await saavnCall<{
+    artistId?: string;
+    name?: string;
+    image?: string;
+    bio?: string;
+    topSongs?: RawSaavn[] | { songs?: RawSaavn[] };
+    topAlbums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] | { albums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] };
+    similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
+  }>({
+    __call: "artist.getArtistPageDetails",
+    artistId: rawId,
+    n_song: "25",
+    n_album: "20",
+  }, signal);
+  if (!data) return;
+  const name = decodeHtmlEntities(data.name || nameHint || "").trim();
+  if (resolvedByName && nameHint && name && normalizeText(name) !== normalizeText(nameHint)) return;
+  const coverRaw = upgradeSaavnCover(String(data.image || ""));
+  const coverUrl = coverRaw !== "/art/records.jpg" ? coverRaw : undefined;
+  if (coverUrl && name) registerArtistPortrait(name, coverUrl);
+  const rawSongs = Array.isArray(data.topSongs) ? data.topSongs : data.topSongs?.songs ?? [];
+  const rawAlbums = Array.isArray(data.topAlbums) ? data.topAlbums : data.topAlbums?.albums ?? [];
+  const tracks = rawSongs.flatMap((r) => {
+    const p = parseSaavnItem(r);
+    return p ? [toClientTrack(p)] : [];
+  });
+  const albums = rawAlbums.flatMap((a) => {
+    const aid = a.albumid || a.id;
+    if (!aid || !a.title) return [];
+    const sid = clientSyntheticId("sv", String(aid));
+    rememberEntityRawId(sid, String(aid));
+    return [{
+      id: sid,
+      title: decodeHtmlEntities(a.title).trim(),
+      coverUrl: upgradeSaavnCover(String(a.image || "")),
+      year: a.year ? String(a.year) : undefined,
+      kind: "album" as const,
+    }];
+  });
+  const relatedArtists = (data.similarArtists ?? []).flatMap((a) => {
+    if (!a?.id || !a?.name) return [];
+    const sid = clientSyntheticId("sv", String(a.id));
+    rememberEntityRawId(sid, String(a.id));
+    return [{
+      id: sid,
+      name: decodeHtmlEntities(a.name).trim(),
+      coverUrl: upgradeSaavnCover(String(a.image_url || a.image || "")),
+      source: "saavn" as const,
+    }];
+  });
+  let description: string | undefined;
+  if (typeof data.bio === "string" && data.bio.trim()) {
+    try {
+      const parsed = JSON.parse(data.bio) as { text?: string }[];
+      if (Array.isArray(parsed)) description = parsed.map((p) => p?.text || "").join("\n").trim().slice(0, 600) || undefined;
+    } catch {
+      description = data.bio.trim().slice(0, 600);
+    }
+  }
+  if (!tracks.length && !albums.length && !name) return;
+  return { name: name || "Artist", coverUrl, description, tracks, albums, relatedArtists };
+}
+
+export async function deviceAlbumPage(
+  id: string,
+  titleHint?: string,
+  rawIdOverride?: string,
+  signal?: AbortSignal,
+) {
+  if (!hasLocalMetaBridge()) return;
+  let rawId = rawIdOverride || getEntityRawId(id);
+  if (!rawId && titleHint) rawId = await findSaavnAlbumId(titleHint, signal);
+  if (!rawId) return;
+  const data = await saavnCall<{
+    title?: string;
+    name?: string;
+    songs?: RawSaavn[];
+    list?: RawSaavn[];
+  }>({ __call: "content.getAlbumDetails", albumid: rawId }, signal);
+  const rawSongs = Array.isArray(data?.songs) ? data!.songs : Array.isArray(data?.list) ? data!.list : [];
+  if (!rawSongs.length) return;
+  const title = decodeHtmlEntities(data?.title || data?.name || titleHint || "Album").trim();
+  const tracks = rawSongs.flatMap((r) => {
+    const p = parseSaavnItem(r);
+    return p ? [toClientTrack(p, title)] : [];
+  });
+  if (!tracks.length) return;
+  const kind: "single" | "ep" | "album" = tracks.length <= 2 ? "single" : tracks.length <= 6 ? "ep" : "album";
+  return { id, name: title, source: id, kind: kind === "album" ? undefined : kind, tracks };
+}
+
+export async function devicePlaylistPage(
+  id: string,
+  titleHint?: string,
+  rawIdOverride?: string,
+  signal?: AbortSignal,
+) {
+  if (!hasLocalMetaBridge()) return;
+  let rawId = rawIdOverride || getEntityRawId(id);
+  if (!rawId && titleHint) rawId = await findSaavnPlaylistId(titleHint, signal);
+  if (!rawId) return;
+  const data = await saavnCall<{
+    listname?: string;
+    title?: string;
+    songs?: RawSaavn[];
+    list?: RawSaavn[];
+  }>({ __call: "playlist.getDetails", listid: rawId }, signal);
+  const rawSongs = Array.isArray(data?.songs) ? data!.songs : Array.isArray(data?.list) ? data!.list : [];
+  if (!rawSongs.length) return;
+  const title = decodeHtmlEntities(data?.listname || data?.title || titleHint || "Playlist").trim();
+  const tracks = rawSongs.flatMap((r) => {
+    const p = parseSaavnItem(r);
+    return p ? [toClientTrack(p)] : [];
+  });
+  if (!tracks.length) return;
+  return { id, name: title, source: id, tracks };
 }

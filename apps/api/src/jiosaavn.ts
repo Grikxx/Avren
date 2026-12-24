@@ -615,3 +615,190 @@ export async function saavnAutocomplete(query: string, signal?: AbortSignal): Pr
     return EMPTY_AUTO;
   }
 }
+
+// Strict exact-match JioSaavn artist lookup. Checks autocomplete topQuery + artists
+// (JioSaavn puts the exact #1 artist in topQuery, NOT artists.data!) then search.getArtistResults.
+// Never falls back to index 0, so "Maan panu" never opens "Mankirat Pannu".
+export async function saavnFindArtistId(artistName: string, signal?: AbortSignal): Promise<string | undefined> {
+  const norm = cleanText(artistName);
+  if (!norm || !isHealthy("saavn")) return;
+  const auto = await saavnAutocomplete(artistName, signal).catch(() => EMPTY_AUTO);
+  for (const item of [...auto.topQuery.filter((x) => x.type === "artist"), ...auto.artists]) {
+    if (item.id && cleanText(decodeHtml(item.title || "")) === norm) return String(item.id);
+  }
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "search.getArtistResults");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("api_version", "4");
+  url.searchParams.set("ctx", "web64");
+  url.searchParams.set("p", "1");
+  url.searchParams.set("n", "8");
+  url.searchParams.set("q", artistName.trim().slice(0, 120));
+  const deadline = AbortSignal.timeout(3000);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { results?: { id?: string; name?: string }[] };
+    const hit = (data.results ?? []).find((a) => a?.id && cleanText(decodeHtml(a.name || "")) === norm);
+    return hit?.id ? String(hit.id) : undefined;
+  } catch {
+    return;
+  }
+}
+
+export async function saavnFindAlbumId(albumTitle: string, signal?: AbortSignal): Promise<string | undefined> {
+  const stripped = albumTitle.replace(/\s+\balbum\b$/i, "").trim() || albumTitle.trim();
+  const norm = cleanText(stripped);
+  if (!norm || !isHealthy("saavn")) return;
+  const auto = await saavnAutocomplete(stripped, signal).catch(() => EMPTY_AUTO);
+  for (const item of [...auto.topQuery.filter((x) => x.type === "album"), ...auto.albums]) {
+    if (item.id && cleanText(decodeHtml(item.title || "")) === norm) return String(item.id);
+  }
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "search.getAlbumResults");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("api_version", "4");
+  url.searchParams.set("ctx", "web64");
+  url.searchParams.set("p", "1");
+  url.searchParams.set("n", "8");
+  url.searchParams.set("q", stripped.slice(0, 120));
+  const deadline = AbortSignal.timeout(3000);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { results?: { id?: string; title?: string }[] };
+    const hit = (data.results ?? []).find((a) => a?.id && cleanText(decodeHtml(a.title || "")) === norm);
+    return hit?.id ? String(hit.id) : undefined;
+  } catch {
+    return;
+  }
+}
+
+export type SaavnAlbumV1 = {
+  id: string;
+  title: string;
+  coverUrl: string;
+  year?: string;
+  tracks: SaavnTrack[];
+};
+
+export async function saavnAlbumV1(albumId: string, signal?: AbortSignal): Promise<SaavnAlbumV1 | undefined> {
+  if (!albumId || !/^\d{1,20}$/.test(albumId) || !isHealthy("saavn")) return;
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "content.getAlbumDetails");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("albumid", albumId);
+  const deadline = AbortSignal.timeout(3500);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      albumid?: string;
+      title?: string;
+      name?: string;
+      image?: string;
+      year?: string;
+      songs?: RawSaavnItem[];
+      list?: RawSaavnItem[];
+    };
+    const rawSongs = Array.isArray(data.songs) ? data.songs : Array.isArray(data.list) ? data.list : [];
+    const tracks = rawSongs.flatMap((s) => {
+      const p = parseItem(s);
+      return p ? [p] : [];
+    });
+    const title = decodeHtml(data.title || data.name || "").trim();
+    if (!title && !tracks.length) return;
+    return {
+      id: String(data.albumid || albumId),
+      title: title || "Album",
+      coverUrl: upgradeSaavnArt(String(data.image || "")),
+      year: data.year ? String(data.year) : undefined,
+      tracks,
+    };
+  } catch {
+    return;
+  }
+}
+
+export async function saavnFindPlaylistId(title: string, signal?: AbortSignal): Promise<string | undefined> {
+  const norm = cleanText(title);
+  if (!norm || !isHealthy("saavn")) return;
+  const auto = await saavnAutocomplete(title, signal).catch(() => EMPTY_AUTO);
+  for (const item of [...auto.topQuery.filter((x) => x.type === "playlist"), ...auto.playlists]) {
+    if (item.id && cleanText(decodeHtml(item.title || "")) === norm) return String(item.id);
+  }
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "search.getPlaylistResults");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("api_version", "4");
+  url.searchParams.set("ctx", "web64");
+  url.searchParams.set("p", "1");
+  url.searchParams.set("n", "8");
+  url.searchParams.set("q", title.trim().slice(0, 120));
+  const deadline = AbortSignal.timeout(3000);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { results?: { id?: string; title?: string }[] };
+    const hit = (data.results ?? []).find((p) => p?.id && cleanText(decodeHtml(p.title || "")) === norm);
+    return hit?.id ? String(hit.id) : undefined;
+  } catch {
+    return;
+  }
+}
+
+export async function saavnPlaylistV1(listId: string, signal?: AbortSignal): Promise<SaavnAlbumV1 | undefined> {
+  if (!listId || !/^\d{1,20}$/.test(listId) || !isHealthy("saavn")) return;
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "playlist.getDetails");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("listid", listId);
+  const deadline = AbortSignal.timeout(3500);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      listid?: string;
+      listname?: string;
+      title?: string;
+      image?: string;
+      songs?: RawSaavnItem[];
+      list?: RawSaavnItem[];
+    };
+    const rawSongs = Array.isArray(data.songs) ? data.songs : Array.isArray(data.list) ? data.list : [];
+    const tracks = rawSongs.flatMap((s) => {
+      const p = parseItem(s);
+      return p ? [p] : [];
+    });
+    const title = decodeHtml(data.listname || data.title || "").trim();
+    if (!title && !tracks.length) return;
+    return {
+      id: String(data.listid || listId),
+      title: title || "Playlist",
+      coverUrl: upgradeSaavnArt(String(data.image || "")),
+      tracks,
+    };
+  } catch {
+    return;
+  }
+}

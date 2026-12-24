@@ -3,7 +3,7 @@
 // with ByteLRU SWR caching, single-flight coalescing, and automatic JioSaavn fastPath
 // cross-mapping so every track on an artist page starts instantly (~150ms L3 320k).
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { cleanText, decodeHtml, matchesCandidate, saavnArtistV1, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
+import { cleanText, matchesCandidate, saavnArtistV1, saavnFindArtistId, searchSaavn, type SaavnTrack } from "./jiosaavn";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { isHealthy, recordFailure, recordSuccess } from "./provider-health";
 import { syntheticId, type SearchRow } from "./search-mesh";
@@ -41,7 +41,15 @@ type ArtistHint = {
   name: string;
 };
 
+type AlbumHint = {
+  provider: "saavn";
+  rawId: string;
+  title: string;
+  kind?: "album" | "playlist";
+};
+
 const artistHints = new Map<string, ArtistHint>();
+const albumHints = new Map<string, AlbumHint>();
 const MAX_HINTS = 1024;
 
 export function rememberArtistHint(id: string, hint: ArtistHint) {
@@ -52,6 +60,16 @@ export function rememberArtistHint(id: string, hint: ArtistHint) {
 
 export function getArtistHint(id: string): ArtistHint | undefined {
   return artistHints.get(id);
+}
+
+export function rememberAlbumHint(id: string, hint: AlbumHint) {
+  if (!id || !hint.rawId) return;
+  if (albumHints.size >= MAX_HINTS) albumHints.delete(albumHints.keys().next().value!);
+  albumHints.set(id, hint);
+}
+
+export function getAlbumHint(id: string): AlbumHint | undefined {
+  return albumHints.get(id);
 }
 
 const artistCache = new ByteLRU<ArtistPageResult>(8 * 1024 * 1024, 15 * 60_000, 6 * 60 * 60_000);
@@ -104,56 +122,52 @@ async function fetchSaavnArtist(
   const t0 = Date.now();
   try {
     let rawId = hint?.provider === "saavn" ? hint.rawId : undefined;
-    let artistName = nameHint || hint?.name || "";
+    const artistName = nameHint || hint?.name || "";
+    const resolvedByName = !rawId;
     if (!rawId && artistName) {
-      const findUrl = new URL("https://www.jiosaavn.com/api.php");
-      findUrl.searchParams.set("__call", "autocomplete.get");
-      findUrl.searchParams.set("_format", "json");
-      findUrl.searchParams.set("_marker", "0");
-      findUrl.searchParams.set("cc", "in");
-      findUrl.searchParams.set("query", artistName.slice(0, 100));
-      const fRes = await fetch(findUrl, {
-        headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-      });
-      if (fRes.ok) {
-        const fJson = (await fRes.json()) as { artists?: { data?: { id?: string; title?: string }[] } };
-        const norm = cleanText(artistName);
-        // Never fall back to data[0] — that opened completely different artists' profiles!
-        const match = norm
-          ? fJson.artists?.data?.find((a) => cleanText(decodeHtml(a.title || "")) === norm)
-          : undefined;
-        if (match?.id) rawId = String(match.id);
-      }
+      // Checks autocomplete topQuery + artists + search.getArtistResults (exact normalized match only).
+      rawId = await saavnFindArtistId(artistName, signal);
     }
 
     if (rawId) {
       // Uses fixed v1 artist.getArtistPageDetails (without api_version=4) so topSongs/topAlbums/similarArtists populate!
       const v1 = await saavnArtistV1(rawId, signal);
       if (v1 && (v1.topSongs.length || v1.topAlbums.length || v1.name)) {
+        if (resolvedByName && artistName && v1.name && cleanText(v1.name) !== cleanText(artistName)) {
+          return { tracks: [], albums: [] };
+        }
         recordSuccess("saavn", Date.now() - t0);
+        const albums: ArtistAlbum[] = v1.topAlbums.map((a) => {
+          const sid = syntheticId("sv", a.id);
+          rememberAlbumHint(sid, { provider: "saavn", rawId: a.id, title: a.title });
+          return {
+            id: sid,
+            title: a.title,
+            coverUrl: a.coverUrl,
+            year: a.year,
+            kind: "album" as const,
+          };
+        });
         return {
           name: v1.name || artistName || undefined,
           coverUrl: v1.coverUrl !== "/art/records.jpg" ? v1.coverUrl : undefined,
           description: v1.bio,
           tracks: v1.topSongs,
-          albums: v1.topAlbums.map((a) => ({
-            id: syntheticId("sv", a.id),
-            title: a.title,
-            coverUrl: a.coverUrl,
-            year: a.year,
-            kind: "album" as const,
-          })),
+          albums,
         };
       }
     }
 
     // Fallback: keyword search for artist's songs only when no exact artist ID existed,
-    // and strictly filter results to tracks that actually credit this artist.
+    // and strictly require an exact artist-credit token match (never loose substring).
     if (artistName) {
       const norm = cleanText(artistName);
       const tracks = (await searchSaavn(artistName, AbortSignal.any([signal, AbortSignal.timeout(3000)]), 10))
-        .filter((t) => cleanText(t.artist).includes(norm));
+        .filter((t) =>
+          t.artist
+            .split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)
+            .some((part) => cleanText(part) === norm),
+        );
       if (tracks.length) return { name: artistName, tracks, albums: [] };
     }
     return { tracks: [], albums: [] };
@@ -301,9 +315,14 @@ export async function artistMesh(
   options: {
     saavn?: typeof fetchSaavnArtist;
     deezer?: typeof fetchDeezerArtist;
+    providerId?: string;
   } = {},
 ): Promise<ArtistPageResult> {
-  const hint = getArtistHint(id);
+  const hint =
+    getArtistHint(id) ??
+    (options.providerId && id.startsWith("sv_")
+      ? { provider: "saavn" as const, rawId: options.providerId, name: nameHint?.trim() || "" }
+      : undefined);
   const effectiveName = (nameHint?.trim() || hint?.name || "").slice(0, 120);
   const cacheKey = "artist:" + id + ":" + canonicalQueryKey(effectiveName);
   const cached = artistCache.get(cacheKey);
@@ -359,6 +378,12 @@ export async function artistMesh(
       const auth = cleanText(yt.name);
       if (saavn?.name && cleanText(saavn.name) !== auth) saavn = null;
       if (deezer?.name && cleanText(deezer.name) !== auth) deezer = null;
+    }
+
+    // Deezer frequently has empty colliding artist profiles (0 tracks + 0 albums + unrelated photo).
+    // When JioSaavn matched cleanly, ignore completely empty Deezer profiles.
+    if (saavn && (saavn.tracks.length || saavn.coverUrl) && deezer && !deezer.tracks.length && !deezer.albums.length) {
+      deezer = null;
     }
 
     const sources: string[] = [];
@@ -427,7 +452,8 @@ export async function artistMesh(
 
     const result: ArtistPageResult = {
       name: yt?.name || saavn?.name || deezer?.name || effectiveName || "Artist",
-      coverUrl: yt?.coverUrl || deezer?.coverUrl || saavn?.coverUrl,
+      // Prefer verified JioSaavn portrait over Deezer so empty/colliding Deezer photos never leak.
+      coverUrl: yt?.coverUrl || saavn?.coverUrl || deezer?.coverUrl,
       description: yt?.description || saavn?.description,
       tracks: dedupTracks(mergedTracks, 30),
       albums,
@@ -450,4 +476,5 @@ export async function artistMesh(
 export function clearArtistMeshCache() {
   artistCache.clear();
   artistHints.clear();
+  albumHints.clear();
 }

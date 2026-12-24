@@ -14,6 +14,7 @@ import {
 } from "./canonical";
 import {
   clientSyntheticId,
+  findSaavnArtistId,
   hasLocalMetaBridge,
   parseSaavnItem,
   saavnCall,
@@ -158,12 +159,7 @@ async function recoV1Tracks(saavnId: string, signal?: AbortSignal): Promise<Clie
 }
 
 async function similarArtistTracks(artistName: string, signal?: AbortSignal): Promise<ClientSaavnTrack[]> {
-  const auto = await saavnCall<{ artists?: { data?: { id?: string; title?: string }[] } }>({
-    __call: "autocomplete.get",
-    cc: "in",
-    query: artistName.slice(0, 80),
-  }, signal);
-  const artistId = auto?.artists?.data?.[0]?.id;
+  const artistId = await findSaavnArtistId(artistName, signal);
   if (!artistId) return [];
   const page = await saavnCall<{
     topSongs?: Parameters<typeof parseSaavnItem>[0][] | { songs?: Parameters<typeof parseSaavnItem>[0][] };

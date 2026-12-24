@@ -14,6 +14,7 @@ import {
   itunesSongSearch,
   matchItunesCover,
   parseSaavnItem,
+  rememberEntityRawId,
   saavnCall,
   upgradeSaavnCover,
 } from "./device-meta";
@@ -65,7 +66,8 @@ export async function deviceUnifiedSearch(
   if (trimmed.length < 2) return;
   const nq = normalizeText(trimmed);
 
-  const [autoRes, searchRes, itunesRes] = await Promise.allSettled([
+  const albumQuery = trimmed.replace(/\s+\balbum\b$/i, "").trim() || trimmed;
+  const [autoRes, searchRes, albumRes, itunesRes] = await Promise.allSettled([
     saavnCall<SaavnAutoResp>({ __call: "autocomplete.get", cc: "in", includeMetaTags: "1", query: trimmed.slice(0, 120) }, signal),
     saavnCall<{ results?: Parameters<typeof parseSaavnItem>[0][] }>({
       __call: "search.getResults",
@@ -75,6 +77,14 @@ export async function deviceUnifiedSearch(
       p: "1",
       n: "16",
     }, signal),
+    saavnCall<{ results?: { id?: string; title?: string; image?: string; year?: string; subtitle?: string; more_info?: { music?: string; year?: string; song_count?: string | number } }[] }>({
+      __call: "search.getAlbumResults",
+      api_version: "4",
+      ctx: "web64",
+      q: albumQuery.slice(0, 120),
+      p: "1",
+      n: "8",
+    }, signal),
     itunesSongSearch(trimmed, 10, signal),
   ]);
 
@@ -83,6 +93,7 @@ export async function deviceUnifiedSearch(
     const p = parseSaavnItem(r);
     return p ? [p] : [];
   });
+  const sAlbums = albumRes.status === "fulfilled" ? albumRes.value?.results ?? [] : [];
   const itunes = itunesRes.status === "fulfilled" ? itunesRes.value : [];
 
   if (!auto && !sTracks.length && !itunes.length) return;
@@ -132,8 +143,10 @@ export async function deviceUnifiedSearch(
     if (!key || artistMap.has(key)) return;
     const coverUrl = upgradeSaavnCover(rawImg);
     if (coverUrl !== "/art/records.jpg") registerArtistPortrait(name, coverUrl);
+    const sid = clientSyntheticId("sv", rawId);
+    rememberEntityRawId(sid, String(rawId));
     artistMap.set(key, {
-      id: clientSyntheticId("sv", rawId),
+      id: sid,
       title: name,
       artist: "Artist",
       coverUrl,
@@ -152,29 +165,42 @@ export async function deviceUnifiedSearch(
   }
   const artists = [...artistMap.values()].sort((a, b) => b._score - a._score).slice(0, 10);
 
-  // Albums & playlists
-  const albums: (UnifiedRow & { _score: number })[] = (auto?.albums?.data ?? []).flatMap((a) => {
-    if (!a.id || !a.title) return [];
-    const title = decodeHtmlEntities(a.title).trim();
-    return [{
-      id: clientSyntheticId("sv", a.id),
+  // Albums (merge autocomplete + search.getAlbumResults so "karam album" finds KSHMR's KARAM too!) & playlists
+  const albumMap = new Map<string, UnifiedRow & { _score: number }>();
+  const addAlbum = (rawId: string, rawTitle: string, rawArtist: string, rawImg: string, year?: string) => {
+    if (!rawId || !rawTitle) return;
+    const title = decodeHtmlEntities(rawTitle).trim();
+    const sid = clientSyntheticId("sv", rawId);
+    if (albumMap.has(sid)) return;
+    rememberEntityRawId(sid, String(rawId));
+    albumMap.set(sid, {
+      id: sid,
       title,
-      artist: decodeHtmlEntities(a.more_info?.music || "Album").trim(),
-      coverUrl: upgradeSaavnCover(a.image || ""),
-      year: a.more_info?.year,
+      artist: decodeHtmlEntities(rawArtist || "Album").trim(),
+      coverUrl: upgradeSaavnCover(rawImg || ""),
+      year,
       kind: "album" as const,
       entityKind: "album",
       duration: 0,
       source: "saavn" as const,
-      _score: scoreEntity(nq, title, "album", { isTopQuery: topQueryTitles.has(normalizeText(title)) }),
-    }];
-  }).sort((a, b) => b._score - a._score).slice(0, 10);
+      _score: scoreEntity(normalizeText(albumQuery), title, "album", { isTopQuery: topQueryTitles.has(normalizeText(title)) }),
+    });
+  };
+  for (const a of auto?.albums?.data ?? []) {
+    if (a.id && a.title) addAlbum(a.id, a.title, a.more_info?.music || "Album", a.image || "", a.more_info?.year);
+  }
+  for (const a of sAlbums) {
+    if (a.id && a.title) addAlbum(a.id, a.title, a.more_info?.music || a.subtitle || "Album", a.image || "", a.year || a.more_info?.year);
+  }
+  const albums = [...albumMap.values()].sort((a, b) => b._score - a._score).slice(0, 12);
 
   const playlists: (UnifiedRow & { _score: number })[] = (auto?.playlists?.data ?? []).flatMap((p) => {
     if (!p.id || !p.title) return [];
     const title = decodeHtmlEntities(p.title).trim();
+    const sid = clientSyntheticId("sv", p.id);
+    rememberEntityRawId(sid, String(p.id));
     return [{
-      id: clientSyntheticId("sv", p.id),
+      id: sid,
       title,
       artist: decodeHtmlEntities(p.more_info?.username || "Playlist").trim(),
       coverUrl: upgradeSaavnCover(p.image || ""),

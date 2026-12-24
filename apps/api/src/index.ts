@@ -25,7 +25,7 @@ import { spotify, matchSongs } from "./spotify";
 import { lyrics } from "./lyrics";
 import { qualities, streamAudio } from "./audio";
 import { getKnownSaavnId } from "./device-audio";
-import { matchSaavnTrack, saavnReco } from "./jiosaavn";
+import { matchSaavnTrack, saavnAlbumV1, saavnFindAlbumId, saavnFindPlaylistId, saavnPlaylistV1, saavnReco } from "./jiosaavn";
 import { deezerRelatedArtists } from "./deezer";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { enrichTrack, saveTrackMeta } from "./metadata-graph";
@@ -56,8 +56,8 @@ import {
   searchSuggestions as ytSearchSuggestions,
   category,
 } from "./youtube";
-import { searchMesh } from "./search-mesh";
-import { artistMesh } from "./artist-mesh";
+import { searchMesh, syntheticId } from "./search-mesh";
+import { artistMesh, getAlbumHint } from "./artist-mesh";
 import { searchSuggestions as hyperSuggest, unifiedSearch } from "./hypersearch";
 import { generateNovaRecFeed } from "./novarec";
 
@@ -700,15 +700,72 @@ api.post("/artist", limit(45), async (req, res) => {
   const input = z.object({
     id: z.string().regex(/^(?:UC[\w-]{22}|(?:sv|au|dz)_[\w-]{8})$/),
     name: z.string().trim().min(1).max(120).optional(),
+    providerId: z.string().regex(/^\d{1,20}$/).optional(),
   }).parse(req.body);
-  res.json(await artistMesh(input.id, input.name, artistPage));
+  res.json(await artistMesh(input.id, input.name, artistPage, { providerId: input.providerId }));
 });
 api.post("/playlist", limit(12), async (req, res) => {
-  const source = z.string().parse(req.body.source);
+  const body = z.object({
+    source: z.string(),
+    name: z.string().trim().min(1).max(180).optional(),
+    providerId: z.string().regex(/^\d{1,20}$/).optional(),
+    kind: z.enum(["album", "ep", "single", "playlist", "podcast"]).optional(),
+  }).parse(req.body);
+  const { source } = body;
   const controller = new AbortController();
   res.once("close", () => controller.abort());
   if (source.startsWith("spotify:"))
     return res.json(await spotify(source, controller.signal));
+  if (source.startsWith("sv_")) {
+    const hint = getAlbumHint(source);
+    const preferPlaylist = body.kind === "playlist" || hint?.kind === "playlist";
+    let col = undefined;
+    if (preferPlaylist) {
+      const rawId = body.providerId || hint?.rawId || (body.name ? await saavnFindPlaylistId(body.name, controller.signal) : undefined);
+      if (rawId) col = await saavnPlaylistV1(rawId, controller.signal);
+    }
+    if (!col?.tracks.length) {
+      const rawId = body.providerId || hint?.rawId || (body.name ? await saavnFindAlbumId(body.name, controller.signal) : undefined);
+      if (rawId) col = await saavnAlbumV1(rawId, controller.signal);
+    }
+    if (!col?.tracks.length && !preferPlaylist) {
+      const rawId = body.providerId || hint?.rawId || (body.name ? await saavnFindPlaylistId(body.name, controller.signal) : undefined);
+      if (rawId) col = await saavnPlaylistV1(rawId, controller.signal);
+    }
+    if (!col?.tracks.length) {
+      throw new HttpError(404, (preferPlaylist ? "Playlist" : "Album") + " unavailable right now. Please try again.");
+    }
+    const tracks = col.tracks.map((t) => {
+      const sid = syntheticId("sv", t.id);
+      if (t.encryptedUrl) rememberFastPath(sid, { winner: "saavn", saavnId: t.id, latencyMs: 180 });
+      return {
+        id: sid,
+        title: t.title.slice(0, 200),
+        artist: t.artist.slice(0, 120),
+        coverUrl: t.coverUrl,
+        duration: t.duration,
+        album: t.album || col!.title,
+        year: t.year || col!.year,
+        source: "saavn" as const,
+      };
+    });
+    const outKind = preferPlaylist
+      ? undefined
+      : body.kind === "ep"
+        ? "ep"
+        : tracks.length <= 2
+          ? "single"
+          : tracks.length <= 6
+            ? "ep"
+            : "album";
+    return res.json({
+      id: source,
+      name: col.title,
+      source,
+      ...(outKind ? { kind: outKind } : {}),
+      tracks,
+    });
+  }
   return res.json(await playlist(sourceId.parse(source), controller.signal));
 });
 api.post("/match", limit(40), async (req, res) => {

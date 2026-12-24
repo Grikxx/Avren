@@ -494,9 +494,9 @@
 .android.motion .phone-song [aria-pressed=true] {position:relative}
 .android.motion .phone-song [aria-pressed=true] svg {animation:phone-like .4s var(--ease)}
 .android.motion .phone-song [aria-pressed=true]:after {content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:phone-burst .45s var(--ease) both}
-.android.motion .mini-progress:not(.scrubbing) i {transition:transform .24s linear}
+.android.motion .mini-progress:not(.scrubbing,.held) i {transition:transform .24s linear}
 .android.motion :is(.phone-mini,.phone-full,.phone-art,dialog:not(.lyrics-dialog)):not([data-dragging],[data-closing]) {transition:transform .22s cubic-bezier(.22,1,.36,1)}
-.android.motion .phone-mini:has([aria-busy=true]) .mini-progress:after {content:"";position:absolute;inset:0 70% 0 0;background:var(--accent);animation:phone-wait 1.15s ease-in-out infinite}
+.android.motion .phone-mini:has([aria-busy=true]) .mini-progress:not(.scrubbing):after {content:"";position:absolute;left:0;right:70%;bottom:2px;height:4px;border-radius:99px;background:var(--accent);animation:phone-wait 1.15s ease-in-out infinite}
 .android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .22s cubic-bezier(.22,1,.36,1)}
 .android.motion dialog.lyrics-dialog[open] {animation:phone-arrive .23s var(--ease)}
 .android.still *,.android.still *:before,.android.still *:after,.android.still dialog::backdrop {transition:none!important;animation:none!important}
