@@ -148,7 +148,7 @@ async function run() {
     assert(log.includes("/__avren/audio/"+songs[1].id) && log.includes("/__avren/audio/"+songs[2].id));
     await shot("mini");
     const box=await mini.boundingBox(), y=box.y+25;
-    await swipe(195,y,-136,0);
+    await button("Next").tap();
     await visible("Espresso");
     await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime>.15 && a.src.startsWith("blob:")));
     await button("Next").tap();
@@ -257,6 +257,10 @@ async function run() {
     await button("Library").tap();
     await page.getByRole("heading",{name:"Your library"}).waitFor();
     assert.equal(await page.evaluate(()=>document.getAnimations().length),0);
+    // Verify swiping the floating mini-player left dismisses/stops music.
+    const miniEnd = await mini.boundingBox();
+    await swipe(195, miniEnd.y + 25, -136, 0);
+    await mini.waitFor({state:"hidden"});
     assert.deepEqual(problems,[]);
     console.log("APK touch navigation, four-song cache, early skips, lyrics, sync, sheets and Android Back passed.");
   } catch(e) {

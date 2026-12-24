@@ -29,6 +29,13 @@ export type Playlist = {
     spotifyTrack?: string;
   })[];
 };
+export type PlayOrigin = {
+  id: string;
+  name: string;
+  kind: "playlist" | ReleaseKind;
+  coverUrl?: string;
+  source?: string;
+};
 export type Listen = {
   id: string;
   artist: string;
@@ -38,6 +45,7 @@ export type Listen = {
   seconds?: number;
   source?: "queue" | "suggestions" | "artist" | "style" | "station";
   jam?: boolean;
+  origin?: PlayOrigin;
 };
 export type ArtistProfile = ArtistCredit & { coverUrl?: string };
 export type Library = {

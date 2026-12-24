@@ -23,9 +23,10 @@ export function minimizePlayer(expand: (value: boolean) => void) {
   if (!player) return expand(false);
   if (player.hasAttribute("data-closing")) return;
   player.setAttribute("data-closing", "");
+  const current = player.style.transform || "translate3d(0,0,0)";
   const exit = player.animate(
-    [{ translate: player.style.translate || "0 0" }, { translate: "0 100%" }],
-    { duration: 225, easing: "cubic-bezier(.32,0,.52,1)", fill: "forwards" },
+    [{ transform: current }, { transform: "translate3d(0,100%,0)" }],
+    { duration: 220, easing: "cubic-bezier(.22,1,.36,1)", fill: "forwards" },
   );
   exit.onfinish = () => expand(false);
 }
@@ -56,7 +57,7 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, surfac
     const { action, complete } = direction(start, e.clientX, e.clientY);
     if (!cancelled && complete) actions[action]?.();
     start.el.removeAttribute("data-dragging");
-    if (!start.el.hasAttribute("data-closing")) start.el.style.removeProperty("translate");
+    if (!start.el.hasAttribute("data-closing")) start.el.style.removeProperty("transform");
   }
   return {
     ref: touch,
@@ -82,8 +83,18 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, surfac
         start.el.setAttribute("data-dragging", "");
       }
       const dismiss = surface !== "mini" && action === "down";
-      const d = !actions[action] ? amount * .1 : dismiss ? amount * .94 : amount * .78 / (1 + Math.abs(amount) / 310);
-      start.el.style.translate = start.axis === "x" ? d + "px 0" : "0 " + d + "px";
+      const openingQueue = surface === "player" && action === "up";
+      // Subtle lift when pulling up for Queue so the full player never fights the rising sheet.
+      const d = !actions[action]
+        ? amount * 0.1
+        : openingQueue
+          ? Math.max(-42, amount * 0.22)
+          : dismiss
+            ? Math.max(0, amount * 0.94)
+            : amount * 0.72 / (1 + Math.abs(amount) / 310);
+      start.el.style.transform = start.axis === "x"
+        ? `translate3d(${d.toFixed(1)}px,0,0)`
+        : `translate3d(0,${d.toFixed(1)}px,0)`;
     },
     onPointerUp: (e: PointerEvent<HTMLElement>) => finish(e, false),
     onPointerCancel: (e: PointerEvent<HTMLElement>) => finish(e, true),
@@ -107,13 +118,25 @@ export function useAndroidNavigation() {
     lastPage.current = page;
     const main = content.current;
     if (client !== "android" || !main || page === from || !motion || design.transition === "Instant") return;
-    const offset = tabs.findIndex(t => t === page) - tabs.findIndex(t => t === from);
-    const slide = design.transition === "Slide";
-    const animation = main.animate([
-      { opacity: .42, transform: slide ? "translateX(" + (offset < 0 ? -20 : 20) + "px)" : "none" },
-      { opacity: 1, transform: "none" },
-    ], { duration: 230, easing: "cubic-bezier(.2,.8,.2,1)" });
-    return () => animation.cancel();
+    const target = main.querySelector<HTMLElement>(".page") ?? main;
+    const fromIdx = tabs.findIndex(t => t === from);
+    const toIdx = tabs.findIndex(t => t === page);
+    const offset = fromIdx >= 0 && toIdx >= 0 ? toIdx - fromIdx : 0;
+    const slide = design.transition === "Slide" && offset !== 0;
+    const startX = slide ? (offset < 0 ? -36 : 36) : 0;
+    let animation: Animation | undefined;
+    // Animate only the .page compositor layer after mount settles so React work
+    // never consumes the opening frames of the transition.
+    const raf = requestAnimationFrame(() => {
+      animation = target.animate([
+        { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,8px,0)", opacity: 0.86 },
+        { transform: "translate3d(0,0,0)", opacity: 1 },
+      ], { duration: 240, easing: "cubic-bezier(.22,1,.36,1)" });
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      animation?.cancel();
+    };
   }, [client, content, page, motion, design.transition]);
 
   const back = useEffectEvent((event: Event) => {
@@ -137,12 +160,21 @@ export function useAndroidNavigation() {
   useEffect(() => {
     const main = content.current;
     if (client !== "android" || !owner || !main) return;
-    let drag: (Drag & { top: boolean; target: Element }) | undefined;
-    const indicator = main.parentElement!.querySelector<HTMLElement>(".phone-refresh")!;
+    let drag: (Drag & { top: boolean; target: Element; sliding?: boolean }) | undefined;
+    const indicator = main.parentElement?.querySelector<HTMLElement>(".phone-refresh");
+    const pageEl = () => main.querySelector<HTMLElement>(".page");
     let pulling = false;
     function reset() {
+      if (drag?.sliding) {
+        const el = pageEl();
+        if (el) {
+          el.style.transition = "transform 180ms cubic-bezier(.22,1,.36,1)";
+          el.style.removeProperty("transform");
+          setTimeout(() => { if (!drag?.sliding) el.style.removeProperty("transition"); }, 190);
+        }
+      }
       drag = undefined;
-      if (pulling) indicator.style.removeProperty("--pull");
+      if (pulling) indicator?.style.removeProperty("--pull");
       pulling = false;
     }
     function start(event: TouchEvent) {
@@ -157,6 +189,22 @@ export function useAndroidNavigation() {
       if (!drag || event.touches.length !== 1) return reset();
       const point = event.touches[0]!;
       const { action, amount } = direction(drag, point.clientX, point.clientY);
+      if (drag.axis === "x") {
+        // Subtle GPU finger-tracking while swiping between top-level tabs.
+        if (!drag.sliding) {
+          for (let el: Element | null = drag.target; el && el !== main; el = el.parentElement) {
+            if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+          }
+          drag.sliding = true;
+        }
+        const el = pageEl();
+        if (el) {
+          el.style.transition = "none";
+          const dx = Math.max(-44, Math.min(44, amount * 0.24));
+          el.style.transform = `translate3d(${dx.toFixed(1)}px,0,0)`;
+        }
+        return;
+      }
       if (drag.axis !== "y" || !drag.top) return;
       if (action === "up" && !pulling) { drag.top = false; return; }
       if (!pulling) {
@@ -167,7 +215,7 @@ export function useAndroidNavigation() {
         pulling = true;
       }
       // Scope the variable to the indicator, avoiding a cascade over the list.
-      indicator.style.setProperty("--pull", String(Math.max(0, Math.min(amount / 92, 1))));
+      indicator?.style.setProperty("--pull", String(Math.max(0, Math.min(amount / 92, 1))));
     }
     function end(event: TouchEvent) {
       if (!drag || event.touches.length) return reset();

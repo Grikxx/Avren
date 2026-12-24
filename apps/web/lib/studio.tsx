@@ -648,7 +648,7 @@ function useStudioState(start: string) {
   useEffect(() => {
     pending.current = undefined;
   }, [owner]);
-  function record(t: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback">) {
+  function record(t: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback" | "origin">) {
     if (incognito || !user) return;
     const generation = loadId.current;
     const previous =

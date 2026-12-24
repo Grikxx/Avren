@@ -2,12 +2,21 @@ package app.avren.music;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.*;
 import android.util.Log;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONObject;
 
 /** Owns the local player while music is running, even with no Activity attached.
@@ -15,6 +24,19 @@ import org.json.JSONObject;
 public final class PlaybackService extends Service {
   private static final String CHANNEL = "playback";
   private static final int ID = 100;
+  private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList(
+      "i.ytimg.com",
+      "lh3.googleusercontent.com",
+      "yt3.googleusercontent.com",
+      "yt3.ggpht.com",
+      "c.saavncdn.com",
+      "c.sop.saavncdn.com",
+      "cdn-images.dzcdn.net",
+      "e-cdns-images.dzcdn.net",
+      "is1-ssl.mzstatic.com",
+      "i.scdn.co",
+      "image-cdn-ak.spotifycdn.com",
+      "image-cdn-fa.spotifycdn.com"));
   private static PlayerHost host;
   private static PlaybackService running;
   private static JSONObject latest;
@@ -22,6 +44,10 @@ public final class PlaybackService extends Service {
   private MediaSession session;
   private PowerManager.WakeLock wake;
   private String displayed = "";
+  private String artUrl = "";
+  private String loadingArtUrl = "";
+  private Bitmap artBitmap;
+  private int artColor = 0xFF1F1C26;
   private final Runnable expire = () -> release(host);
 
   static PlayerHost retained() { return host; }
@@ -96,10 +122,10 @@ public final class PlaybackService extends Service {
     return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
   }
-  private Notification.Action action(int icon, String label, String command) {
+  private Notification.Action action(int code, int icon, String label, String command) {
     Intent intent = new Intent(this, PlaybackService.class).setAction(command);
     return new Notification.Action.Builder(icon, label,
-        PendingIntent.getService(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)).build();
+        PendingIntent.getService(this, code, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build();
   }
   @Override public int onStartCommand(Intent intent, int flags, int startId) {
     if (latest == null || host == null) {
@@ -112,12 +138,94 @@ public final class PlaybackService extends Service {
     return START_NOT_STICKY;
   }
 
+  private static boolean allowedArtUrl(String raw) {
+    if (raw == null || !raw.startsWith("https://")) return false;
+    try {
+      URL u = new URL(raw);
+      return "https".equals(u.getProtocol()) && u.getPort() == -1 && ART_HOSTS.contains(u.getHost());
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  private static int sampleAccent(Bitmap bmp) {
+    try {
+      int w = bmp.getWidth(), h = bmp.getHeight();
+      long r = 0, g = 0, b = 0, count = 0;
+      int stepX = Math.max(1, w / 10), stepY = Math.max(1, h / 10);
+      for (int y = 0; y < h; y += stepY) {
+        for (int x = 0; x < w; x += stepX) {
+          int px = bmp.getPixel(x, y);
+          r += Color.red(px);
+          g += Color.green(px);
+          b += Color.blue(px);
+          count++;
+        }
+      }
+      if (count == 0) return 0xFF1F1C26;
+      // Darken slightly so white notification text stays crisp.
+      return Color.rgb((int)((r / count) * 0.55), (int)((g / count) * 0.55), (int)((b / count) * 0.55));
+    } catch (Exception ignored) {
+      return 0xFF1F1C26;
+    }
+  }
+
+  private void fetchArtAsync(String url) {
+    if (!allowedArtUrl(url) || url.equals(artUrl) || url.equals(loadingArtUrl)) return;
+    loadingArtUrl = url;
+    new Thread(() -> {
+      HttpURLConnection conn = null;
+      Bitmap decoded = null;
+      try {
+        conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(4500);
+        conn.setReadTimeout(6000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+        if (conn.getResponseCode() == 200) {
+          try (InputStream in = conn.getInputStream()) {
+            byte[] bytes = MetaProxy.readAll(in, 2_000_000);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+          }
+        }
+      } catch (Exception ignored) {
+      } finally {
+        if (conn != null) conn.disconnect();
+      }
+      final Bitmap finalArt = decoded;
+      main.post(() -> {
+        if (running != this) return;
+        if (url.equals(loadingArtUrl)) loadingArtUrl = "";
+        if (finalArt == null || latest == null) return;
+        String currentCover = latest.optString("coverUrl");
+        if (!url.equals(currentCover)) return;
+        artUrl = url;
+        artBitmap = finalArt;
+        artColor = sampleAccent(finalArt);
+        displayed = "";
+        refresh();
+      });
+    }, "avren-art").start();
+  }
+
   private void refresh() {
     boolean playing = latest.optBoolean("playing");
     boolean waiting = playing && latest.optBoolean("buffering");
     String title = latest.optString("title");
     String artist = latest.optString("artist");
+    String coverUrl = latest.optString("coverUrl");
     long duration = (long)(latest.optDouble("duration", 0) * 1000);
+    if (!coverUrl.isEmpty() && !coverUrl.equals(artUrl)) {
+      fetchArtAsync(coverUrl);
+    }
+    Bitmap currentArt = coverUrl.equals(artUrl) ? artBitmap : null;
     int status = !playing ? PlaybackState.STATE_PAUSED :
         waiting ? PlaybackState.STATE_BUFFERING : PlaybackState.STATE_PLAYING;
     long actions = PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PLAY |
@@ -132,25 +240,33 @@ public final class PlaybackService extends Service {
     if (playing) wake.acquire(120000);
     else if (wake.isHeld()) wake.release();
     main.postDelayed(expire, playing ? 120000 : 300000);
-    String display = title + "\n" + artist + "\n" + duration + "/" + playing;
+    String display = title + "\n" + artist + "\n" + duration + "/" + playing + "/" + (currentArt != null ? artUrl : "");
     if (display.equals(displayed)) return;
     displayed = display;
-    session.setMetadata(new MediaMetadata.Builder()
+    MediaMetadata.Builder meta = new MediaMetadata.Builder()
         .putString(MediaMetadata.METADATA_KEY_TITLE, title)
         .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-        .putLong(MediaMetadata.METADATA_KEY_DURATION, duration).build());
+        .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+    if (currentArt != null) {
+      meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, currentArt)
+          .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, currentArt);
+    }
+    session.setMetadata(meta.build());
     session.setActive(true);
     Notification.Builder note = new Notification.Builder(this, CHANNEL)
         .setSmallIcon(getResources().getIdentifier("mark", "drawable", getPackageName()))
         .setContentTitle(title).setContentText(artist).setContentIntent(open())
         .setCategory(Notification.CATEGORY_TRANSPORT).setVisibility(Notification.VISIBILITY_PUBLIC)
         .setOnlyAlertOnce(true).setShowWhen(false).setOngoing(playing)
-        .addAction(action(android.R.drawable.ic_media_previous, "Previous", "previous"))
-        .addAction(playing ? action(android.R.drawable.ic_media_pause, "Pause", "pause") :
-            action(android.R.drawable.ic_media_play, "Play", "play"))
-        .addAction(action(android.R.drawable.ic_media_next, "Next", "next"))
+        .setColor(currentArt != null ? artColor : 0xFF1F1C26)
+        .setColorized(true)
+        .addAction(action(1, android.R.drawable.ic_media_previous, "Previous", "previous"))
+        .addAction(playing ? action(2, android.R.drawable.ic_media_pause, "Pause", "pause") :
+            action(2, android.R.drawable.ic_media_play, "Play", "play"))
+        .addAction(action(3, android.R.drawable.ic_media_next, "Next", "next"))
         .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
             .setShowActionsInCompactView(0, 1, 2));
+    if (currentArt != null) note.setLargeIcon(currentArt);
     if (Build.VERSION.SDK_INT >= 31)
       note.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
     startForeground(ID, note.build());
@@ -164,6 +280,7 @@ public final class PlaybackService extends Service {
     PlayerHost previous = host;
     host = null;
     latest = null;
+    artBitmap = null;
     if (previous != null) previous.closeIfUnused();
     super.onDestroy();
   }

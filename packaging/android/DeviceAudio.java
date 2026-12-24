@@ -625,7 +625,9 @@ final class DeviceAudio {
         headers.put("X-Avren-Source", source.provider);
         InputStream body = new BufferedInputStream(http.getInputStream(), 131072) {
           @Override public void close() throws IOException {
-            try { super.close(); } finally { http.disconnect(); }
+            // Disconnect first so cancelling a seek stops blocking the old socket read.
+            http.disconnect();
+            try { super.close(); } catch (IOException ignored) {}
           }
         };
         WebResourceResponse response = new WebResourceResponse(mime.split(";")[0], null, status,

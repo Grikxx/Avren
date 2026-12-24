@@ -44,10 +44,38 @@ export type RecResponseV4 = {
 };
 
 const feedMem = new Map<string, { at: number; data: RecResponseV4 }>();
-const FEED_TTL = 4 * 60_000;
+const FEED_TTL = 10 * 60_000;
+const DISK_TTL = 30 * 60_000;
+const DISK_PREFIX = "avren-rec-v4-";
+
+function readDiskFeed(key: string): RecResponseV4 | undefined {
+  try {
+    const raw = localStorage.getItem(DISK_PREFIX + key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { at?: number; data?: RecResponseV4 };
+    if (parsed?.at && parsed.data?.tracks?.length && Date.now() - parsed.at < DISK_TTL) {
+      feedMem.set(key, { at: parsed.at, data: parsed.data });
+      return parsed.data;
+    }
+  } catch { /* ignore */ }
+}
+
+function writeDiskFeed(key: string, data: RecResponseV4) {
+  try {
+    localStorage.setItem(DISK_PREFIX + key, JSON.stringify({ at: Date.now(), data }));
+  } catch { /* ignore quota */ }
+}
 
 export function clearRecEngineCache() {
   feedMem.clear();
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(DISK_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch { /* ignore */ }
 }
 
 function daypartInfo(): { label: string; query: string } {
@@ -176,7 +204,7 @@ export async function deviceRecFeed(params: {
   signal?: AbortSignal;
 }): Promise<RecResponseV4 | undefined> {
   if (!hasLocalMetaBridge()) return;
-  const limit = Math.min(36, Math.max(12, params.limit ?? 26));
+  const limit = Math.min(20, Math.max(8, params.limit ?? 15));
   const novelty = Math.max(0, Math.min(1, params.novelty ?? (params.mode === "discovery_station" ? 0.85 : 0.4)));
   const cacheKey = [
     params.mode,
@@ -186,24 +214,28 @@ export async function deviceRecFeed(params: {
   ].join("::");
   const hit = feedMem.get(cacheKey);
   if (hit && Date.now() - hit.at < FEED_TTL) return hit.data;
+  const disk = readDiskFeed(cacheKey);
+  if (disk) return disk;
 
   const dp = daypartInfo();
+  const fastSignal = params.signal
+    ? AbortSignal.any([params.signal, AbortSignal.timeout(3200)])
+    : AbortSignal.timeout(3200);
   const seedNorms = new Set(params.seedArtists.map((a) => normalizeText(a)).filter(Boolean));
   const mutedSet = new Set(params.mutedArtists.map((a) => normalizeText(a)).filter(Boolean));
   const excludeSet = new Set(params.excludeIds);
 
-  // Resolve up to 3 seed Saavn IDs in parallel
+  // Resolve up to 2 seed Saavn IDs in parallel (0ms if already in canonical cache).
   const seedIds = (await Promise.all(
-    params.seeds.slice(0, 3).map((s) => resolveSaavnIdForSeed(s, params.signal).catch(() => undefined)),
+    params.seeds.slice(0, 2).map((s) => resolveSaavnIdForSeed(s, fastSignal).catch(() => undefined)),
   )).filter((x): x is string => !!x);
 
   const leadArtist = params.seedArtists[0] || params.seeds[0]?.artist?.split(",")[0] || "";
 
-  // Fire ALL channels in parallel — ZERO YouTube blocking!
-  const [radioRes, recoRes, simRes, moodRes] = await Promise.allSettled([
-    webRadioTracks(seedIds, params.signal),
-    Promise.all(seedIds.slice(0, 2).map((id) => recoV1Tracks(id, params.signal))).then((a) => a.flat()),
-    leadArtist ? similarArtistTracks(leadArtist, params.signal) : Promise.resolve([] as ClientSaavnTrack[]),
+  // Fast parallel fetch: reco.getreco (~150ms) + WebRadio (~420ms) + optional mood query.
+  const [radioRes, recoRes, moodRes] = await Promise.allSettled([
+    webRadioTracks(seedIds, fastSignal),
+    seedIds[0] ? recoV1Tracks(seedIds[0], fastSignal) : Promise.resolve([] as ClientSaavnTrack[]),
     params.mode === "daypart" || params.mode === "style" || !seedIds.length
       ? saavnCall<{ results?: Parameters<typeof parseSaavnItem>[0][] }>({
           __call: "search.getResults",
@@ -212,14 +244,17 @@ export async function deviceRecFeed(params: {
           q: params.mode === "daypart" ? dp.query : params.preferredTags?.[0] || leadArtist || "trending india hits",
           p: "1",
           n: "14",
-        }, params.signal).then((r) => (r?.results ?? []).flatMap((x) => { const p = parseSaavnItem(x); return p ? [p] : []; }))
+        }, fastSignal).then((r) => (r?.results ?? []).flatMap((x) => { const p = parseSaavnItem(x); return p ? [p] : []; }))
       : Promise.resolve([] as ClientSaavnTrack[]),
   ]);
 
   const radio = radioRes.status === "fulfilled" ? radioRes.value : [];
   const reco = recoRes.status === "fulfilled" ? recoRes.value : [];
-  const sim = simRes.status === "fulfilled" ? simRes.value : [];
   const mood = moodRes.status === "fulfilled" ? moodRes.value : [];
+  // Only run the slower multi-hop similar-artist lookup if fast channels came back short.
+  const sim = (radio.length + reco.length + mood.length < 10 && leadArtist && !fastSignal.aborted)
+    ? await similarArtistTracks(leadArtist, fastSignal).catch(() => [] as ClientSaavnTrack[])
+    : [];
 
   if (!radio.length && !reco.length && !sim.length && !mood.length) return;
 
@@ -342,6 +377,7 @@ export async function deviceRecFeed(params: {
   if (out.length) {
     if (feedMem.size >= 24) feedMem.delete(feedMem.keys().next().value!);
     feedMem.set(cacheKey, { at: Date.now(), data: response });
+    writeDiskFeed(cacheKey, response);
   }
   return response;
 }

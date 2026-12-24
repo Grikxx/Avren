@@ -16,7 +16,8 @@ import {
   Shuffle, Share2, RefreshCw, ListChecks, Check, Pencil, Trash2, ListPlus, Copy, FileDown, ArrowLeft,
   Users,
 } from "lucide-react";
-import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
+import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type PlayOrigin, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
+import { buildRecentGroups } from "@/lib/history-groups";
 import { api, message } from "@/lib/api";
 import { getArtistNameHint, rememberArtistNameHint } from "@/lib/search-client";
 import { useStudio } from "@/lib/studio";
@@ -28,7 +29,7 @@ import { DownloadButton } from "./downloads";
 import { ShareButton } from "./social";
 import {PlaylistArt,CoverEditor,CoverImage} from "./artwork";
 import {ArtistLinks,Artists,FollowButton} from "./artists";
-import { SongList } from "./browse";
+import { Row, SongList } from "./browse";
 import { StationButton } from "./song-mixes";
 
 function byPin(a: Playlist, b: Playlist) {
@@ -51,14 +52,11 @@ export function Collection() {
   const [alphabetical, sort] = useState(false);
   const entry = library.playlists.find((p) => p.id === page);
   if (entry) return <TrackCollection entry={entry} saved />;
-  if (page === "history" || page === "liked")
+  if (page === "history") return <HistoryView />;
+  if (page === "liked")
     return (
       <TrackCollection
-        entry={
-          page === "liked"
-            ? { id: page, name: "Liked Songs", tracks: library.likes }
-            : { id: page, name: "History", tracks: library.history }
-        }
+        entry={{ id: page, name: "Liked Songs", tracks: library.likes }}
       />
     );
   if (/^(artist|album|ep|single|podcast)-/.test(page)) return <Release />;
@@ -268,6 +266,15 @@ function Release() {
   const type = releaseLabel[kind];
   const noun = kind==="ep" ? type : type.toLowerCase();
   const saved = library.playlists.find((p) => p.source === source);
+  const origin: PlayOrigin | undefined = !artist
+    ? {
+        id: saved ? saved.id : page,
+        name: saved ? saved.name : release.name,
+        kind: saved ? collectionKind(saved) : kind,
+        coverUrl: list[0]?.coverUrl,
+        source,
+      }
+    : undefined;
 
   async function save() {
     const id = "list-" + Date.now();
@@ -295,7 +302,7 @@ function Release() {
             {!!list[0] && (
               <button
                 className="primary"
-                onClick={() => music.play(list[0]!, list, false, false)}
+                onClick={() => music.play(list[0]!, list, false, false, undefined, origin)}
               >
                 <Play /> Play all
               </button>
@@ -374,6 +381,16 @@ function TrackCollection({
 }) {
   const { music, library, update, open, navigate, rowHeight } = useStudio();
   const kind = collectionKind(entry);
+  const origin: PlayOrigin | undefined =
+    entry.id !== "liked" && entry.id !== "history"
+      ? {
+          id: entry.id,
+          name: entry.name,
+          kind,
+          coverUrl: entry.tracks[0]?.coverUrl,
+          source: entry.source,
+        }
+      : undefined;
   const { filtered: list, tools, custom } = useFilter(entry.tracks);
   const duration=useMemo(()=>lengthLabel(entry.tracks.reduce((sum,t)=>sum+t.duration,0)),[entry.tracks]);
   const [selection, choose] = useState<string[] | null>(null);
@@ -418,7 +435,7 @@ function TrackCollection({
               <>
                 <button
                   className="primary"
-                  onClick={() => music.play(list[0]!, list, false, false)}
+                  onClick={() => music.play(list[0]!, list, false, false, undefined, origin)}
                 >
                   <Play fill="currentColor" />
                   Play all
@@ -431,6 +448,8 @@ function TrackCollection({
                       list,
                       false,
                       true,
+                      undefined,
+                      origin,
                     )
                   }
                 >
@@ -591,10 +610,132 @@ function TrackCollection({
                 </div>
               )}</ContinuousList>
           ) : (
-            <SongList list={list} numbered/>
+            <SongList list={list} numbered origin={origin}/>
           )}
           {!list.length && <p>No songs match this filter.</p>}
         </>
+      )}
+    </>
+  );
+}
+
+function HistoryView() {
+  const { music, library, update, navigate } = useStudio();
+  const items = useMemo(() => buildRecentGroups(library), [library]);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const total = library.history.length;
+  return (
+    <>
+      <div className="collection-head playlist-head">
+        <PlaylistArt entry={{ id: "history", name: "History", tracks: library.history }} size={1080} />
+        <div>
+          <small>{total} {total === 1 ? "song" : "songs"}</small>
+          <h1>History</h1>
+          <div className="collection-actions">
+            {library.history[0] && (
+              <>
+                <button
+                  className="primary"
+                  onClick={() => music.play(library.history[0]!, library.history, false, false)}
+                >
+                  <Play fill="currentColor" />
+                  Play all
+                </button>
+                <button
+                  title="Shuffle play"
+                  onClick={() =>
+                    music.play(
+                      library.history[Math.floor(Math.random() * library.history.length)]!,
+                      library.history,
+                      false,
+                      true,
+                    )
+                  }
+                >
+                  <Shuffle />
+                </button>
+              </>
+            )}
+            <DownloadButton tracks={library.history} />
+            <ShareButton item={{ kind: "playlist", title: "History", tracks: library.history }} />
+            <button className="text-btn" onClick={() => navigate("stats")}>Stats</button>
+            <button
+              className="text-btn"
+              onClick={() => {
+                if (confirm("Clear history and listening stats?"))
+                  update({ ...library, history: [], listens: [] });
+              }}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      </div>
+      {!items.length ? (
+        <div className="empty">
+          <ListMusic />
+          <p>Songs and playlists you play will appear here.</p>
+          <button className="primary" onClick={() => navigate("search")}>Find music</button>
+        </div>
+      ) : (
+        <div className="history-groups">
+          {items.map((item, idx) => {
+            if (item.type === "track") {
+              return <Row key={item.track.id} track={item.track} list={library.history} />;
+            }
+            const { origin, tracks: played, playlist } = item;
+            const label = origin.kind === "playlist" ? "Playlist" : releaseLabel[origin.kind];
+            const isOpen = expanded[origin.id] ?? idx < 3;
+            return (
+              <section key={origin.id} className="history-group">
+                <div className="history-group-head">
+                  <button className="history-group-open" onClick={() => navigate(origin.id)}>
+                    {playlist ? (
+                      <PlaylistArt entry={playlist} />
+                    ) : (
+                      <CoverImage url={origin.coverUrl || played[0]?.coverUrl || "/art/records.jpg"} />
+                    )}
+                    <span className="labels">
+                      <b>{origin.name}</b>
+                      <small>{label} · {played.length} {played.length === 1 ? "song" : "songs"} played</small>
+                    </span>
+                  </button>
+                  <button
+                    title={"Play " + origin.name}
+                    aria-label={"Play " + origin.name}
+                    onClick={() =>
+                      music.play(
+                        played[0]!,
+                        playlist?.tracks.length ? playlist.tracks : played,
+                        false,
+                        false,
+                        undefined,
+                        origin,
+                      )
+                    }
+                  >
+                    <Play size={16} fill="currentColor" />
+                  </button>
+                  <button
+                    className="history-toggle"
+                    aria-expanded={isOpen}
+                    aria-label={(isOpen ? "Collapse " : "Expand ") + origin.name}
+                    onClick={() => setExpanded((old) => ({ ...old, [origin.id]: !isOpen }))}
+                  >
+                    <ChevronRight size={17} />
+                  </button>
+                </div>
+                {isOpen && (
+                  <div className="history-group-songs">
+                    {played.map((t) => (
+                      <Row key={t.id} track={t} list={playlist?.tracks.length ? playlist.tracks : played} origin={origin} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
       )}
     </>
   );

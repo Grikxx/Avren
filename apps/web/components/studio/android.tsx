@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight, AudioLines, ChevronDown, ChevronRight,
-  CloudDownload, Ellipsis, Heart, History, Import, Sparkles,
+  CloudDownload, Ellipsis, Heart, History, Import,
   ListMusic, MessageCircle, MicVocal, MonitorSpeaker, Pause, Play, RefreshCw,
   Search, SkipBack, SkipForward, Users, X,
 } from "lucide-react";
 import { useStudio } from "@/lib/studio";
-import { isPlaylist, tracks, type Track } from "@/lib/catalog";
+import { isPlaylist, releaseLabel, tracks, type Track } from "@/lib/catalog";
+import { buildRecentGroups } from "@/lib/history-groups";
 import { isLocal } from "@/lib/local-audio";
 import { usePosition } from "@/lib/use-player";
-import { Artwork, PlaylistArt } from "./artwork";
+import { Artwork, CoverImage, PlaylistArt, RecordDisc } from "./artwork";
 import { ArtistLinks, Artists, PlayCount } from "./artists";
 import { Like, Row, Results } from "./browse";
 import { Timeline, Transport, Recovery } from "./player";
@@ -119,7 +120,7 @@ function MixRecord({ playing }: { playing: boolean }) {
 }
 
 function FeatureRail({ songs }: { songs: Track[] }) {
-  const { music, open, importPlaylist, user } = useStudio();
+  const { music, library, open, importPlaylist, user } = useStudio();
   const [index, select] = useState(0);
   const rail = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -133,29 +134,43 @@ function FeatureRail({ songs }: { songs: Track[] }) {
     for (const slide of el.children) observer.observe(slide);
     return () => observer.disconnect();
   }, []);
-  const playing = music.state.playing && music.state.suggestions;
+  const { track, playing } = music.state;
+  const last = track.id ? track : library.history[0] ?? songs[0];
+  const same = !!last && track.id === last.id;
+  const isPlaying = same && playing;
   const slides = [
     {
-      label: "Made for you", title: "Daily Mix", image: "", Icon: playing ? Pause : Play,
-      action: playing ? "Pause mix" : "Play mix", Badge: Sparkles,
-      text: [...new Set(songs.slice(0, 6).map(t => t.artist))].slice(0, 2).join(", "),
-      run: () => playing ? music.toggle() : music.play(songs[0]!, songs, true, false),
+      label: same && playing ? "Now playing" : library.history[0] || track.id ? "Last played" : "Your music",
+      title: last?.title || "Your music",
+      image: "",
+      track: last,
+      Icon: isPlaying ? Pause : Play,
+      action: isPlaying ? "Pause" : same ? "Resume" : "Play",
+      ariaLabel: last ? (isPlaying ? "Pause " : "Play ") + last.title : "Play music",
+      Badge: AudioLines,
+      text: last?.artist || "Start listening",
+      run: () => last && (same ? music.toggle() : music.play(last, library.history.length ? library.history : songs)),
     },
     {
-      label: "Avren Jam", title: "Listen together", image: "concert", Icon: Users, action: "Open Jam", Badge: AudioLines,
+      label: "Avren Jam", title: "Listen together", image: "concert", track: undefined, Icon: Users, action: "Open Jam",
+      ariaLabel: "Listen together", Badge: AudioLines,
       text: "Share a live queue with friends", run: () => open(user ? "jam" : "account"),
     },
     {
-      label: "Your library", title: "Bring your music", image: "records", Icon: Import, action: "Import", Badge: AudioLines,
+      label: "Your library", title: "Bring your music", image: "records", track: undefined, Icon: Import, action: "Import",
+      ariaLabel: "Bring your music", Badge: AudioLines,
       text: "Import a playlist or album", run: () => importPlaylist(),
     },
   ];
   return <section className="phone-feature" aria-label="Highlights">
     <div className="phone-highlights" ref={rail}>
-      {slides.map(({ label, title, text, Icon, image, run, action, Badge }, i) =>
-        <button key={label} onClick={run} data-current={index === i} aria-label={i ? title : (playing ? "Pause" : "Play") + " daily mix"}>
+      {slides.map(({ label, title, text, Icon, image, track: hero, run, action, ariaLabel, Badge }, i) =>
+        <button key={i} className={hero ? "phone-hero-song" : undefined} onClick={run} data-current={index === i} aria-label={ariaLabel}>
           {image ? <img src={"/art/" + image + ".jpg"} alt="" decoding="async" fetchPriority="low"/> :
-            <MixRecord playing={playing}/>}
+            hero ? <span className="phone-hero-record" data-playing={isPlaying} aria-hidden="true">
+              <RecordDisc track={hero}/>
+              <Artwork track={hero} className="record-cover" size={512}/>
+            </span> : null}
           <span className="phone-caption"><Badge/>{label}</span>
           <strong>{title}</strong>
           <small>{text}</small>
@@ -163,7 +178,7 @@ function FeatureRail({ songs }: { songs: Track[] }) {
         </button>)}
     </div>
     <div className="phone-pages" aria-hidden="true">
-      {slides.map(({ label }) => <i key={label}/>)}
+      {slides.map((_, i) => <i key={i}/>)}
       <i className="selected" style={{transform:"translateX(" + index * 100 + "%)"}}/>
     </div>
   </section>;
@@ -177,6 +192,7 @@ function SectionLink({ title, to }: { title: string; to: string }) {
 export function AndroidHome({ daily }: { daily: Track[] }) {
   const { music, library, design, account, navigate } = useStudio();
   const recent = library.history.length > 0 && design.recent !== "Hidden";
+  const recentItems = useMemo(() => buildRecentGroups(library), [library]);
   const songs = daily.length ? daily : tracks;
   const shelf = recent ? library.history : songs;
   const lists = library.playlists.filter(isPlaylist).sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
@@ -193,8 +209,46 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
       </button>)}
     </div>}
     <SectionLink title={recent ? "Recently played" : "Picked for you"} to={recent ? "history" : "suggestions"}/>
-    {recent && design.recent === "Rows" ? shelf.slice(0, 4).map(track =>
-      <Row key={track.id} track={track} list={shelf}/>) : (
+    {recent && design.recent === "Rows" ? recentItems.slice(0, 4).map(item =>
+      item.type === "collection" ? (
+        <button key={item.origin.id} className="recent-collection-row" onClick={() => navigate(item.origin.id)}>
+          <span className="recent-collection-art">
+            {item.playlist ? <PlaylistArt entry={item.playlist}/> : <CoverImage url={item.origin.coverUrl || item.tracks[0]?.coverUrl || "/art/records.jpg"}/>}
+          </span>
+          <span className="labels">
+            <b>{item.origin.name}</b>
+            <small>{item.origin.kind === "playlist" ? "Playlist" : releaseLabel[item.origin.kind]} · {item.tracks.length} played</small>
+          </span>
+          <ChevronRight size={16}/>
+        </button>
+      ) : (
+        <Row key={item.track.id} track={item.track} list={shelf}/>
+      )
+    ) : recent ? (
+      <div className="phone-shelf">
+        {recentItems.slice(0, 12).map(item => {
+          if (item.type === "collection") {
+            const label = item.origin.kind === "playlist" ? "Playlist" : releaseLabel[item.origin.kind];
+            return <button key={item.origin.id} onClick={() => navigate(item.origin.id)} aria-label={item.origin.name}>
+              <span className="phone-cover">
+                {item.playlist ? <PlaylistArt entry={item.playlist} size={512}/> : <CoverImage url={item.origin.coverUrl || item.tracks[0]?.coverUrl || "/art/records.jpg"} size={512}/>}
+              </span>
+              <b>{item.origin.name}</b><small>{label} · {item.tracks.length} played</small>
+            </button>;
+          }
+          const track = item.track;
+          const active = music.state.track.id === track.id;
+          return <button key={track.id} onClick={() => active ? music.toggle() : music.play(track, shelf)}
+            aria-label={(active && music.state.playing ? "Pause " : "Play ") + track.title}>
+            <span className="phone-cover">
+              <Artwork track={track} size={512}/>
+              {active && music.state.playing && <Signal/>}
+            </span>
+            <b className={active ? "accent" : ""}>{track.title}</b><small>{track.artist}</small>
+          </button>;
+        })}
+      </div>
+    ) : (
       <div className="phone-shelf">
         {shelf.slice(0, 12).map(track => {
           const active = music.state.track.id === track.id;
@@ -227,10 +281,42 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
 
 function MiniProgress() {
   const { music } = useStudio();
-  const position = usePosition(music);
-  return <span className="mini-progress">
-    <i style={{ transform: "scaleX(" + Math.min(position / (music.state.track.duration || 1), 1) + ")" }}/>
-  </span>;
+  const elapsed = usePosition(music);
+  const [scrub, setScrub] = useState<number>();
+  const duration = music.state.track.duration || 0;
+  const position = scrub ?? elapsed;
+  const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
+  return (
+    <div
+      className="mini-progress"
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <i style={{ transform: "scaleX(" + ratio + ")" }} />
+      <input
+        className="mini-seek"
+        type="range"
+        aria-label="Mini player seek"
+        min={0}
+        max={duration || 1}
+        step="0.1"
+        disabled={!duration}
+        value={Math.min(position, duration || 1)}
+        onChange={(e) => {
+          const val = +e.target.value;
+          if (e.target.matches(":active")) setScrub(val);
+          else music.apply({ position: val });
+        }}
+        onPointerUp={(e) => {
+          music.apply({ position: +e.currentTarget.value });
+          setScrub(undefined);
+        }}
+        onPointerCancel={() => setScrub(undefined)}
+      />
+    </div>
+  );
 }
 
 function MiniPlayer() {
@@ -238,8 +324,8 @@ function MiniPlayer() {
   const { playing, track, queue } = music.state;
   const swipe = useSwipe({
     up: () => music.expand(true),
-    left: queue.length > 1 ? () => music.step(1) : undefined,
-    right: () => music.step(-1),
+    left: () => music.dismiss(),
+    right: () => music.dismiss(),
   });
   return <footer className="phone-mini" {...swipe} inert={music.expanded}>
     <Artwork className="phone-ambient" track={track}/>

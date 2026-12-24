@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useState, useEffect, useRef, useSyncExternalStore } from "react";
-import type { ArtistCredit, Library, Listen, Track } from "./catalog";
+import type { ArtistCredit, Library, Listen, PlayOrigin, Track } from "./catalog";
 import { buildMix, extendStation, stationCandidates, type MixRequest } from "./mixes";
 import { readRecord, writeRecord } from "./storage";
 import { trackCoverUrl } from "./cover";
@@ -128,7 +128,7 @@ type Options = {
   fileOwner: string;
   ready: boolean;
   incognito: boolean;
-  remember: (track: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback">) => void;
+  remember: (track: Track, data: Pick<Listen, "seconds" | "source" | "jam" | "feedback" | "origin">) => void;
   notify: (s: string) => void;
   findMusic: () => void;
   receive: (event: string, data: unknown) => void;
@@ -198,6 +198,7 @@ export function usePlayer({
   const [problem, setProblem] = useState("");
   const [mixPending, setMixPending] = useState("");
   const mixing = useRef<AbortController | null>(null);
+  const activeOrigin = useRef<PlayOrigin | undefined>(undefined);
   const elapsed = useRef(0);
   const measuredAt = useRef(0);
   const lastSave = useRef(0);
@@ -581,8 +582,10 @@ export function usePlayer({
     isSuggestion = false,
     mix = state.shuffle,
     context?: MixRequest,
+    origin?: PlayOrigin,
   ) {
     cancelMix();
+    activeOrigin.current = origin ?? (list === state.queue ? activeOrigin.current : undefined);
     let items = uniqueTracks(list);
     if (!items.some((i) => i.id === t.id)) items = [t, ...items];
     apply({
@@ -801,6 +804,7 @@ export function usePlayer({
         seconds: 0,
         jam: !!together.current.session,
         source: old.station ? "station" : old.mix ?? (old.suggestions ? "suggestions" : "queue"),
+        ...(activeOrigin.current ? { origin: activeOrigin.current } : {}),
       });
     }
     const now = performance.now();
@@ -1225,6 +1229,20 @@ export function usePlayer({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  function dismiss() {
+    cancelMix();
+    flushTime();
+    activeOrigin.current = undefined;
+    engine.current?.stop();
+    setBuffering(false);
+    setProblem("");
+    expand(false);
+    if (ready && owner.current === fileOwner && !incognito) {
+      try { localStorage.removeItem("avren-queue-" + fileOwner); } catch { /* ignore */ }
+    }
+    if (nativeSession()) publishSession(null);
+    commit({ ...initial, volume: current.current.volume, speed: current.current.speed });
+  }
   return {
     clock,
     engine,
@@ -1241,6 +1259,7 @@ export function usePlayer({
     play,
     toggle,
     step,
+    dismiss,
     enqueue,
     addMany,
     problem,

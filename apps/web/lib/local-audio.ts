@@ -64,6 +64,7 @@ class Deck {
   pending = false;
   private stored = false;
   private loadId = 0;
+  private pendingSeek?: number;
   private energy = 0;
   private readings = 0;
   private samples = new Float32Array(2048);
@@ -84,6 +85,7 @@ class Deck {
     this.abort.abort();
     this.abort = new AbortController();
     this.cached = this.stored = this.pending = false;
+    this.pendingSeek = undefined;
     this.id = "";
     this.track = undefined;
     this.audio.pause();
@@ -98,6 +100,34 @@ class Deck {
     this.level.gain.value = 1;
     this.fade.gain.cancelScheduledValues(0);
     this.fade.gain.value = 1;
+  }
+  releaseBlob() {
+    if (this.url) {
+      URL.revokeObjectURL(this.url);
+      this.url = "";
+    }
+    this.cached = false;
+  }
+  // Never assign currentTime before HAVE_METADATA: WebView/Chromium can drop
+  // the seek to 0 or leave the element stalled waiting on an unready stream.
+  seekTo(position: number) {
+    const a = this.audio;
+    if (!Number.isFinite(position)) return;
+    const raw = Math.max(0, position);
+    if (a.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      this.pendingSeek = undefined;
+      const limit = Number.isFinite(a.duration) && a.duration > 0 ? Math.max(0, a.duration - 0.15) : raw;
+      const target = Math.min(raw, limit);
+      if (Math.abs(a.currentTime - target) > 0.05) a.currentTime = target;
+    } else {
+      this.pendingSeek = raw;
+    }
+  }
+  applyPendingSeek() {
+    if (this.pendingSeek === undefined) return;
+    const target = this.pendingSeek;
+    this.pendingSeek = undefined;
+    this.seekTo(target);
   }
   async load(
     t: Track,
@@ -310,8 +340,9 @@ export class AudioEngine {
   private fading = false;
   private transition = 0;
   private wanted = false;
-  private alt = false;
+  private recoveryStep = 0;
   private lastPosition = 0;
+  private lastRecoveryAt = 0;
   private owner = "";
   private watchdog?: number;
   get audio() {
@@ -340,6 +371,10 @@ export class AudioEngine {
       const a = deck.audio;
       const current = () =>
         deck === this.active && !!deck.id && a.hasAttribute("src");
+      a.onloadedmetadata = () => {
+        if (!current()) return;
+        deck.applyPendingSeek();
+      };
       a.ontimeupdate = () => {
         if (
           !current() ||
@@ -350,6 +385,10 @@ export class AudioEngine {
         )
           return;
         if (!a.paused) {
+          if (this.watchdog !== undefined && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
+            this.waiting(false);
+          if (this.recoveryStep && Math.abs(a.currentTime - this.lastPosition) > 0.25 && Date.now() - this.lastRecoveryAt > 1500)
+            this.recoveryStep = 0;
           this.quiet = deck.measure(this.sound.normalize, this.sound.skip)
             ? this.quiet + 1
             : 0;
@@ -363,8 +402,38 @@ export class AudioEngine {
         if (current() && a.ended && this.wanted) this.onEnd();
         else if (deck === this.spare && this.fading) this.endFade();
       };
+      a.onseeking = () => {
+        if (current() && this.wanted && !a.paused) this.waiting(true);
+      };
+      a.onseeked = () => {
+        if (!current()) return;
+        if (this.wanted && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(false);
+        // Chromium/WebView can leave the element paused after an unbuffered seek.
+        if (this.wanted && a.paused && !a.ended && !a.error) {
+          const token = this.generation;
+          void a.play().catch(() => {
+            if (token === this.generation && a.error) this.recover();
+          });
+        }
+      };
+      a.oncanplay = () => {
+        if (!current()) return;
+        deck.applyPendingSeek();
+        if (this.wanted && !a.seeking && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
+          this.waiting(false);
+        if (this.wanted && a.paused && !a.ended && !a.error) {
+          const token = this.generation;
+          void a.play().catch(() => {
+            if (token === this.generation && a.error) this.recover();
+          });
+        }
+      };
       a.onwaiting = () => {
-        if (current() && !a.paused) this.waiting(true);
+        if (current() && this.wanted && !a.paused) this.waiting(true);
+      };
+      a.onstalled = () => {
+        if (current() && this.wanted && !a.paused && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+          this.waiting(true);
       };
       a.onplaying = () => {
         if (current()) this.waiting(false);
@@ -383,13 +452,13 @@ export class AudioEngine {
       this.watchdog = undefined;
     } else if (this.watchdog === undefined) {
       this.watchdog = window.setTimeout(() => {
-        if (!this.alt && this.wanted && this.active.id && !this.active.id.startsWith("file:") && this.sound.quality !== "flac") {
+        if (this.wanted && this.active.id && !this.active.id.startsWith("file:") && this.sound.quality !== "flac") {
           this.recover();
         } else {
           this.stop();
           this.onError();
         }
-      }, 18000);
+      }, 9000);
     }
     this.buffering(value);
   }
@@ -398,34 +467,49 @@ export class AudioEngine {
     if (!deck.id) return;
     this.generation++;
     this.endFade();
+    const id = deck.id;
+    const isSynthetic = /^(?:sv|au|dz|lc|ar)_/.test(id);
+    const maxSteps = isSynthetic ? 1 : 2;
     if (
       this.wanted &&
-      !deck.id.startsWith("file:") &&
-      !this.alt &&
+      !id.startsWith("file:") &&
+      this.recoveryStep < maxSteps &&
       this.sound.quality !== "flac"
     ) {
-      // Reload from a new byte range and force a fresh stream URL lookup.
-      // An expired Google CDN link or container glitch recovers without restarting the queue.
-      const id = deck.id;
-      const position = deck.audio.currentTime || this.lastPosition;
+      // Step 1: reconnect on a fresh byte range / refreshed URL with the SAME
+      // source so seeks recover cleanly for JioSaavn and synthetic IDs too.
+      // Step 2 (non-synthetic only): fall back to the alternate container/source.
+      const step = ++this.recoveryStep;
+      this.lastRecoveryAt = Date.now();
+      const position = deck.audio.seeking ? this.lastPosition : (deck.audio.currentTime || this.lastPosition);
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
-      this.alt = true;
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
       this.waiting(true);
-      deck.format =
-        webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
-      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true, {
-        title: deck.track?.title,
-        artist: deck.track?.artist,
-        duration: deck.track?.duration,
-        skipSource: "saavn",
-      });
-      if (position > 0) deck.audio.currentTime = position;
+      deck.releaseBlob();
+      if (step === 1) {
+        const format = deck.format === "auto" ? automatic() : deck.format;
+        deck.audio.src = audioURL(id, format, true, {
+          title: deck.track?.title,
+          artist: deck.track?.artist,
+          duration: deck.track?.duration,
+        });
+      } else {
+        deck.format =
+          webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
+        deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true, {
+          title: deck.track?.title,
+          artist: deck.track?.artist,
+          duration: deck.track?.duration,
+          skipSource: "saavn",
+        });
+      }
+      if (position > 0) deck.seekTo(position);
       deck.audio.playbackRate = this.speed;
+      deck.audio.load();
       const token = this.generation;
       void deck.audio.play().catch(() => {
-        if (token === this.generation) this.recover();
+        if (token === this.generation && deck.audio.error) this.recover();
       });
     } else {
       this.stop();
@@ -634,7 +718,7 @@ export class AudioEngine {
       this.cancelLookahead();
       this.upgraded = false;
       this.quiet = 0;
-      this.alt = false;
+      this.recoveryStep = 0;
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
       this.waiting(state.playing);
@@ -669,8 +753,9 @@ export class AudioEngine {
     audio.volume = state.volume / 100;
     this.speed = audio.playbackRate = state.speed;
     if (change.position !== undefined || changed) {
+      if (!changed) this.recoveryStep = 0;
       this.lastPosition = state.position;
-      if (audio.currentTime !== state.position) audio.currentTime = state.position;
+      this.active.seekTo(state.position);
     }
     if (!state.playing) {
       audio.pause();

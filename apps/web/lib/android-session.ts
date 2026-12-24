@@ -1,4 +1,5 @@
 import type { Playback } from "./use-player";
+import { trackCoverUrl } from "./cover";
 
 let revision = 0;
 export function nativeSession() {
@@ -9,11 +10,13 @@ export function nativeSession() {
 // is exposed to the page, and track metadata stays out of URLs and server logs.
 export function publishSession(state: Playback | null) {
   if (!nativeSession()) return;
+  const coverUrl = state?.track.id ? trackCoverUrl(state.track, 512) : "";
   const info = {
     revision: ++revision,
     id: state?.track.id ?? "",
     title: state?.track.title.slice(0, 180),
     artist: state?.track.artist.slice(0, 180),
+    coverUrl: coverUrl.startsWith("https://") ? coverUrl.slice(0, 512) : "",
     duration: state?.track.duration,
     position: state?.position,
     speed: state?.speed,

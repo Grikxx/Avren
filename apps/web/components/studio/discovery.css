@@ -9,7 +9,7 @@
 .mix-tabs svg {width:16px;height:16px}
 .mix-tabs button[aria-pressed=true] {background:var(--surface);color:var(--text);box-shadow:0 2px 8px #0002,inset 0 0 0 1px var(--line)}
 .mix-tabs button[aria-pressed=true] svg,.mix-tabs button:hover {color:var(--accent)}
-.mix-feature {display:grid;gap:clamp(14px,1.8cqw,26px);grid-template-columns:minmax(0,2.15fr) minmax(240px,1fr)}
+.mix-feature {display:grid;gap:clamp(14px,1.8cqw,26px);grid-template-columns:minmax(0,1fr)}
 .mix-stage {
   position:relative;isolation:isolate;display:flex;align-items:center;overflow:hidden;color:white;
   min-height:clamp(254px,24cqw,336px);border-radius:var(--corner,22px);

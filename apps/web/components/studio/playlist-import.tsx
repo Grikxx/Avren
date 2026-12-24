@@ -293,6 +293,10 @@ export function PlaylistImport() {
       ...existing,
       id: existing?.id ?? "list-" + Date.now(),
       name: preview.name.trim(),
+      cover:
+        preview.cover && /^https:\/\/(?:i\.scdn\.co|image-cdn-(?:ak|fa)\.spotifycdn\.com)\/[\w.~%=&?+/-]+$/.test(preview.cover)
+          ? preview.cover
+          : existing?.cover,
       source: preview.source || undefined,
       kind: preview.kind ?? existing?.kind,
       tracks,

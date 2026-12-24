@@ -19,7 +19,7 @@
 }
 .android.theater main {display:block}
 .android main {overflow-x:hidden;overscroll-behavior:none;scrollbar-width:none}
-.avren.android .page {max-width:880px;padding-bottom:26px;animation:none}
+.avren.android .page {max-width:880px;padding-bottom:26px;animation:none;will-change:transform}
 .android .page:not([data-view=home],[data-view=search]) {padding-top:6px}
 .android .page h2:not(.mix-copy h2) {font-size:21px;letter-spacing:-.045em}
 .android button {touch-action:manipulation}
@@ -77,7 +77,7 @@
 .phone-tabs svg {width:23px;height:23px;stroke-width:1.9;fill:none}
 .phone-tabs [aria-current] {color:var(--accent);font-weight:720}
 .phone-tabs [aria-current] svg {fill:currentColor}
-.phone-cursor {position:absolute;left:0;top:0;width:25%;height:100%;pointer-events:none;z-index:-1}
+.phone-cursor {position:absolute;left:0;top:0;width:25%;height:100%;pointer-events:none;z-index:-1;will-change:transform}
 .phone-cursor:before,.phone-cursor:after {content:"";position:absolute;top:-1px;left:50%;translate:-50% 0}
 .phone-cursor:before {width:100%;height:100%;background:radial-gradient(ellipse at top,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%)}
 .phone-cursor:after {background:var(--accent);width:34px;height:3px;border-radius:0 0 6px 6px}
@@ -157,6 +157,23 @@
 .phone-disc i:last-child {top:15%;left:18%;width:7%}
 .phone-disc:after {inset:47.8%;background:#151217;box-shadow:0 0 0 1px #fff9,0 0 0 5px #170e1e47}
 .phone-highlights .phone-disc {width:min(57%,340px);right:max(-14%,-80px);top:50%;translate:0 -50%;z-index:-1}
+.phone-hero-song strong,.phone-hero-song small {max-width:56%}
+.phone-hero-song strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:clamp(24px,8cqw,44px)}
+.phone-hero-record {
+  position:absolute;right:max(4%,14px);top:50%;transform:translate3d(0,-50%,0);
+  width:clamp(108px,36cqw,182px);aspect-ratio:1;z-index:-1;pointer-events:none;will-change:transform
+}
+.phone-hero-record .platter {
+  position:absolute;top:0;bottom:0;left:14%;right:-14%;border-radius:50%;
+  animation:phone-spin 12s linear infinite paused
+}
+.android.motion:not(.theater):not(:has(dialog[open])) .phone-highlights [data-current=true] .phone-hero-record[data-playing=true] .platter {
+  animation-play-state:running
+}
+.phone-hero-record .record-cover {
+  position:absolute;inset:8%;width:84%;height:84%;object-fit:cover;border-radius:14px;
+  transform:translateX(-14%) rotate(-3deg);box-shadow:0 12px 26px #0007,0 0 0 1px #fff3
+}
 .phone-quick {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px -2% 0}
 .phone-quick button {flex-direction:column;gap:8px;font-size:12px;font-weight:560;letter-spacing:-.025em;white-space:nowrap}
 .phone-quick span {
@@ -193,12 +210,13 @@
    scrolling nor transport progress animates a filter or samples pixels. */
 .phone-ambient {
   position:absolute;width:40px;height:40px;top:25%;left:50%;pointer-events:none;
-  transform:translate(-50%,-50%) scale(18);filter:blur(7px) saturate(1.4);opacity:.48;z-index:-2
+  transform:translate3d(-50%,-50%,0) scale(18);filter:blur(7px) saturate(1.4);opacity:.48;z-index:-2;
+  will-change:transform;contain:strict
 }
 .phone-mini {
   order:2;position:relative;flex:none;isolation:isolate;overflow:hidden;
   height:66px;width:min(calc(100% - 22px),840px);margin:5px auto 7px;padding:0 5px 0 9px;
-  border-radius:20px;background:var(--surface);touch-action:none
+  border-radius:20px;background:var(--surface);touch-action:none;will-change:transform
 }
 .phone-mini:after,.phone-full:before {content:"";position:absolute;inset:0;pointer-events:none;z-index:-1}
 .phone-mini:after {
@@ -213,11 +231,16 @@
 .mini-open span {min-width:0}
 .mini-open b {font-size:14px;letter-spacing:-.025em;font-weight:680;margin-bottom:3px}
 .mini-open small {color:var(--sub)}
-.mini-progress {position:absolute;bottom:0;left:15px;right:15px;height:3px;background:var(--lift);overflow:hidden}
-.mini-progress i {display:block;height:100%;background:var(--accent);transform-origin:left}
+.mini-progress {position:absolute;bottom:0;left:12px;right:12px;height:4px;background:var(--lift);overflow:visible;z-index:3}
+.mini-progress i {display:block;height:100%;background:var(--accent);transform-origin:left;border-radius:99px;pointer-events:none}
+.mini-seek {
+  position:absolute;left:0;right:0;bottom:-4px;width:100%;height:20px;margin:0;
+  opacity:0;cursor:pointer;touch-action:none;-webkit-appearance:none;appearance:none;background:transparent
+}
 .phone-full {
   position:absolute;inset:0;z-index:20;isolation:isolate;overflow:hidden;overscroll-behavior:none;outline:none;
-  display:flex;flex-direction:column;align-items:center;padding:0 max(6vw,20px) 14px;background:var(--bg)
+  display:flex;flex-direction:column;align-items:center;padding:0 max(6vw,20px) 14px;background:var(--bg);
+  will-change:transform;contain:layout paint
 }
 .phone-full:before {background:linear-gradient(transparent,var(--bg) 74%),linear-gradient(180deg,#0003,transparent 26%)}
 .phone-full[data-closing] {pointer-events:none}
@@ -388,7 +411,7 @@
 .android .toast {bottom:145px;z-index:25}
 .android:not(:has(.phone-mini)) .toast {bottom:80px}
 .android>.recovery {position:absolute;inset:auto 12px 145px;transform:none;width:auto;max-width:550px;margin:auto;z-index:26;background:var(--surface)}
-.avren.android dialog:not(.lyrics-dialog) {margin:auto auto 0;max-width:min(100%,560px);width:100%;border:0;border-radius:26px 26px 0 0;background:var(--surface);backdrop-filter:none}
+.avren.android dialog:not(.lyrics-dialog) {margin:auto auto 0;max-width:min(100%,560px);width:100%;border:0;border-radius:26px 26px 0 0;background:var(--surface);backdrop-filter:none;box-shadow:0 -8px 28px #0005;will-change:transform;contain:layout paint}
 .android dialog:not(.lyrics-dialog) .panel {padding:8px var(--pad) 24px;max-height:calc(94dvh - 32px);overscroll-behavior:contain}
 .android dialog:not(.lyrics-dialog)::backdrop {background:#030206a8;backdrop-filter:none}
 .android dialog>.dismiss {top:31px;right:14px;width:38px;height:38px}
@@ -417,9 +440,9 @@
 
 
 /* Motion stays local to the control, cover or viewport that changed. */
-@keyframes phone-expand {from {transform:translateY(72%);opacity:.7}}
-@keyframes phone-arrive {from {transform:translateY(12px) scale(.97);opacity:0}}
-@keyframes phone-sleeve {from {transform:translateX(12%) rotate(7deg) scale(.92);opacity:.35}}
+@keyframes phone-expand {from {transform:translate3d(0,100%,0)} to {transform:translate3d(0,0,0)}}
+@keyframes phone-arrive {from {transform:translate3d(0,12px,0) scale(.97);opacity:0}}
+@keyframes phone-sleeve {from {transform:translate3d(8%,0,0) scale(.95);opacity:.6}}
 @keyframes phone-press {from {transform:scale(.58)} 65% {transform:scale(1.14)}}
 @keyframes phone-compass {from {transform:rotate(-145deg)}}
 @keyframes phone-lean {from {rotate:-24deg} 64% {rotate:9deg}}
@@ -432,15 +455,15 @@
 @keyframes phone-like {0% {transform:scale(.45) rotate(-18deg)} 50% {transform:scale(1.32) rotate(6deg)}}
 @keyframes phone-burst {from {transform:scale(.35);opacity:1} to {transform:scale(1.2);opacity:0}}
 .android.motion .phone-lookup {animation:phone-search .22s var(--ease)}
-.android.motion .phone-full {animation:phone-expand .34s var(--ease)}
-.android.motion .phone-deck {animation:phone-sleeve .4s var(--ease)}
-.android.motion .phone-deck :is(.phone-jacket,.phone-disc) {transition:transform .52s var(--ease)}
-.android.motion .phone-actions button,.android.motion .mini-open span,.android.motion .phone-song>div,
-.android.motion .phone-mini {animation:phone-arrive .32s var(--ease) backwards}
-.android.motion :is(.phone-actions,.phone-quick) button:nth-child(2) {animation-delay:40ms}
-.android.motion :is(.phone-actions,.phone-quick) button:nth-child(3) {animation-delay:80ms}
-.android.motion :is(.phone-actions,.phone-quick) button:nth-child(4) {animation-delay:120ms}
-.android.motion .phone-cursor {transition:transform .36s var(--ease),opacity .18s}
+.android.motion .phone-full {animation:phone-expand .28s cubic-bezier(.22,1,.36,1)}
+.android.motion .phone-deck {animation:phone-sleeve .28s cubic-bezier(.22,1,.36,1)}
+.android.motion .phone-deck :is(.phone-jacket,.phone-disc) {transition:transform .42s cubic-bezier(.22,1,.36,1)}
+.android.motion .mini-open span,.android.motion .phone-mini {animation:phone-arrive .26s cubic-bezier(.22,1,.36,1) backwards}
+.android.motion .phone-quick button {animation:phone-arrive .26s cubic-bezier(.22,1,.36,1) backwards}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(2) {animation-delay:30ms}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(3) {animation-delay:60ms}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(4) {animation-delay:90ms}
+.android.motion .phone-cursor {transition:transform .26s cubic-bezier(.22,1,.36,1),opacity .18s}
 .android.motion .phone-pages .selected {transition:transform .32s var(--ease)}
 .android.motion .phone-tabs [aria-current] svg,.android.motion .phone-actions button:active svg,
 .android.motion :is(.mini-toggle,.transport .play) svg:not(.buffering),
@@ -466,9 +489,9 @@
 .android.motion .phone-song [aria-pressed=true] svg {animation:phone-like .4s var(--ease)}
 .android.motion .phone-song [aria-pressed=true]:after {content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:phone-burst .45s var(--ease) both}
 .android.motion .mini-progress i {transition:transform .24s linear}
-.android.motion :is(.phone-mini,.phone-full,.phone-art,dialog:not(.lyrics-dialog)):not([data-dragging],[data-closing]) {transition:translate .29s var(--ease)}
+.android.motion :is(.phone-mini,.phone-full,.phone-art,dialog:not(.lyrics-dialog)):not([data-dragging],[data-closing]) {transition:transform .24s cubic-bezier(.22,1,.36,1)}
 .android.motion .phone-mini:has([aria-busy=true]) .mini-progress:after {content:"";position:absolute;inset:0 70% 0 0;background:var(--accent);animation:phone-wait 1.15s ease-in-out infinite}
-.android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .29s var(--ease)}
+.android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .24s cubic-bezier(.22,1,.36,1)}
 .android.motion dialog.lyrics-dialog[open] {animation:phone-arrive .23s var(--ease)}
 .android.still *,.android.still *:before,.android.still *:after,.android.still dialog::backdrop {transition:none!important;animation:none!important}
 
