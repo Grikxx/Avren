@@ -8,6 +8,8 @@ import {
   retain,
   type Quality,
 } from "./audio-cache";
+import { clientSyntheticId } from "./device-meta";
+import { canonicalKey } from "./canonical";
 import { equalPowerCurve } from "./taste-brain";
 import type { Track } from "./catalog";
 import type { Playback } from "./use-player";
@@ -120,6 +122,20 @@ class Deck {
         if (!item) throw new Error("Missing file");
         this.audio.src = this.url = URL.createObjectURL(item.file);
         return;
+      }
+      if (t.id.startsWith("lc_")) {
+        const index = localIndex?.owner === owner && localIndex.ids.has(t.id)
+          ? localIndex : await indexLocalTracks(owner).catch(() => undefined);
+        const fileId = index?.ids.get(t.id);
+        const item = fileId && await files(owner, "get", fileId).catch(() => undefined);
+        if (signal.aborted) return;
+        if (item) {
+          this.cached = true;
+          this.audio.src = this.url = URL.createObjectURL(item.file);
+          return;
+        }
+        // A synced playlist can be opened on a device without this file.
+        // Continue with the standard metadata resolver there.
       }
       const copy = await cachedAudio(
         owner,
@@ -734,4 +750,21 @@ export function files(
       };
     };
   });
+}
+
+// Playlist IDs must be portable. Keep filenames, file handles and embedded
+// artwork in this device's per-owner store, out of the library sync payload.
+let localIndex: { owner: string; ids: Map<string, string> } | undefined;
+export async function indexLocalTracks(owner: string) {
+  const ids = new Map<string, string>();
+  const tracks = (await files(owner, "all")).map(({ track }) => {
+    const id = clientSyntheticId("lc", canonicalKey(track.title, track.artist) + "|" + track.duration);
+    ids.set(id, track.id);
+    return {
+      id, title: track.title.slice(0, 200), artist: track.artist.slice(0, 120),
+      duration: track.duration, album: track.album?.slice(0, 200), coverUrl: "/art/records.jpg",
+    };
+  });
+  localIndex = { owner, ids };
+  return { ...localIndex, tracks };
 }

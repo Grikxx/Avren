@@ -1,55 +1,88 @@
-/* Only the bundled Android client gets this shell. MainActivity has already
-   inset the WebView for the status bar, cutout, gesture area and keyboard. */
+/* Only the bundled Android WebView uses this shell. MainActivity consumes
+   system insets, cutouts and the keyboard before laying out the viewport. */
 .avren.android:not(.signin) {
   --pad:clamp(16px,5vw,30px);
-  --ease:cubic-bezier(.22,.74,.16,1);
+  --ease:cubic-bezier(.18,.8,.2,1);
+  --spring:cubic-bezier(.23,1.45,.34,1);
+  --header:70px;
+  --nav:68px;
   display:flex;flex-direction:column;position:relative;isolation:isolate;
   -webkit-user-select:none;user-select:none;overscroll-behavior:none;
 }
-.android.Midnight {--bg:#0d0d10;--bar:#151518;--surface:#202026;--muted:#aaa9b3;--accent:#ff536f}
-.android .workspace {order:1;min-height:0;flex:1;background:none;position:relative}
+.android.Midnight {
+  --bg:#0d0d10;--bar:#141418;--surface:#202026;--muted:#acacb7;
+  --soft:#ffffff0e;--lift:#ffffff1a;--line:#ffffff12;--accent:#ff667b;--tint:#38202a
+}
+.android .workspace {order:1;min-height:0;flex:1;position:relative;background:none}
+.android.backdrop-glow .workspace {
+  background:radial-gradient(ellipse 95% 310px at 10% -115px,color-mix(in srgb,var(--accent) 14%,transparent),transparent)
+}
 .android.theater main {display:block}
 .android main {overflow-x:hidden;overscroll-behavior:none;scrollbar-width:none}
-.android .page {max-width:880px;padding-bottom:26px;animation:none}
+.avren.android .page {max-width:880px;padding-bottom:26px;animation:none}
 .android .page:not([data-view=home],[data-view=search]) {padding-top:6px}
 .android .page h2:not(.mix-copy h2) {font-size:21px;letter-spacing:-.045em}
 .android button {touch-action:manipulation}
 .android :is(input,textarea,.bubble,.lyric-lines) {user-select:text;-webkit-user-select:text}
-.android button:active:not(:disabled) {opacity:.78;transform:scale(.96)}
-.android .phone-bar,.phone-search,.phone-tabs,.phone-mini,.phone-song,.phone-actions,
-.phone-swipe header,.phone-quick button {display:flex;align-items:center}
+.android.motion :is(.phone-bar,.phone-controls,.phone-actions,.phone-mini,.phone-swipe,.phone-quick,.phone-shelf,.phone-tabs) button {
+  transition:transform .24s var(--ease),opacity .16s,color .2s
+}
+.android.motion button:active:not(:disabled) {opacity:.82;transform:scale(.94);transition-duration:70ms}
+.android.motion :is(.phone-highlights,.phone-heading,.track-row,.listening-stats) button:active:not(:disabled) {transform:none}
+.android.motion button.primary:hover {box-shadow:none;filter:none;transform:none}
+.phone-bar,.phone-search,.phone-tabs,.phone-mini,.phone-song,.phone-actions,
+.phone-swipe header,.phone-quick button,.phone-credits {display:flex;align-items:center}
 .phone-bar,.phone-search {max-width:880px;width:100%;margin-inline:auto;flex:none}
-.phone-bar {height:64px;padding:0 calc(var(--pad) - 6px) 0 var(--pad)}
-.phone-bar button {width:44px;height:44px;position:relative}
-.phone-bar button svg {width:21px;height:21px}
-.phone-bar .phone-wordmark {width:auto;gap:8px;font-size:26px;font-weight:760;letter-spacing:-1.35px;margin-right:auto}
-.phone-wordmark img {width:30px;height:30px}
-.phone-avatar {display:grid;place-items:center;width:32px;height:32px;font-weight:700;border-radius:50%;background:var(--tint);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent)}
-.phone-bar i,.phone-tabs i {position:absolute;top:6px;right:6px;width:8px;height:8px;background:var(--accent);border-radius:50%;box-shadow:0 0 0 2px var(--bg)}
-.phone-search {width:calc(100% - 2 * var(--pad));height:50px;gap:12px;padding-inline:16px 6px;margin-block:12px;border-radius:17px;background:var(--surface);color:var(--muted)}
-.phone-search input {width:0;flex:1;height:100%;background:none;border:0;outline:none;font-size:16px;color:var(--text)}
+.phone-bar {height:var(--header);padding-inline:var(--pad) calc(var(--pad) - 4px);gap:4px}
+.phone-bar button {width:44px;height:44px;position:relative;border-radius:50%}
+.phone-bar button:nth-child(2),.phone-bar button:nth-child(3) {background:radial-gradient(circle,var(--soft) 60%,transparent 62%)}
+.phone-bar button svg {width:20px;height:20px;stroke-width:2}
+.phone-bar .phone-wordmark {width:auto;gap:10px;font-size:27px;font-weight:780;letter-spacing:-1.45px;margin-right:auto}
+.phone-signal {
+  width:29px;height:30px;color:var(--accent);display:inline-flex;align-items:center;justify-content:space-between;
+  transform:skew(-12deg);flex:none
+}
+.phone-signal i {width:15%;height:30%;background:currentColor;border-radius:6px}
+.phone-signal i:nth-child(2) {height:65%;animation-delay:-.35s}
+.phone-signal i:nth-child(3) {height:100%;animation-delay:-.16s}
+.phone-signal i:nth-child(4) {height:68%;animation-delay:-.5s}
+.phone-signal i:nth-child(5) {height:36%;animation-delay:-.28s}
+.phone-avatar {
+  display:grid;place-items:center;width:37px;height:37px;font-weight:720;border-radius:50%;
+  background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 52%,#dc97ff));color:var(--bg)
+}
+.phone-bar button>i,.phone-tabs span>i {position:absolute;top:5px;right:5px;width:8px;height:8px;background:var(--accent);border-radius:50%;box-shadow:0 0 0 2px var(--bg)}
+.phone-search {
+  width:calc(100% - 2 * var(--pad));height:52px;gap:10px;padding-inline:16px 5px;margin-block:12px;
+  border-radius:18px;background:var(--surface);color:var(--muted);box-shadow:inset 0 0 0 1px var(--line)
+}
+.phone-search:focus-within {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 46%,transparent)}
+.phone-search input {width:0;flex:1;height:100%;background:none;border:0;outline:none;font-size:16px;color:var(--text);text-overflow:ellipsis}
 .phone-search>svg {width:21px;color:var(--accent)}
-.phone-search button {height:44px;width:44px}
+.phone-search button {height:44px;width:40px}
 .phone-lookup {position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;background:var(--bg)}
-.phone-lookup~main {margin-top:64px}
+.phone-lookup~main {margin-top:var(--header)}
 .phone-search .phone-cancel {width:auto;padding-inline:8px;font-size:14px;color:var(--accent);font-weight:640}
 .phone-results {min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
 .phone-results .page {margin:auto;padding:0 var(--pad) 24px}
 .phone-results .search-start .search-heading {display:none}
-.android.motion .phone-lookup {animation:phone-search-in .2s var(--ease)}
-@keyframes phone-search-in {from {opacity:0;transform:translateY(-12px)}}
+
+/* The active tab slides independently of the four stationary hit targets. */
 .phone-tabs {
-  order:3;flex:none;height:67px;padding-inline:3%;justify-content:space-around;
-  border-top:1px solid var(--line);background:var(--bg)
+  order:3;flex:none;height:var(--nav);position:relative;margin-inline:auto;width:min(100%,840px);
+  background:var(--bg);border-top:1px solid var(--line);isolation:isolate
 }
-.phone-tabs button {flex:1;height:100%;flex-direction:column;gap:4px;font-size:11px;font-weight:550;color:var(--muted)}
-.phone-tabs span {position:relative;display:grid;place-items:center;width:52px;height:29px;border-radius:24px}
-.phone-tabs svg {width:22px;height:22px;stroke-width:1.95}
-.phone-tabs [aria-current] {color:var(--accent);font-weight:700}
-.phone-tabs [aria-current] span {background:var(--tint)}
-.phone-tabs [aria-current] svg {stroke-width:2.3}
+.phone-tabs button {flex:1;height:100%;flex-direction:column;gap:4px;font-size:11px;font-weight:560;color:var(--muted)}
+.phone-tabs span {position:relative;display:grid;place-items:center;width:44px;height:26px}
+.phone-tabs svg {width:23px;height:23px;stroke-width:1.9;fill:none}
+.phone-tabs [aria-current] {color:var(--accent);font-weight:720}
+.phone-tabs [aria-current] svg {fill:currentColor}
+.phone-cursor {position:absolute;left:0;top:0;width:25%;height:100%;pointer-events:none;z-index:-1}
+.phone-cursor:before,.phone-cursor:after {content:"";position:absolute;top:-1px;left:50%;translate:-50% 0}
+.phone-cursor:before {width:100%;height:100%;background:radial-gradient(ellipse at top,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%)}
+.phone-cursor:after {background:var(--accent);width:34px;height:3px;border-radius:0 0 6px 6px}
 .phone-refresh {
-  pointer-events:none;position:absolute;top:72px;left:calc(50% - 21px);z-index:5;
+  pointer-events:none;position:absolute;top:var(--header);left:calc(50% - 21px);z-index:5;
   border-radius:50%;width:42px;height:42px;background:var(--surface);box-shadow:0 4px 14px #0004;
   color:var(--accent);display:grid;place-items:center;opacity:var(--pull,0);
   transform:translateY(calc((var(--pull,0) - 1)*42px)) rotate(calc(var(--pull,0)*270deg));
@@ -57,137 +90,278 @@
 .phone-refresh svg {width:19px}
 .phone-refresh.busy {opacity:1;transform:none}
 
-/* Swipeable shelves use the platform scroller and compositor snapping. */
-.phone-highlights,.phone-shelf,.android :is(.search-filters,.mix-tabs,.mix-filters),
-.android .library-shortcuts {
+/* Keep horizontal scrolling and deceleration in the platform scroller. */
+.phone-highlights,.phone-shelf,.android :is(.search-filters,.mix-tabs,.mix-filters) {
   display:flex;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;
   scrollbar-width:none;scroll-snap-type:x proximity
 }
-.phone-highlights {gap:12px;scroll-snap-type:x mandatory;border-radius:24px}
+.phone-feature {container-type:inline-size}
+.phone-highlights {gap:12px;scroll-snap-type:x mandatory;border-radius:var(--corner,25px)}
 .phone-highlights button {
-  position:relative;isolation:isolate;overflow:hidden;border-radius:24px;scroll-snap-align:start;
-  flex:0 0 100%;height:clamp(188px,52vw,292px);flex-direction:column;align-items:flex-start;
-  justify-content:flex-end;gap:0;text-align:left;padding:21px;color:white;background:#24112a
+  position:relative;isolation:isolate;overflow:hidden;border-radius:inherit;scroll-snap-align:start;
+  flex:0 0 100%;height:clamp(190px,58cqw,304px);flex-direction:column;align-items:flex-start;
+  justify-content:center;gap:0;text-align:left;padding:clamp(18px,6cqw,36px);color:white;background:#24112a
 }
-.phone-highlights img,.phone-highlights button:after {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
-.phone-highlights img {object-position:73% center}
+.phone-highlights button>img,.phone-highlights button:after {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.phone-highlights button>img {object-position:73% center}
 .phone-highlights button:after {
-  content:"";background:linear-gradient(90deg,#140c21a6,transparent 89%),linear-gradient(0deg,#100919d9,transparent 62%);
+  content:"";background:linear-gradient(90deg,#140c21cc,transparent 95%),linear-gradient(0deg,#100919a6,transparent 75%);
   box-shadow:inset 0 0 0 1px #ffffff1c;border-radius:inherit
 }
-.phone-caption {display:flex;align-items:center;gap:6px;margin-bottom:auto;font-size:10px;font-weight:720;text-transform:uppercase;letter-spacing:.14em}
-.phone-caption svg {width:16px;color:#ff95ab;stroke-width:2.7}
-.phone-highlights strong {font-size:clamp(29px,8.5vw,55px);line-height:1.05;font-weight:760;letter-spacing:-.06em;max-width:75%}
-.phone-highlights button:first-child strong {font-size:clamp(36px,10vw,60px)}
-.phone-highlights small {line-height:1.4;font-size:13px;color:#fffe;margin-top:7px;max-width:75%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.phone-feature-action {position:absolute;bottom:20px;right:18px;display:grid;place-items:center;width:48px;height:48px;background:white;border-radius:50%;color:#141118;box-shadow:0 5px 14px #0003}
-.phone-feature-action svg {width:21px;height:21px}
-.phone-pages {display:flex;align-items:center;justify-content:center;gap:5px;margin-top:12px}
-.phone-pages i {width:5px;height:5px;border-radius:4px;background:var(--lift)}
-.phone-pages i.selected {width:18px;background:var(--accent)}
-.phone-heading {margin:17px 0 8px}
-.phone-heading button {justify-content:space-between;width:100%;min-height:40px;font-weight:690;letter-spacing:inherit}
-.phone-heading svg {color:var(--muted);width:19px}
+.phone-highlights button:first-child {
+  color:#221119;
+  background:radial-gradient(ellipse 75% 90% at 30% 118%,#ffb667,transparent),
+    radial-gradient(ellipse 66% 140% at 98% 97%,#d83177,transparent),linear-gradient(118deg,#ffb6a3,#ff617a 70%);
+}
+.phone-highlights button:first-child:after {
+  background:repeating-radial-gradient(circle at 91% 51%,#ffe4ba66 0 1px,transparent 1.4px 8px);
+  mask-image:linear-gradient(95deg,transparent 27%,black 80%);z-index:-2
+}
+.phone-caption {display:flex;align-items:center;gap:7px;font-size:10px;font-weight:790;text-transform:uppercase;letter-spacing:.14em}
+.phone-caption svg {width:16px;height:16px;stroke-width:2.5}
+.phone-highlights strong {
+  font-size:clamp(27px,9.5cqw,54px);line-height:1.04;font-weight:800;
+  letter-spacing:-.065em;margin:clamp(12px,4cqw,23px) 0 5px
+}
+.phone-highlights button:first-child strong {font-size:clamp(32px,11cqw,62px);word-spacing:.05em}
+.phone-highlights small {
+  line-height:1.4;font-size:clamp(12px,3.7cqw,17px);letter-spacing:-.02em;font-weight:540;
+  max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis
+}
+.phone-highlights button:first-child small {max-width:56%}
+.phone-feature-action {
+  display:flex;align-items:center;gap:7px;margin-top:clamp(15px,5.6cqw,32px);border-radius:32px;
+  height:clamp(39px,11cqw,48px);padding:0 17px;background:white;color:#171319;font-weight:710;font-size:13px
+}
+.phone-highlights button:first-child .phone-feature-action {color:white;background:#1b111b}
+.phone-feature-action svg {width:16px;height:16px}
+.phone-pages {display:flex;position:relative;width:66px;margin:11px auto 0}
+.phone-pages i {flex:0 0 22px;height:4px;border-inline:2px solid transparent;background:var(--lift);background-clip:padding-box;border-radius:8px}
+.phone-pages i.selected {position:absolute;width:22px;background-color:var(--accent)}
+
+/* Specular highlights stay fixed while the record label turns. */
+.phone-disc {
+  position:absolute;aspect-ratio:1;border-radius:50%;display:grid;place-items:center;
+  background:
+    repeating-radial-gradient(circle closest-side,#ffffff0e 0 .55px,#0001 1.1px 2.7px),
+    conic-gradient(from 8deg,#141419,#393947 9%,#111118 18%,#08080c 25%,#24222e 36%,#100f13 44%,#13121b 51%,#393745 59%,#14141b 68%,#09090c 76%,#393546 87%,#121115 96%);
+  border:3px solid #131216;box-shadow:0 12px 30px #270a224d,inset 0 0 0 1px #ffffff30,0 0 0 1px #0005
+}
+.phone-disc:before,.phone-disc:after {content:"";position:absolute;border-radius:50%}
+.phone-disc:before {inset:25%;box-shadow:0 0 0 3px #0d0b11,0 0 0 4px #ffffff24,0 0 0 9px #111017;background:var(--accent)}
+.phone-disc .press-label {position:relative;width:50%;height:50%}
+.phone-disc i {
+  position:absolute;left:4%;top:22%;width:16%;aspect-ratio:1;background:#fff7d9;
+  clip-path:polygon(50% 0,58% 33%,68% 42%,100% 50%,68% 58%,58% 67%,50% 100%,42% 67%,32% 58%,0 50%,32% 42%,42% 33%)
+}
+.phone-disc i:last-child {top:15%;left:18%;width:7%}
+.phone-disc:after {inset:47.8%;background:#151217;box-shadow:0 0 0 1px #fff9,0 0 0 5px #170e1e47}
+.phone-highlights .phone-disc {width:min(57%,340px);right:max(-14%,-80px);top:50%;translate:0 -50%;z-index:-1}
+.phone-quick {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px -2% 0}
+.phone-quick button {flex-direction:column;gap:8px;font-size:12px;font-weight:560;letter-spacing:-.025em;white-space:nowrap}
+.phone-quick span {
+  --ink:var(--accent);width:49px;aspect-ratio:1;border-radius:18px;
+  display:grid;place-items:center;color:var(--ink);background:color-mix(in srgb,var(--ink) 14%,transparent)
+}
+.phone-quick svg {width:23px;height:23px;stroke-width:2.1}
+.phone-quick button:nth-child(2) span {--ink:#49d9b3}
+.phone-quick button:nth-child(3) span {--ink:#bb98ff}
+.phone-quick button:nth-child(4) span {--ink:#ffb665}
+.Paper .phone-quick button:nth-child(n+2) span {color:color-mix(in srgb,var(--ink) 54%,black)}
+.shortcuts-simple .phone-quick span {background:var(--soft);color:var(--text)}
+.phone-heading {margin:18px 0 11px}
+.phone-heading button {justify-content:space-between;width:100%;min-height:40px;font-weight:730;letter-spacing:inherit}
+.phone-heading svg {color:var(--sub);width:25px;height:25px;border-radius:50%;padding:4px;background:var(--soft)}
 .phone-shelf {
   padding-inline:var(--pad);margin-inline:calc(-1 * var(--pad));gap:14px;
   scroll-padding-inline:var(--pad);padding-bottom:4px
 }
-.phone-shelf button {display:block;text-align:left;flex:0 0 clamp(122px,36.5vw,183px);min-width:0;scroll-snap-align:start}
-.phone-shelf :is(img,.playlist-art){aspect-ratio:1;width:100%;border-radius:var(--corner,15px);background-color:var(--soft)}
+.phone-shelf button {display:block;text-align:left;flex:0 0 clamp(118px,36.5vw,183px);min-width:0;scroll-snap-align:start}
+.phone-cover,.phone-shelf .playlist-art {display:block;position:relative;aspect-ratio:1;width:100%;border-radius:var(--corner,16px);background-color:var(--soft)}
+.phone-shelf img {width:100%;aspect-ratio:1;border-radius:inherit}
+.phone-cover .phone-signal {
+  position:absolute;right:9px;bottom:9px;padding:7px;width:32px;height:32px;
+  color:white;background:#0d0c11d9;border-radius:11px;transform:none
+}
 .phone-shelf b,.phone-shelf small,.mini-open b,.mini-open small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.phone-shelf b {font-size:14px;font-weight:640;letter-spacing:-.025em;margin:10px 0 4px}
+.phone-shelf b {font-size:14px;font-weight:660;letter-spacing:-.025em;margin:10px 0 4px}
 .phone-shelf small,.mini-open small {font-size:12.5px;color:var(--muted);font-weight:460}
-.phone-quick {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:22px 0 12px}
-.phone-quick button {gap:10px;justify-content:flex-start;padding-inline:14px;font-size:13px;letter-spacing:-.02em;font-weight:590;border-radius:15px;background:var(--soft);height:53px}
-.phone-quick svg {color:var(--accent);width:19px;height:19px}
-.phone-quick button:nth-child(2) svg {color:#56c5ac}
-.phone-quick button:nth-child(3) svg {color:#bc97ff}
-.phone-quick button:nth-child(4) svg {color:#e8aa63}
 .phone-discover {color:var(--accent);min-height:48px;width:100%;gap:5px;margin-top:10px}
 .phone-discover svg {width:17px}
 
-/* The transport stays reachable at 320px. The compact player never mounts
-   before a track is chosen and never borrows space from the tab labels. */
+/* A small, static copy of the cover supplies the ambient color. Neither
+   scrolling nor transport progress animates a filter or samples pixels. */
+.phone-ambient {
+  position:absolute;width:40px;height:40px;top:25%;left:50%;pointer-events:none;
+  transform:translate(-50%,-50%) scale(18);filter:blur(7px) saturate(1.4);opacity:.48;z-index:-2
+}
 .phone-mini {
   order:2;position:relative;flex:none;isolation:isolate;overflow:hidden;
-  height:64px;width:min(calc(100% - 20px),840px);margin:4px auto 6px;padding:0 4px 0 9px;
-  border-radius:17px;background:color-mix(in srgb,var(--tint) 38%,var(--surface));
-  box-shadow:inset 0 0 0 1px var(--line);touch-action:none
+  height:66px;width:min(calc(100% - 22px),840px);margin:5px auto 7px;padding:0 5px 0 9px;
+  border-radius:20px;background:var(--surface);touch-action:none
 }
-.phone-mini button {flex:0 0 44px;height:100%}
-.phone-mini button svg {width:21px;height:21px}
-.phone-mini button[aria-busy] svg {width:25px;height:25px}
-.phone-mini .mini-open {flex:1;min-width:0;justify-content:flex-start;text-align:left;padding-right:4px;gap:10px}
-.mini-open img {width:44px;height:44px;border-radius:10px}
+.phone-mini:after,.phone-full:before {content:"";position:absolute;inset:0;pointer-events:none;z-index:-1}
+.phone-mini:after {
+  border-radius:inherit;box-shadow:inset 0 0 0 1px var(--line);
+  background:linear-gradient(95deg,transparent,color-mix(in srgb,var(--surface) 76%,transparent))
+}
+.phone-mini button {flex:0 0 44px;height:44px}
+.phone-mini button svg {width:20px;height:20px}
+.phone-mini .mini-toggle {background:var(--text);border-radius:50%;color:var(--bg)}
+.phone-mini .mini-open {flex:1;min-width:0;justify-content:flex-start;text-align:left;padding-right:4px;gap:11px;height:100%}
+.mini-open img {width:47px;height:47px;border-radius:13px}
 .mini-open span {min-width:0}
-.mini-open b {font-size:14px;letter-spacing:-.025em;font-weight:635;margin-bottom:3px}
-.mini-progress {position:absolute;bottom:0;left:12px;right:12px;height:2px;background:var(--lift);overflow:hidden}
+.mini-open b {font-size:14px;letter-spacing:-.025em;font-weight:680;margin-bottom:3px}
+.mini-open small {color:var(--sub)}
+.mini-progress {position:absolute;bottom:0;left:15px;right:15px;height:3px;background:var(--lift);overflow:hidden}
 .mini-progress i {display:block;height:100%;background:var(--accent);transform-origin:left}
 .phone-full {
-  position:absolute;inset:0;z-index:20;overflow:auto;overscroll-behavior:none;outline:none;
-  display:flex;flex-direction:column;align-items:center;padding:0 max(6vw,20px) 14px;
-  background:radial-gradient(ellipse 100% 65% at 50% 12%,var(--tint),transparent),var(--bg)
+  position:absolute;inset:0;z-index:20;isolation:isolate;overflow:hidden;overscroll-behavior:none;outline:none;
+  display:flex;flex-direction:column;align-items:center;padding:0 max(6vw,20px) 14px;background:var(--bg)
 }
-.phone-swipe,.phone-controls {width:min(100%,490px)}
-.phone-swipe {display:flex;flex:1;flex-direction:column;touch-action:none}
-.phone-swipe header {justify-content:space-between;gap:8px;min-height:54px;margin-inline:-11px}
-.phone-swipe header span {font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:680;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.phone-swipe header button,.phone-song>button {width:46px;height:46px;flex:none}
+.phone-full:before {background:linear-gradient(transparent,var(--bg) 74%),linear-gradient(180deg,#0003,transparent 26%)}
+.phone-full[data-closing] {pointer-events:none}
+.phone-swipe,.phone-controls {width:min(100%,490px);min-width:0}
+.phone-swipe {display:flex;flex:1;min-height:0;flex-direction:column;touch-action:none}
+.phone-swipe header {gap:9px;min-height:60px;margin-inline:-9px}
+.phone-swipe header .phone-signal {width:16px;height:17px;color:var(--text)}
+.phone-swipe header span:not(.phone-signal) {font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:740;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.phone-swipe header button,.phone-song>button {width:46px;height:46px;flex:none;border-radius:50%;background:var(--soft)}
+.phone-swipe header button:first-child {margin-right:auto}
+.phone-swipe header button:last-child {margin-left:auto}
 .phone-swipe header svg,.phone-song>button svg {width:25px;height:25px}
-.phone-art {display:grid;place-items:center;flex:1;min-height:0;padding-block:10px}
-.phone-art img {
-  width:min(100%,44dvh,max(160px,100dvh - 410px));aspect-ratio:1;border-radius:var(--corner,22px);
-  box-shadow:0 15px 34px #0003;background:var(--soft)
+.phone-art {display:grid;place-items:center;flex:1;min-height:0;container-type:size}
+.phone-deck {position:relative;isolation:isolate;width:min(97%,92cqh);aspect-ratio:1}
+.phone-jacket {
+  position:absolute;inset:0;width:100%;height:100%;border-radius:var(--corner,7%);
+  box-shadow:0 20px 36px -9px #0007,0 0 0 1px #ffffff18;background:var(--surface);
 }
-.phone-song {margin:clamp(12px,2vh,32px) 0 8px;gap:10px}
+.phone-deck .phone-disc {width:97%;inset:1.5%;z-index:-1}
+.phone-deck .phone-disc:before {background:linear-gradient(140deg,var(--accent),var(--tint))}
+.artwork-vinyl .phone-deck {width:min(84%,89cqh)}
+.spinning .phone-deck .phone-disc {transform:translateX(17%)}
+.artwork-vinyl.spinning .phone-jacket {transform:translateX(-9%) rotate(-4deg)}
+.artwork-sleeve .phone-jacket {transform:rotate(-4deg)}
+.artwork-sleeve .phone-deck {width:min(88%,85cqh)}
+.artwork-sleeve .phone-deck:before {
+  content:"";position:absolute;inset:0;background:linear-gradient(130deg,var(--accent),var(--surface));transform:rotate(5deg);
+  border-radius:var(--corner,7%);box-shadow:0 0 0 1px #fff3
+}
+.phone-song {margin:clamp(12px,2vh,32px) 0 8px;gap:12px}
 .phone-song>div {flex:1;min-width:0}
-.phone-song h1 {font-size:clamp(23px,6.6vw,33px);font-weight:710;line-height:1.2;letter-spacing:-.045em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.phone-song .artist-links {display:block;color:var(--sub);font-size:16px;margin-top:5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.phone-song .public-plays {font-size:11px;line-height:1.4;color:var(--muted);margin-top:5px}
+.phone-song h1 {font-size:clamp(24px,7vw,34px);font-weight:750;line-height:1.2;letter-spacing:-.045em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.phone-credits {color:var(--sub);font-size:16px;margin-top:5px;line-height:1.5;height:24px;gap:8px}
+.phone-song .artist-links {display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.phone-song .public-plays {font-size:11px;line-height:1.4;color:var(--muted);flex:none}
+.phone-song [aria-pressed=true] {background:var(--tint)}
 .android .phone-controls .timeline {display:grid;grid-template-columns:1fr 1fr;gap:0}
-.android .phone-controls time {text-align:left;font-size:12px}
+.android .phone-controls time {text-align:left;font-size:12px;font-weight:530}
 .android .phone-controls time:last-child {text-align:right}
-.android .timeline input[type=range] {
-  width:100%;grid-column:1/-1;grid-row:1;height:38px;touch-action:none;
-  border-block:16px solid transparent;background-clip:content-box;border-radius:20px;
-  background-origin:content-box;background-color:var(--lift);background-image:linear-gradient(var(--accent),var(--accent))
+.avren.android .timeline input[type=range] {
+  width:100%;grid-column:1/-1;grid-row:1;height:42px;touch-action:none;
+  border-block:18px solid transparent;background-clip:content-box;border-radius:0;
+  background-origin:content-box;background-color:var(--lift);background-image:linear-gradient(90deg,var(--accent),var(--accent))
 }
-.android .timeline input[type=range]::-webkit-slider-thumb {width:14px;height:14px;opacity:1}
+.avren.android.seek-bold .timeline input[type=range] {border-block-width:16px}
+.avren.android.seek-bars .timeline input[type=range] {border-block-width:11px}
+.android .timeline input[type=range]::-webkit-slider-thumb {width:14px;height:14px;opacity:1;background:var(--accent)}
+.android.motion .timeline input[type=range]::-webkit-slider-thumb {transition:transform .2s var(--spring)}
+.android.motion .timeline input[type=range]:active::-webkit-slider-thumb {transform:scale(1.5)}
+/* The decorative wave and the range share a grid cell. Seeking, focus and
+   accessibility stay with the native control, including while scrubbing. */
+.phone-wave {
+  grid-column:1/-1;grid-row:1;align-self:center;height:30px;pointer-events:none;
+  background:linear-gradient(90deg,var(--accent),var(--accent)) no-repeat color-mix(in srgb,var(--text) 32%,transparent);
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='30'%3E%3Cpath stroke='black' stroke-width='3' stroke-linecap='round' d='M2 13v4M8 9v12M14 12v6M20 6v18M26 3v24M32 8v14M38 12v6M44 9v12M50 5v20M56 8v14M62 11v8M68 13v4M74 10v10M80 12v6M86 9v12M92 6v18M98 11v8M104 4v22M110 7v16M116 11v8M122 9v12M128 13v4M134 10v10M140 4v22M146 2v26M152 6v18M158 8v14M164 12v6M170 10v10M176 13v4'/%3E%3C/svg%3E") repeat-x center;
+  transform:scaleY(.55)
+}
+.android.spinning .phone-wave {transform:none}
+.android.motion .phone-wave {transition:transform .35s var(--spring)}
+.avren.android .phone-controls .phone-wave+input[type=range] {position:relative;background:transparent}
+.android .phone-wave+input[type=range]::-webkit-slider-thumb {width:5px;height:32px;border-radius:4px}
+.android.motion .phone-wave+input[type=range]:active::-webkit-slider-thumb {transform:scale(1.4,1.16)}
 .android .transport {justify-content:space-between;gap:0}
 .android .transport button {min-width:44px;min-height:48px}
 .android .phone-controls .transport {margin:clamp(12px,2.7dvh,30px) 0}
 .android .phone-controls .transport button {width:15%;height:54px}
 .android .phone-controls .transport button svg {width:29px;height:29px}
 .android .phone-controls .transport button:is(:first-child,:last-child) svg {width:22px;height:22px}
-.android .phone-controls .transport .play {width:clamp(57px,9dvh,76px);height:auto;aspect-ratio:1;background:var(--text);color:var(--bg);border-radius:50%}
-.phone-actions {justify-content:space-around;padding-top:12px;border-top:1px solid var(--line)}
-.phone-actions button {flex-direction:column;gap:6px;flex:1;font-weight:540;font-size:11.5px;color:var(--sub);height:56px}
+.android .phone-controls .transport .play {width:clamp(58px,9.4dvh,78px);height:auto;aspect-ratio:1}
+.android:not(.controls-outline) .phone-controls .transport .play {background:var(--accent);color:var(--bg);box-shadow:0 6px 32px -12px var(--accent)}
+.android.controls-round.spinning .phone-controls .transport .play {border-radius:36%}
+.android.motion .phone-controls .transport .play {transition:transform .22s var(--spring),border-radius .32s var(--ease)}
+.phone-actions {justify-content:space-around;padding:5px;border-radius:21px;background:var(--soft);box-shadow:inset 0 0 0 1px var(--line)}
+.phone-actions button {flex-direction:column;gap:6px;flex:1;font-weight:550;font-size:11.5px;color:var(--sub);height:56px}
 .phone-actions svg {width:21px;height:21px}
 
-/* Shared screens get Android-sized touch targets, a single row of filters
-   and sheets with their own scroll area. */
+/* Browse, library and search share the same hierarchy and touch sizes. */
 .android .search-filters,.android .mix-tabs,.android .library-shortcuts {
   scroll-padding-inline:var(--pad);padding:2px var(--pad);width:auto;max-width:none;
   margin-inline:calc(-1 * var(--pad));gap:8px;border-radius:0;background:none
 }
 .android .mix-tabs {align-self:stretch}
-.android .search-filters button,.android .mix-tabs button,.android .library-shortcuts button {
+.android .search-filters button,.android .mix-tabs button {
   scroll-snap-align:start;background:var(--soft);flex:none;font-size:13px;
-  padding-inline:16px;border-radius:22px;min-height:41px;color:var(--sub);gap:6px
+  padding-inline:16px;border-radius:22px;min-height:42px;color:var(--sub);gap:6px
 }
-.android :is(.search-filters,.mix-tabs) button[aria-pressed=true] {background:var(--text);color:var(--bg)}
+.android :is(.search-filters,.mix-tabs) button[aria-pressed=true] {background:var(--accent);color:var(--bg);box-shadow:none;border-color:transparent}
 .android .mix-tabs button[aria-pressed=true] svg {color:inherit}
-.android .library-shortcuts button:first-child {color:var(--accent);background:var(--tint)}
+.android .mood-grid {grid-template-columns:repeat(auto-fit,minmax(min(152px,46%),1fr))}
+.android .mood-tile {
+  position:relative;isolation:isolate;overflow:hidden;height:88px;font-size:16px;border-radius:18px;
+  box-shadow:inset 0 -50px 46px -30px #130d3399,inset 0 0 0 1px #fff2;filter:none;transform:none
+}
+.android .mood-tile:before {content:"";position:absolute;z-index:-1;border-radius:50%}
+.android .mood-tile:before {
+  width:128px;height:128px;right:-28px;top:-31px;
+  background:repeating-radial-gradient(circle closest-side,#ffffff30 0 1px,transparent 1.5px 6px)
+}
+.android .mood-tile svg {position:absolute;right:16px;top:13px;width:40px;height:40px;transform:rotate(12deg);stroke-width:1.6}
+.android .mood-tile:nth-child(4n+2) svg,.android .mood-tile:nth-child(4n+3) svg {transform:rotate(-12deg)}
+.android.motion .mood-tile svg {transition:transform .35s var(--spring)}
+.android.motion .mood-tile:active svg {transform:scale(1.2)}
 .android .discover-head {gap:14px;margin-bottom:18px}
 .android .mix-feature {grid-template-columns:minmax(0,1fr)}
 .android .mix-style {min-width:44px;height:44px}
 .android .mix-actions button {min-height:40px;min-width:40px}
+.android .mix-stage {border-radius:var(--corner,24px);min-height:215px}
 .android .mix-stage:before {display:none}
-.android .mix-sleeves {perspective:none}
-.android .search-heading h1,.android .library-top h1,.android .discover-head h1 {font-size:27px}
+.android .mix-sleeves {perspective:none;top:16%;right:10%;width:min(25%,134px)}
+.android .mix-copy {width:100%;padding:21px 5%}
+.android .mix-copy h2 {max-width:62%;font-size:clamp(28px,8cqw,44px)}
+.android .mix-copy h2.long {font-size:23px}
+.android .mix-copy p {max-width:59%;min-height:3em}
+.android .mix-actions {margin-top:24px;gap:6px}
+.android .mix-actions button:first-child {padding-inline:12px}
+.android .search-heading h1,.android .library-top h1,.android .discover-head h1,.android .stats-header h1 {font-size:29px;letter-spacing:-.055em}
 .android .search-heading {margin:4px 0 13px}
 .android .library-top {flex-wrap:wrap;gap:12px;margin-bottom:18px}
 .android .library-top .primary {padding:0 13px;font-size:13px;min-height:42px}
+.android .library-shortcuts {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;overflow:visible;
+}
+.android .library-shortcuts button {
+  position:relative;align-items:flex-start;flex-direction:column;justify-content:space-between;
+  background:var(--soft);border:0;padding:13px 10px;height:78px;text-align:left;
+  border-radius:var(--corner,16px);font-size:12px;letter-spacing:-.025em;font-weight:610;white-space:normal
+}
+.android .library-shortcuts button:first-child {background:var(--tint)}
+.android .library-shortcuts button:first-child svg {fill:currentColor}
+.android .library-shortcuts svg {color:var(--accent);width:22px;height:22px}
+.android .library-shortcuts button:nth-child(3n+2) svg {color:#bd98ff}
+.android .library-shortcuts button:nth-child(3n+3) svg {color:#49caa7}
+.android .library-shortcuts small {position:absolute;top:12px;right:12px;font-size:12px;color:var(--muted)}
+.android .section-title {margin:22px 0 13px}
+.android .section-title button {min-height:40px;color:var(--accent);font-weight:610}
+.android .collection-start {border-radius:var(--corner,22px);padding-block:28px}
+.android .stat-card {border-radius:var(--corner,22px)}
+.android .stat-period {padding:4px;border-radius:17px;gap:3px;background:var(--soft)}
+.android .stat-period button {min-height:38px;font-size:12px}
+.android .listening-stats .stat-period button[aria-pressed=true] {background:var(--text);color:var(--bg);border-radius:14px}
+.android .activity-chart {background:radial-gradient(ellipse at 90% -20%,var(--tint),transparent 72%),var(--soft)}
+.android .metric-switch [aria-pressed=true] b {color:var(--accent)}
+.android .activity-bars .filled {background:linear-gradient(var(--accent),var(--cta))}
+.android .activity-bars i {transition:none}
 .android .collection-head:before {display:none}
 .android .collection-actions button {min-height:42px}
 .android .list-controls {backdrop-filter:none;background:var(--bg)}
@@ -208,82 +382,134 @@
 .android .song-info .artist-links button {text-decoration:none}
 .android .phone-home>.track-row {min-height:66px}
 .android .phone-home .phone-heading:first-child {margin-top:0}
-.android .phone-quick+.phone-heading {margin-top:19px}
 .android main:has(.chat) .page {padding:0}
 .android .chat {border:0;border-radius:0}
 .android .contacts {background:none;padding-inline:var(--pad)}
 .android .toast {bottom:145px;z-index:25}
 .android:not(:has(.phone-mini)) .toast {bottom:80px}
 .android>.recovery {position:absolute;inset:auto 12px 145px;transform:none;width:auto;max-width:550px;margin:auto;z-index:26;background:var(--surface)}
-.android dialog:not(.lyrics-dialog) {margin:auto auto 0;max-width:min(100%,560px);width:100%;border:0;border-radius:26px 26px 0 0;background:var(--surface);backdrop-filter:none}
+.avren.android dialog:not(.lyrics-dialog) {margin:auto auto 0;max-width:min(100%,560px);width:100%;border:0;border-radius:26px 26px 0 0;background:var(--surface);backdrop-filter:none}
 .android dialog:not(.lyrics-dialog) .panel {padding:8px var(--pad) 24px;max-height:calc(94dvh - 32px);overscroll-behavior:contain}
 .android dialog:not(.lyrics-dialog)::backdrop {background:#030206a8;backdrop-filter:none}
 .android dialog>.dismiss {top:31px;right:14px;width:38px;height:38px}
 .android .phone-grip {width:100%;height:29px;touch-action:none}
 .phone-grip span {width:39px;height:4px;background:var(--muted);opacity:.52;border-radius:5px}
-.android .panel .action {min-height:49px}
+.android .panel .action {min-height:52px;gap:14px;margin-block:0}
+.android .panel .action>svg:first-child {width:22px;height:22px;color:var(--accent)}
 .android .panel .compact :is(button,select) {min-height:40px}
 .android .panel select {max-width:100%}
-.android .lyric-view {background:linear-gradient(135deg,var(--tint),var(--bg) 84%)}
-.android .lyric-wash {display:none}
+.android .lyric-view {background:var(--bg);overflow:hidden}
+.android .lyric-wash {inset:20% auto auto 50%;width:40px;height:40px;filter:blur(8px) saturate(1.3);transform:translate(-50%,-50%) scale(16);opacity:.35}
 .android .lyric-controls .timeline {margin-bottom:0}
-.android .lyric-lines button {filter:none}
+.android .lyric-lines button {filter:none;font-size:clamp(24px,7.5vw,34px);transform-origin:left;opacity:.54}
+.android.motion .lyric-lines button {transition:opacity .3s,transform .38s var(--ease),color .2s}
+.android .lyric-lines button[aria-current] {opacity:1;color:var(--text)}
+.android.motion .lyric-lines button:not([aria-current]) {transform:scale(.92)}
+.android .lyric-lines [aria-current] .upcoming {opacity:.58}
 .android.signin {background:linear-gradient(0deg,#0d0d10 59%,transparent 98%),url(/art/horizon.jpg) 74% top / auto 42dvh no-repeat,#0d0d10;padding:clamp(115px,26dvh,320px) 7vw 22px}
 .android.signin .signin-logo {margin-bottom:24px;font-size:32px}
+.android.signin section {margin-inline:auto}
 .android.signin .stack {gap:16px}
+.android.signin .primary {color:var(--bg)!important;background:var(--accent)}
 .android.signin input,.android.signin .primary {border-radius:16px;min-height:52px}
 .android.signin .primary {margin:0}
 .android.signin .text-btn {min-height:42px}
 
-@keyframes phone-enter {from {opacity:.58;transform:translateX(var(--enter-x,12px))}}
-@keyframes phone-expand {from {transform:translateY(66%);opacity:.75}}
-@keyframes phone-arrive {from {transform:translateY(8px) scale(.97);opacity:.5}}
-@keyframes phone-press {from {transform:scale(.74)} 62%{transform:scale(1.08)}}
-@keyframes phone-wait {from{transform:translateX(-100%)}to{transform:translateX(360%)}}
-.android.motion:not(.transition-instant) main .page>:first-child {animation:phone-enter .23s var(--ease)}
-.android.motion .phone-full {animation:phone-expand .32s var(--ease)}
-.android.motion .phone-art img,.android.motion .mini-open span,.android.motion .phone-song>div,
-.android.motion .phone-mini {animation:phone-arrive .28s var(--ease)}
-.android.motion .phone-tabs [aria-current] svg,.android.motion .phone-song [aria-pressed=true] svg {animation:phone-press .29s var(--ease)}
-.android.motion .phone-tabs span {transition:background-color .18s}
-.android.motion .phone-pages i {transition:width .24s var(--ease),background-color .2s}
-.android.motion .mini-progress i {transition:transform .25s linear}
-.android.motion :is(.phone-mini,.phone-swipe,dialog:not(.lyrics-dialog)):not([data-dragging]) {transition:translate .24s var(--ease)}
+
+/* Motion stays local to the control, cover or viewport that changed. */
+@keyframes phone-expand {from {transform:translateY(72%);opacity:.7}}
+@keyframes phone-arrive {from {transform:translateY(12px) scale(.97);opacity:0}}
+@keyframes phone-sleeve {from {transform:translateX(12%) rotate(7deg) scale(.92);opacity:.35}}
+@keyframes phone-press {from {transform:scale(.58)} 65% {transform:scale(1.14)}}
+@keyframes phone-compass {from {transform:rotate(-145deg)}}
+@keyframes phone-lean {from {rotate:-24deg} 64% {rotate:9deg}}
+@keyframes phone-sound {from {transform:scaleY(.38)} to {transform:scaleY(1)}}
+@keyframes phone-wait {from {transform:translateX(-100%)} to {transform:translateX(360%)}}
+@keyframes phone-spin {to {transform:rotate(360deg)}}
+@keyframes phone-glint {0% {transform:rotate(-52deg) scale(0)} 65% {transform:rotate(12deg) scale(1.28)}}
+@keyframes phone-search {from {opacity:.4;transform:translateY(-14px)}}
+@keyframes phone-record {from {transform:translateX(22%) rotate(-30deg)}}
+@keyframes phone-like {0% {transform:scale(.45) rotate(-18deg)} 50% {transform:scale(1.32) rotate(6deg)}}
+@keyframes phone-burst {from {transform:scale(.35);opacity:1} to {transform:scale(1.2);opacity:0}}
+.android.motion .phone-lookup {animation:phone-search .22s var(--ease)}
+.android.motion .phone-full {animation:phone-expand .34s var(--ease)}
+.android.motion .phone-deck {animation:phone-sleeve .4s var(--ease)}
+.android.motion .phone-deck :is(.phone-jacket,.phone-disc) {transition:transform .52s var(--ease)}
+.android.motion .phone-actions button,.android.motion .mini-open span,.android.motion .phone-song>div,
+.android.motion .phone-mini {animation:phone-arrive .32s var(--ease) backwards}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(2) {animation-delay:40ms}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(3) {animation-delay:80ms}
+.android.motion :is(.phone-actions,.phone-quick) button:nth-child(4) {animation-delay:120ms}
+.android.motion .phone-cursor {transition:transform .36s var(--ease),opacity .18s}
+.android.motion .phone-pages .selected {transition:transform .32s var(--ease)}
+.android.motion .phone-tabs [aria-current] svg,.android.motion .phone-actions button:active svg,
+.android.motion :is(.mini-toggle,.transport .play) svg:not(.buffering),
+.android.motion .phone-controls .transport [aria-pressed=true] svg {animation:phone-press .34s var(--ease)}
+.android.motion .phone-tabs [aria-current]:nth-of-type(3) path {transform-origin:center;animation:phone-compass .51s var(--spring)}
+.android.motion .phone-tabs [aria-current]:nth-of-type(2) path {transform-origin:center bottom;animation:phone-sound .27s ease 2 alternate-reverse}
+.android.motion .phone-tabs [aria-current]:nth-of-type(2) path:nth-child(2) {animation-delay:80ms}
+.android.motion .phone-tabs [aria-current]:nth-of-type(4) rect:last-child {transform-origin:center bottom;animation:phone-lean .38s var(--ease)}
+.android.motion .phone-highlights [data-current=true] .phone-disc {animation:phone-record .72s var(--ease)}
+.android.motion .phone-highlights [data-current=true] .phone-disc i {animation:phone-glint .56s var(--ease) .17s backwards}
+.android.motion .phone-highlights [data-current=true] .phone-disc i:last-child {animation-delay:.28s}
+.android.motion .press-label {animation:phone-spin 15s infinite linear paused}
+.android.motion:not(.theater):not(:has(dialog[open])) .phone-highlights [data-current=true] [data-playing=true] .press-label {animation-play-state:running}
+.android.motion .phone-highlights [data-current=true] .phone-feature-action {animation:phone-arrive .36s var(--ease) backwards}
+.android.motion .phone-quick button {animation:phone-arrive .32s var(--ease) backwards}
+.android.motion .phone-quick span {transition:transform .32s var(--spring)}
+.android.motion .phone-quick button:active span {transform:rotate(-10deg) scale(.89)}
+.android.motion.spinning .phone-signal i {animation-name:phone-sound;animation-duration:.55s;animation-iteration-count:infinite;animation-direction:alternate}
+.android.motion.spinning .phone-signal i:nth-child(even) {animation-duration:.37s}
+.android.motion.theater .workspace .phone-signal i,
+.android.motion:has(dialog[open]) .phone-signal i {animation-play-state:paused}
+.android.motion .phone-song [aria-pressed=true] {position:relative}
+.android.motion .phone-song [aria-pressed=true] svg {animation:phone-like .4s var(--ease)}
+.android.motion .phone-song [aria-pressed=true]:after {content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:phone-burst .45s var(--ease) both}
+.android.motion .mini-progress i {transition:transform .24s linear}
+.android.motion :is(.phone-mini,.phone-full,.phone-art,dialog:not(.lyrics-dialog)):not([data-dragging],[data-closing]) {transition:translate .29s var(--ease)}
 .android.motion .phone-mini:has([aria-busy=true]) .mini-progress:after {content:"";position:absolute;inset:0 70% 0 0;background:var(--accent);animation:phone-wait 1.15s ease-in-out infinite}
-.android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .24s var(--ease)}
-.android.motion dialog.lyrics-dialog[open] {animation:phone-arrive .2s var(--ease)}
-.android.still * {transition:none!important;animation:none!important}
-@media(max-height:600px) {
+.android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .29s var(--ease)}
+.android.motion dialog.lyrics-dialog[open] {animation:phone-arrive .23s var(--ease)}
+.android.still *,.android.still *:before,.android.still *:after,.android.still dialog::backdrop {transition:none!important;animation:none!important}
+
+@media(max-height:640px) {
   .android.signin {background:#0d0d10;padding-top:26px}
-  .phone-bar {height:49px}
-  .phone-lookup~main {margin-top:49px}
-  .phone-tabs {height:54px}
-  .phone-search {margin-block:6px;height:42px}
-  .phone-art img {width:min(100%,35dvh,max(110px,100dvh - 345px))}
-  .phone-actions {padding-top:3px}
-  .android .phone-controls .transport {margin-block:4px}
+  .avren.android:not(.signin) {--header:54px;--nav:55px}
+  .phone-search {margin-block:6px;height:44px}
+  .phone-swipe header {min-height:50px}
+  .phone-actions {padding:2px}
+  .android .phone-controls .transport {margin-block:6px}
+  .phone-quick {margin-top:14px}
 }
 @media(orientation:landscape) and (max-height:650px) {
+  .avren.android:not(.signin) {--nav:48px}
   .phone-full {flex-direction:row;gap:6vw;padding:10px 4vw}
-  .phone-swipe {flex:none;width:40%}
+  .phone-swipe {flex:none;width:40%;height:100%}
   .phone-controls {flex:1;min-width:0}
-  .phone-swipe header {min-height:42px}
-  .phone-art {padding:0}
-  .phone-art img {width:min(100%,49dvh)}
+  .phone-swipe header {min-height:44px}
+  .phone-song {margin:8px 0 0}
   .phone-song h1 {font-size:19px}
-  .phone-song .artist-links {font-size:13px}
+  .phone-credits {font-size:13px;margin-top:1px}
   .phone-song .public-plays {display:none}
   .phone-mini {height:55px;margin:2px auto}
-  .phone-tabs {height:48px}
   .phone-tabs button {flex-direction:row}
   .phone-tabs span {width:38px}
+  .phone-highlights button {height:180px;padding:16px 24px}
+  .phone-highlights button:first-child strong,.phone-highlights strong {font-size:36px;margin-top:12px}
+  .phone-highlights small {font-size:14px}
+  .phone-highlights .phone-disc {width:225px;right:3%}
+  .phone-feature-action {margin-top:12px;height:40px}
 }
 @media(max-width:365px) {
-  .phone-highlights button {padding:17px}
-  .phone-quick button {padding-inline:9px;gap:7px}
+  .phone-quick button {font-size:11px}
   .phone-mini .mini-open {gap:7px}
   .mini-open img {width:38px;height:38px}
   .mini-open b {font-size:13px}
   .mini-open small {font-size:11.5px}
   .android .library-top h1 {font-size:24px}
+  .android .library-shortcuts button {font-size:11px;padding:12px 8px}
+  .android .mix-actions {gap:3px}
+  .android .mix-actions button:first-child {padding-inline:9px}
+  .android .mix-actions button:not(:first-child) {width:38px;min-width:38px}
+  .phone-bar {gap:0}
 }

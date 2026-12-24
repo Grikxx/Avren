@@ -44,20 +44,28 @@ export function ContinuousList<T extends {id: string}>({
     const el=ref.current;
     const scroller=el?.closest("[data-list-scroll], .panel, main");
     if (!windowed || !el || !scroller) return;
+    // Keep at least six spare rows on either side during an Android fling.
+    // Resizes and jumps still measure immediately, regardless of direction.
+    const stride = scroller.closest(".android") ? height * 6 : 0;
+    let measuredAt = 0;
     function measure() {
+      measuredAt = scroller!.scrollTop;
       const top = scroller!.getBoundingClientRect().top - el!.getBoundingClientRect().top;
       const from=Math.max(0,Math.floor(top/height)-12);
       const end=Math.min(count,Math.ceil((top+scroller!.clientHeight)/height)+12);
       setRange(old=>old[0]===from && old[1]===end ? old : [from,end]);
     }
+    function onScroll() {
+      if (!stride || Math.abs(scroller!.scrollTop - measuredAt) >= stride) measure();
+    }
     measure();
     const observer=new ResizeObserver(measure);
     observer.observe(scroller);
     observer.observe(el.parentElement!);
-    scroller.addEventListener("scroll",measure,{passive:true});
+    scroller.addEventListener("scroll",onScroll,{passive:true});
     return ()=>{
       observer.disconnect();
-      scroller.removeEventListener("scroll",measure);
+      scroller.removeEventListener("scroll",onScroll);
     };
   },[windowed,count,height]);
   if(!windowed) return <div ref={ref} className={className}>{items.map(children)}</div>;

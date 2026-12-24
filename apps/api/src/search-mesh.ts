@@ -34,7 +34,7 @@ export function syntheticId(prefix: "sv" | "au" | "dz", rawId: string): string {
 }
 
 export function isSyntheticId(id: string): boolean {
-  return /^(?:sv|au|dz)_[\w-]{8}$/.test(id);
+  return /^(?:sv|au|dz|lc|ar)_[\w-]{8}$/.test(id);
 }
 
 function safeArt(url?: string): string {

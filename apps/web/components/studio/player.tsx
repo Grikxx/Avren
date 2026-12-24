@@ -73,15 +73,17 @@ export function Transport() {
     </div>
   );
 }
-export function Timeline() {
+export function Timeline({ wave = false }: { wave?: boolean }) {
   const { music } = useStudio();
   const { track } = music.state;
   const elapsed = usePosition(music);
   const [scrub, setScrub] = useState<number>();
   const position = scrub ?? elapsed;
+  const progress = (100 * position) / (track.duration || 1) + "% 100%";
   return (
     <div className="timeline">
       <time>{time(position)}</time>
+      {wave && <span aria-hidden="true" className="phone-wave" style={{ backgroundSize: progress }}/>}
       <input
         aria-label="Seek"
         type="range"
@@ -99,9 +101,7 @@ export function Timeline() {
           setScrub(undefined);
         }}
         onPointerCancel={() => setScrub(undefined)}
-        style={{
-          backgroundSize: (100 * position) / (track.duration || 1) + "% 100%",
-        }}
+        style={{ backgroundSize: progress }}
       />
       <time>{time(track.duration)}</time>
     </div>

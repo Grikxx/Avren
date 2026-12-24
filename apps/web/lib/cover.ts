@@ -32,7 +32,7 @@ export function fallbackCover(image: HTMLImageElement) {
   if (source.endsWith("/art/records.jpg")) return;
   if (original && source !== original && source === image.dataset.upgraded) {
     image.src = original;
-  } else if (video && /^[\w-]{11}$/.test(video) && !/^(?:sv|au|dz)_/.test(video) && !source.includes("ytimg.com/")) {
+  } else if (video && /^[\w-]{11}$/.test(video) && !/^(?:sv|au|dz|lc|ar)_/.test(video) && !source.includes("ytimg.com/")) {
     image.src = "https://i.ytimg.com/vi/" + video + "/hqdefault.jpg";
   } else {
     image.src = "/art/records.jpg";

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, type PointerEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, type PointerEvent, type MouseEvent } from "react";
 import { useStudio } from "@/lib/studio";
 
 export const tabs = ["home", "stats", "suggestions", "library"] as const;
@@ -16,9 +16,23 @@ function direction(start: Drag, x: number, y: number) {
   return { action, amount, complete: distance > (fast ? 36 : 66) };
 }
 
-// Gesture surfaces use pointer capture only after the drag starts, so a tap
-// still reaches its button. No React state or layout reads on pointermove.
-export function useSwipe(actions: Partial<Record<Direction, () => void>>, sheet = false) {
+// Continue from the last touch position. Resetting the drag before starting
+// a new animation would briefly send the player back towards the top.
+export function minimizePlayer(expand: (value: boolean) => void) {
+  const player = document.querySelector<HTMLElement>(".android.motion .phone-full");
+  if (!player) return expand(false);
+  if (player.hasAttribute("data-closing")) return;
+  player.setAttribute("data-closing", "");
+  const exit = player.animate(
+    [{ translate: player.style.translate || "0 0" }, { translate: "0 100%" }],
+    { duration: 225, easing: "cubic-bezier(.32,0,.52,1)", fill: "forwards" },
+  );
+  exit.onfinish = () => expand(false);
+}
+
+// Capture only after the gesture locks. Horizontal drags move the sleeve,
+// vertical drags move the entire player, including its playback controls.
+export function useSwipe(actions: Partial<Record<Direction, () => void>>, surface: "mini" | "player" | "sheet" = "mini") {
   const drag = useRef<(Drag & { id: number; el: HTMLElement }) | null>(null);
   const moved = useRef(false);
   // A fling can suppress the next simulated mouse click in WebView.
@@ -38,11 +52,11 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, sheet 
     const start = drag.current;
     if (!start || start.id !== e.pointerId) return;
     drag.current = null;
-    start.el.removeAttribute("data-dragging");
-    start.el.style.removeProperty("translate");
-    if (cancelled || !start.axis) return;
+    if (!start.axis) return;
     const { action, complete } = direction(start, e.clientX, e.clientY);
-    if (complete) actions[action]?.();
+    if (!cancelled && complete) actions[action]?.();
+    start.el.removeAttribute("data-dragging");
+    if (!start.el.hasAttribute("data-closing")) start.el.style.removeProperty("translate");
   }
   return {
     ref: touch,
@@ -51,7 +65,7 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, sheet 
       moved.current = false;
       drag.current = {
         id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now(),
-        el: sheet ? e.currentTarget.closest("dialog")! : e.currentTarget,
+        el: surface === "sheet" ? e.currentTarget.closest("dialog")! : e.currentTarget,
       };
     },
     onPointerMove(e: PointerEvent<HTMLElement>) {
@@ -62,9 +76,13 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, sheet 
       if (!moved.current) {
         moved.current = true;
         e.currentTarget.setPointerCapture(e.pointerId);
+        if (surface === "player") start.el = start.axis === "y"
+          ? e.currentTarget.parentElement!
+          : e.currentTarget.querySelector<HTMLElement>(".phone-art")!;
         start.el.setAttribute("data-dragging", "");
       }
-      const d = Math.sign(amount) * Math.min(Math.abs(amount) * (actions[action] ? .72 : .1), 160);
+      const dismiss = surface !== "mini" && action === "down";
+      const d = !actions[action] ? amount * .1 : dismiss ? amount * .94 : amount * .78 / (1 + Math.abs(amount) / 310);
       start.el.style.translate = start.axis === "x" ? d + "px 0" : "0 " + d + "px";
     },
     onPointerUp: (e: PointerEvent<HTMLElement>) => finish(e, false),
@@ -82,13 +100,27 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, sheet 
 }
 
 export function useAndroidNavigation() {
-  const { client, owner, content, open, panel, music, page, navigate, refresh, refreshing, arrows, go, phoneSearch, closePhoneSearch } = useStudio();
+  const { client, owner, content, open, panel, music, page, navigate, refresh, refreshing, arrows, go, phoneSearch, closePhoneSearch, motion, design } = useStudio();
+  const lastPage = useRef(page);
+  useLayoutEffect(() => {
+    const from = lastPage.current;
+    lastPage.current = page;
+    const main = content.current;
+    if (client !== "android" || !main || page === from || !motion || design.transition === "Instant") return;
+    const offset = tabs.findIndex(t => t === page) - tabs.findIndex(t => t === from);
+    const slide = design.transition === "Slide";
+    const animation = main.animate([
+      { opacity: .42, transform: slide ? "translateX(" + (offset < 0 ? -20 : 20) + "px)" : "none" },
+      { opacity: 1, transform: "none" },
+    ], { duration: 230, easing: "cubic-bezier(.2,.8,.2,1)" });
+    return () => animation.cancel();
+  }, [client, content, page, motion, design.transition]);
 
   const back = useEffectEvent((event: Event) => {
     const popup = document.querySelector<HTMLElement>("[popover]:popover-open");
     if (popup) popup.hidePopover();
     else if (panel) open("");
-    else if (music.expanded) music.expand(false);
+    else if (music.expanded) minimizePlayer(music.expand);
     else if (phoneSearch) closePhoneSearch();
     else if (arrows.back) go(-1);
     else if (page !== "home") navigate("home");
@@ -100,46 +132,54 @@ export function useAndroidNavigation() {
     const index = tabs.findIndex(tab => tab === page);
     const target = tabs[index + offset];
     if (index < 0 || !target) return;
-    content.current?.style.setProperty("--enter-x", offset * 28 + "px");
     navigate(target);
   });
   useEffect(() => {
     const main = content.current;
     if (client !== "android" || !owner || !main) return;
-    let drag: (Drag & { top: boolean; nested: boolean }) | undefined;
-    const parent = main.parentElement!;
+    let drag: (Drag & { top: boolean; target: Element }) | undefined;
+    const indicator = main.parentElement!.querySelector<HTMLElement>(".phone-refresh")!;
+    let pulling = false;
     function reset() {
       drag = undefined;
-      parent.style.removeProperty("--pull");
+      if (pulling) indicator.style.removeProperty("--pull");
+      pulling = false;
     }
     function start(event: TouchEvent) {
       reset();
       const element = event.target as HTMLElement;
       if (event.touches.length !== 1 || element.closest("input,textarea,select,[contenteditable],.grip")) return;
       const point = event.touches[0]!;
-      let top = main!.scrollTop <= 0, nested = false;
-      // Horizontal rails and vertically scrolling chat panes own their gestures.
-      for (let el: HTMLElement | null = element; el && el !== main; el = el.parentElement) {
-        if (el.scrollTop > 0) top = false;
-        if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) nested = true;
-      }
-      drag = { x: point.clientX, y: point.clientY, time: performance.now(), top, nested };
+      const top = main!.scrollTop <= 0 && !element.closest(".chat");
+      drag = { x: point.clientX, y: point.clientY, time: performance.now(), top, target: element };
     }
     function move(event: TouchEvent) {
       if (!drag || event.touches.length !== 1) return reset();
       const point = event.touches[0]!;
       const { action, amount } = direction(drag, point.clientX, point.clientY);
-      if (drag.axis === "y" && drag.top && action === "down" && main!.scrollTop <= 0)
-        parent.style.setProperty("--pull", String(Math.min(amount / 92, 1)));
-      else parent.style.removeProperty("--pull");
+      if (drag.axis !== "y" || !drag.top) return;
+      if (action === "up" && !pulling) { drag.top = false; return; }
+      if (!pulling) {
+        // Inspect nested scrollers only for an actual pull, never on taps.
+        for (let el: Element | null = drag.target; el && el !== main; el = el.parentElement) {
+          if (el.scrollTop > 0) { drag.top = false; return; }
+        }
+        pulling = true;
+      }
+      // Scope the variable to the indicator, avoiding a cascade over the list.
+      indicator.style.setProperty("--pull", String(Math.max(0, Math.min(amount / 92, 1))));
     }
     function end(event: TouchEvent) {
       if (!drag || event.touches.length) return reset();
       const point = event.changedTouches[0]!;
       const { action, amount, complete } = direction(drag, point.clientX, point.clientY);
-      if (drag.axis === "y" && drag.top && amount >= 92 && main!.scrollTop <= 0) reload();
-      if (drag.axis === "x" && !drag.nested && complete && Math.abs(point.clientY - drag.y) < Math.abs(amount) * .6)
+      if (pulling && amount >= 92 && main!.scrollTop <= 0) reload();
+      if (drag.axis === "x" && complete && Math.abs(point.clientY - drag.y) < Math.abs(amount) * .6) {
+        for (let el: Element | null = drag.target; el && el !== main; el = el.parentElement) {
+          if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return reset();
+        }
         change(action === "left" ? 1 : -1);
+      }
       reset();
     }
     const handleBack = (event: Event) => back(event);

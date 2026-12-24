@@ -57,16 +57,3 @@ export async function premapTrackPipeline(
 
   return "youtube";
 }
-
-// Background concurrency-bounded pre-mapper for freshly imported playlists.
-// Caps at 100 tracks per import so huge playlists never hammer upstreams.
-export function warmImportedPlaylist(tracks: ImportTrack[], maxTracks = 100) {
-  if (!tracks.length || process.env.NODE_ENV === "test") return;
-  const slice = tracks.slice(0, maxTracks);
-  void (async () => {
-    const concurrency = 3;
-    for (let i = 0; i < slice.length; i += concurrency) {
-      await Promise.all(slice.slice(i, i + concurrency).map((t) => premapTrackPipeline(t).catch(() => "youtube")));
-    }
-  })().catch(() => {});
-}

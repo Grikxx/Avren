@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AudioLines } from "lucide-react";
 import { parseLyrics } from "@/lib/lyrics";
 import { usePosition } from "@/lib/use-player";
@@ -6,17 +6,31 @@ import { useStudio } from "@/lib/studio";
 
 type Props = { text: string; offset: number; source?: string };
 
+function TimedWords({ words, offset }: { words: { at: number; text: string }[]; offset: number }) {
+  const { music } = useStudio();
+  const now = usePosition(music) + offset;
+  return words.map((word, j) => (
+    <span key={j} className={now < word.at ? "upcoming" : undefined}>{word.text}</span>
+  ));
+}
+
 export function LyricLines({ text, offset, source }: Props) {
   const { music, motion } = useStudio();
   const { track } = music.state;
-  const position = usePosition(music);
   const rows = useMemo(() => parseLyrics(text), [text]);
   const timed = rows.some((line) => line.at >= 0);
-  const now = position + offset;
-  const index = rows.reduce(
-    (current, line, i) => (line.at >= 0 && line.at <= now ? i : current),
-    -1,
-  );
+  // Only reconcile the sheet when the active line changes. Word timing
+  // subscribes separately inside the single highlighted line.
+  const { clock } = music;
+  const currentLine = () => {
+    const now = clock.read() + offset;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const at = rows[i]!.at;
+      if (at >= 0 && at <= now) return i;
+    }
+    return -1;
+  };
+  const index = useSyncExternalStore(clock.subscribe, currentLine, currentLine);
   const list = useRef<HTMLDivElement>(null);
   const [following, follow] = useState(true);
 
@@ -81,14 +95,7 @@ export function LyricLines({ text, offset, source }: Props) {
               onClick={() => seek(at)}
             >
               {active && words && text
-                ? words.map((word, j) => (
-                    <span
-                      key={j}
-                      className={now < word.at ? "upcoming" : undefined}
-                    >
-                      {word.text}
-                    </span>
-                  ))
+                ? <TimedWords words={words} offset={offset}/>
                 : text || "♪"}
             </button>
           );

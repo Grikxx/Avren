@@ -5,7 +5,7 @@ export type Credit = Pick<Track, "title" | "artist" | "duration"> & {
 };
 export type ImportList = { name: string; credits: Credit[]; missing: string[] };
 
-// Keep a position for unresolved Spotify credits without putting unplayable
+// Keep a position for unresolved credits without putting unplayable
 // placeholders into the audio queue. Deliberate skips stay out of the library.
 export function splitImport(
   rows: { credit: Credit; selected?: Track; skipped?: boolean }[],
@@ -20,8 +20,8 @@ export function splitImport(
     } else if (!skipped) {
       const { title, artist, duration, spotifyTrack } = credit;
       unmatched.push({
-        title,
-        artist,
+        title: title.slice(0, 150),
+        artist: artist.slice(0, 100),
         duration,
         spotifyTrack,
         index: tracks.size + unmatched.length,

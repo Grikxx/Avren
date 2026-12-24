@@ -88,6 +88,7 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         "default-src": ["'self'"],
+        "connect-src": ["'self'", "http://127.0.0.1:47643"],
         "media-src": ["'self'", "blob:"],
         "img-src": [
           "'self'",

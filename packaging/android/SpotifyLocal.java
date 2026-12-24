@@ -4,171 +4,131 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
-// On-device Spotify public playlist/album extractor for Android WebView.
-// Runs on the user's phone & residential IP: $0 Render bandwidth, 0 MB Render RAM,
-// extracts past 100 tracks by scrolling the virtualized grid.
 final class SpotifyLocal {
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
+  private static final String DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+  // WebView's page-finished callback runs after the first playlist response.
+  // Install the same reader as Electron before any of the page scripts execute.
+  private static WebResourceResponse page(Context context, String target) throws Exception {
+    HttpURLConnection connection = (HttpURLConnection) new URL(target).openConnection();
+    connection.setInstanceFollowRedirects(false);
+    connection.setConnectTimeout(7000);
+    connection.setReadTimeout(10000);
+    connection.setRequestProperty("User-Agent", DESKTOP);
+    connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+    try (InputStream input = connection.getInputStream();
+         InputStream script = context.getAssets().open("spotify-preload.cjs")) {
+      String html = new String(MetaProxy.readAll(input, 5000000), StandardCharsets.UTF_8);
+      String reader = new String(MetaProxy.readAll(script, 100000), StandardCharsets.UTF_8);
+      int start = html.indexOf("<head>");
+      if (start < 0) throw new IllegalStateException("Spotify page unavailable");
+      start += 6;
+      String injected = html.substring(0, start) + "<script>" + reader + "</script>" + html.substring(start);
+      return new WebResourceResponse("text/html", "UTF-8", new ByteArrayInputStream(injected.getBytes(StandardCharsets.UTF_8)));
+    } finally {
+      connection.disconnect();
+    }
+  }
 
   static WebResourceResponse extract(Context context, String kind, String id) {
-    if ((!"playlist".equals(kind) && !"album".equals(kind)) || id == null || !id.matches("[A-Za-z0-9]{22}")) {
-      return json(400, "Bad Request", "{\"error\":\"Invalid Spotify link.\"}");
-    }
-    final CountDownLatch latch = new CountDownLatch(1);
-    final AtomicReference<String> out = new AtomicReference<>(null);
-    final AtomicReference<WebView> ref = new AtomicReference<>(null);
-
+    if (!("playlist".equals(kind) || "album".equals(kind)) || !id.matches("[A-Za-z0-9]{22}"))
+      return json(400, "{\"error\":\"Invalid Spotify link.\"}");
+    String target = "https://open.spotify.com/" + kind + "/" + id;
+    CountDownLatch latch = new CountDownLatch(1);
+    AtomicReference<String> out = new AtomicReference<>();
+    AtomicReference<WebView> ref = new AtomicReference<>();
     MAIN.post(() -> {
       try {
-        final WebView wv = new WebView(context.getApplicationContext());
-        ref.set(wv);
-        WebSettings s = wv.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setBlockNetworkImage(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
-        wv.layout(0, 0, 1360, 1800);
-
-        final String js = "(function(){"
-            + "if(window.__avrenSpot)return 'BUSY';"
-            + "window.__avrenSpot='RUN';window.__avrenRes='';"
-            + "(async function(){"
-            + "const sleep=ms=>new Promise(r=>setTimeout(r,ms));"
-            + "let grid=null;const t0=Date.now()+20000;"
-            + "while(Date.now()<t0){grid=document.querySelector('[data-testid=\"playlist-tracklist\"][aria-rowcount],[data-testid=\"album-tracklist\"][aria-rowcount],[role=\"grid\"][aria-rowcount]');"
-            + "if(grid&&grid.querySelector('[data-testid=\"tracklist-row\"]'))break;await sleep(300);}"
-            + "if(!grid){window.__avrenRes=JSON.stringify({error:'Spotify track list did not load.'});window.__avrenSpot='DONE';return;}"
-            + "const h1=document.querySelector('h1');"
-            + "const name=(h1&&h1.textContent||document.title||'Spotify').replace(/\\s*[|-]\\s*Spotify.*$/i,'').trim().slice(0,50);"
-            + "const rc=Number(grid.getAttribute('aria-rowcount'))||0;const total=rc>1?rc-1:0;"
-            + "const map=new Map();let last=0,lastAt=Date.now(),stall=0,end=Date.now()+75000;"
-            + "while(Date.now()<end&&(!total||map.size<total)){"
-            + "const rows=Array.from(grid.querySelectorAll('[data-testid=\"tracklist-row\"]'));"
-            + "for(const row of rows){"
-            + "const ri=row.closest('[aria-rowindex]');const k=ri?Number(ri.getAttribute('aria-rowindex'))-1:map.size+1;"
-            + "const tl=row.querySelector('a[href^=\"/track/\"]');const title=tl&&tl.textContent?tl.textContent.trim():'';"
-            + "const artist=Array.from(row.querySelectorAll('a[href^=\"/artist/\"]')).map(a=>a.textContent.trim()).filter(Boolean).join(', ');"
-            + "const gc=row.querySelector('[role=\"gridcell\"]:last-child');const time=gc&&gc.textContent?gc.textContent.trim():'';"
-            + "const m=tl&&tl.getAttribute('href')?tl.getAttribute('href').match(/\\/track\\/([A-Za-z0-9]{22})/):null;"
-            + "if(title&&artist&&!map.has(k))map.set(k,{i:k,title:title.slice(0,150),artist:artist.slice(0,100),time,st:m?m[1]:undefined});"
-            + "}"
-            + "if(rows.length)rows[rows.length-1].scrollIntoView({block:'center',behavior:'instant'});"
-            + "if(stall>0){let n=grid;while(n){if(n.scrollHeight>n.clientHeight+20)n.scrollTop+=Math.max(450,n.clientHeight*0.85);n=n.parentElement;}window.scrollBy(0,900);}"
-            + "if(map.size>last){last=map.size;lastAt=Date.now();stall=0;}else stall++;"
-            + "if(Date.now()-lastAt>11000&&map.size>0)break;"
-            + "await sleep(stall>2?340:180);"
-            + "}"
-            + "const arr=Array.from(map.values()).sort((a,b)=>a.i-b.i);"
-            + "if(!arr.length){window.__avrenRes=JSON.stringify({error:'No public songs found.'});window.__avrenSpot='DONE';return;}"
-            + "const credits=arr.map(x=>({title:x.title,artist:x.artist,duration:/^\\d+(:[0-5]\\d){1,2}$/.test(x.time)?x.time.split(':').reduce((s,n)=>s*60+Number(n),0):0,...(x.st?{spotifyTrack:x.st}:{})}));"
-            + "window.__avrenRes=JSON.stringify({source:'spotify:" + kind + ":" + id + "',name,credits,missing:[],duplicates:0,truncated:false});"
-            + "window.__avrenSpot='DONE';"
-            + "})();return 'OK';})()";
-
-        final Runnable[] poll = new Runnable[1];
-        final long deadline = System.currentTimeMillis() + 90_000L;
-        poll[0] = () -> {
-          if (latch.getCount() == 0) return;
-          if (System.currentTimeMillis() > deadline) {
-            out.set("{\"error\":\"Spotify local import timed out.\"}");
-            latch.countDown();
-            return;
+        WebView view = new WebView(context.getApplicationContext());
+        ref.set(view);
+        WebSettings settings = view.getSettings();
+        settings.setUserAgentString(DESKTOP);
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setBlockNetworkImage(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
+        view.layout(0, 0, 1360, 1800);
+        view.setWebViewClient(new WebViewClient() {
+          @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+            return r.isForMainFrame() && !target.equals(r.getUrl().toString());
           }
-          wv.evaluateJavascript("window.__avrenSpot==='DONE'?window.__avrenRes:''", val -> {
-            if (val != null && val.length() > 4 && !"\"\"".equals(val) && !"null".equals(val)) {
-              String decoded = unquoteJs(val);
-              if (decoded.startsWith("{")) {
-                out.set(decoded);
-                latch.countDown();
-                return;
-              }
-            }
-            MAIN.postDelayed(poll[0], 600);
-          });
-        };
-
-        wv.setWebViewClient(new WebViewClient() {
-          @Override
-          public void onPageFinished(WebView view, String url) {
-            view.evaluateJavascript(js, null);
-            MAIN.postDelayed(poll[0], 900);
+          @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+            String host = r.getUrl().getHost();
+            if (r.isForMainFrame() && target.equals(r.getUrl().toString())) {
+              try { return page(context, target); }
+              catch (Exception e) { latch.countDown(); }
+            } else if (!r.isForMainFrame() && "https".equals(r.getUrl().getScheme()) && host != null &&
+                host.matches("([a-zA-Z0-9-]+\\.)*(spotify\\.com|spotifycdn\\.com|scdn\\.co)")) return null;
+            return json(403, "{}");
           }
         });
-        wv.loadUrl("https://open.spotify.com/" + kind + "/" + id);
-      } catch (Throwable t) {
-        out.set("{\"error\":\"Local Spotify import failed.\"}");
-        latch.countDown();
-      }
+        view.loadUrl(target);
+        MAIN.postDelayed(new Runnable() {
+          final StringBuilder body = new StringBuilder();
+          @Override public void run() {
+            if (latch.getCount() == 0) return;
+            // Keep individual WebView messages small for multi-thousand-song lists.
+            int pos = body.length();
+            view.evaluateJavascript("window.__avrenResult && (window.__avrenJSON ||= JSON.stringify(window.__avrenResult)).slice("
+                + pos + "," + (pos + 65536) + ")", value -> {
+              if (latch.getCount() == 0) return;
+              try {
+                if (value != null && value.startsWith("\"")) {
+                  String part = (String) new JSONTokener(value).nextValue();
+                  body.append(part);
+                  if (part.length() < 65536) {
+                    out.set(body.toString());
+                    latch.countDown();
+                    return;
+                  }
+                }
+                MAIN.postDelayed(this, body.length() == 0 ? 350 : 0);
+              } catch (Exception e) { latch.countDown(); }
+            });
+          }
+        }, 800);
+      } catch (RuntimeException e) { latch.countDown(); }
     });
-
     try {
-      latch.await(95, TimeUnit.SECONDS);
-    } catch (InterruptedException ignored) {
+      latch.await(125, TimeUnit.SECONDS);
+      String body = out.get();
+      if (body != null) return json(new JSONObject(body).has("error") ? 502 : 200, body);
+    } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } catch (org.json.JSONException ignored) {
     } finally {
+      latch.countDown();
       MAIN.post(() -> {
-        WebView wv = ref.get();
-        if (wv != null) {
-          wv.stopLoading();
-          wv.destroy();
-        }
+        WebView view = ref.get();
+        if (view != null) { view.stopLoading(); view.destroy(); }
       });
     }
-    String body = out.get();
-    if (body == null || body.contains("\"error\":")) {
-      return json(502, "Bad Gateway", body != null ? body : "{\"error\":\"Spotify import unavailable.\"}");
-    }
-    return json(200, "OK", body);
+    return json(502, "{\"error\":\"Could not read this public Spotify playlist on this device. Please retry.\"}");
   }
 
-  private static String unquoteJs(String s) {
-    if (s == null || s.length() < 2 || s.charAt(0) != '"' || s.charAt(s.length() - 1) != '"') return s == null ? "" : s;
-    StringBuilder b = new StringBuilder(s.length());
-    for (int i = 1; i < s.length() - 1; i++) {
-      char c = s.charAt(i);
-      if (c == '\\' && i + 1 < s.length() - 1) {
-        char n = s.charAt(++i);
-        if (n == '"') b.append('"');
-        else if (n == '\\') b.append('\\');
-        else if (n == 'n') b.append('\n');
-        else if (n == 'r') b.append('\r');
-        else if (n == 't') b.append('\t');
-        else if (n == '/') b.append('/');
-        else if (n == 'u' && i + 4 < s.length() - 1) {
-          try {
-            b.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
-            i += 4;
-          } catch (NumberFormatException e) {
-            b.append(n);
-          }
-        } else b.append(n);
-      } else {
-        b.append(c);
-      }
-    }
-    return b.toString();
-  }
-
-  private static WebResourceResponse json(int code, String reason, String body) {
-    return new WebResourceResponse(
-        "application/json",
-        "UTF-8",
-        code,
-        reason,
+  private static WebResourceResponse json(int code, String body) {
+    return new WebResourceResponse("application/json", "UTF-8", code, code == 200 ? "OK" : "Error",
         Collections.singletonMap("Cache-Control", "no-store"),
         new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
   }

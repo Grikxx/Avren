@@ -1,6 +1,7 @@
 // The packaged app and the signed-in web player use the same device resolver.
 // This listener accepts no credentials, URLs, paths to files or shell options.
 const { app } = require("electron");
+const { metadata } = require("./metadata.cjs");
 const { createServer } = require("node:http");
 const { pipeline } = require("node:stream/promises");
 const { Readable } = require("node:stream");
@@ -88,8 +89,11 @@ function listen({ web, bridge }, authorized) {
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       res.setHeader("Cache-Control", "no-store");
       if (req.method === "OPTIONS") return res.writeHead(204).end();
-      const result = await audio(
-        new URL(req.url, bridge),
+      const url = new URL(req.url, bridge);
+      const importing = req.method === "GET" && /^\/__avren\/(meta|spotify)\//.test(url.pathname);
+      if (importing && !(await authorized())) return res.writeHead(401).end();
+      const result = importing ? await metadata(url, abort.signal, authorized) : await audio(
+        url,
         req.method,
         req.headers.range,
         abort.signal,

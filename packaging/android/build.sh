@@ -31,6 +31,7 @@ jar cf "$work/classes.jar" -C "$work/classes" .
 # aapt skips asset directories beginning with an underscore, including _next.
 mkdir -p "$work/assets"
 cp -R ../../apps/web/out/. "$work/assets/"
+cp ../desktop/spotify-preload.cjs "$work/assets/"
 rm -f "$work/assets/sw.js"
 cp ../../release/tools/{yt-dlp,THIRD_PARTY.txt} "$work/assets/"
 unzip -qo ../../release/tools/python.aar 'jni/*/libpython*.so' -d "$work"

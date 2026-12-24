@@ -49,6 +49,30 @@ const credits = songs.map(({ title, artist, duration }) => ({
 }));
 const spotify = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
 const failures = [];
+const bridge = "http://127.0.0.1:47643/__avren/";
+const localReply = (route, json) => route.fulfill({ json, headers: { "Access-Control-Allow-Origin": "*" } });
+const saavn = (route, title, artist = "The Echoes", duration = 12) => localReply(route, {
+  results: [{ id: "test-" + title, title, primary_artists: artist, duration, encrypted_media_url: "fixturemetadata12345" }],
+});
+function youtubePage(name, tracks, continuation) {
+  const contents = tracks.map(({id, title, artist, video}) => ({
+    musicResponsiveListItemRenderer: {
+      playlistItemData: {videoId: id},
+      flexColumns: [
+        {musicResponsiveListItemFlexColumnRenderer: {text: {runs: [{text: title,
+          navigationEndpoint: {watchEndpoint:{videoId:id,watchEndpointMusicSupportedConfigs:{
+            watchEndpointMusicConfig:{musicVideoType: video ? "MUSIC_VIDEO_TYPE_OMV" : "MUSIC_VIDEO_TYPE_ATV"},
+          }}}}]}}},
+        {musicResponsiveListItemFlexColumnRenderer: {text: {runs: [{text: artist,
+          navigationEndpoint: {browseEndpoint:{browseId:"UC"+"x".repeat(22)}}}]}}},
+      ],
+    },
+  }));
+  return { contents: { sectionListRenderer: { contents: [
+    {musicResponsiveHeaderRenderer:{title:{runs:[{text:name}]}}},
+    {musicPlaylistShelfRenderer:{contents, continuations:continuation ? [{nextContinuationData:{continuation}}] : []}},
+  ] } } };
+}
 const title = (page, value) => page.getByTitle(value, { exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const close = (page) => title(page, "Close").click();
@@ -77,22 +101,21 @@ async function client(browser, url, width = 1280, serviceWorkers = "block", sign
   page.on("request", (r) => {
     if (r.url().includes("/api/")) log.push(r.url());
   });
-  await page.route("**/api/playlist", (r) =>
-    r.fulfill({
-      json: {
+  await page.route(bridge + "spotify/**", (r) =>
+    localReply(r, {
         source: spotify,
         name: "River",
         credits,
         missing: [],
         truncated: false,
-      },
     }),
   );
-  await page.route("**/api/match", (r) =>
-    r.fulfill({
-      json: songs.map((song, i) => ({ matched: i !== 2, choices: [song] })),
-    }),
-  );
+  await page.route(bridge + "meta/**", r => localReply(r, {}));
+  await page.route(bridge + "meta/saavn?*", r => {
+    const title = new URL(r.request().url()).searchParams.get("q").split(" The Echoes")[0];
+    return saavn(r, title, title === "Third" ? "Echoes" : "The Echoes");
+  });
+  await page.route(bridge + "meta/youtube/browse?*", r => localReply(r, youtubePage("Coast", songs)));
   await page.route("**/api/lyrics", (r) =>
     r.fulfill({
       json: [
@@ -142,7 +165,7 @@ async function client(browser, url, width = 1280, serviceWorkers = "block", sign
   );
   await page.route("**/api/audio/**", (r) => {
     const url = r.request().url();
-    if (url.endsWith(songs[0].id))
+    if (url.endsWith(songs[0].id) || (new URL(url).searchParams.get("title") === "First" && !url.includes("refresh=1")))
       return r.fulfill({ status: 502, json: { error: "Temporary failure" } });
     const offset = Number(
       r
@@ -339,44 +362,20 @@ async function singleLink(page) {
     title: "Song " + (i + 1),
   }));
   let requests = 0;
-  await page.route("**/api/playlist", (r) => {
-    assert.equal(r.request().postDataJSON().source, spotify);
+  await page.route(bridge + "spotify/**", (r) => {
+    assert.equal(r.request().url(), bridge + "spotify/playlist/" + spotify.split(":")[2]);
     requests++;
-    return r.fulfill({
-      json: {
-        source: spotify,
-        name: "Ocean",
-        credits: list,
-        missing: [],
-        truncated: false,
-      },
-    });
+    return localReply(r, {source:spotify, name:"Ocean", credits:list, missing:[], truncated:false});
   });
   let release;
-  const wait = new Promise((resolve) => {
-    release = resolve;
-  });
+  const wait = new Promise(resolve => { release = resolve; });
   const matched = [];
-  await page.route("**/api/match", async (r) => {
+  await page.route(bridge + "meta/saavn?*", async r => {
     await wait;
-    const batch = r.request().postDataJSON();
-    return r.fulfill({
-      json: batch.map((credit) => {
-        const n = Number(credit.title.slice(5));
-        const retry = matched.length >= list.length;
-        matched.push(n);
-        const track = {
-          ...songs[0],
-          ...credit,
-          id: String(n).padStart(11, "0"),
-        };
-        return {
-          matched: retry || (n !== 9 && n !== 101),
-          suggested: n === 9,
-          choices: [track],
-        };
-      }),
-    });
+    const n = Number(new URL(r.request().url()).searchParams.get("q").split(" ")[1]);
+    const retry = matched.length >= list.length;
+    matched.push(n);
+    return saavn(r, "Song " + n, !retry && [9,101].includes(n) ? "Echoes" : "The Echoes");
   });
   await button(page, "Import playlist").click();
   await page
@@ -387,7 +386,7 @@ async function singleLink(page) {
         "?si=example",
     );
   await button(page, "Preview playlist").click();
-  await dialog(page).getByText("Matching 1–4 of 222…").waitFor();
+  await dialog(page).getByText("Matching on device… 0/222").waitFor();
   await close(page);
   await button(page, "Home").click();
   release();
@@ -396,7 +395,9 @@ async function singleLink(page) {
   await dialog(page)
     .getByText("220 songs ready · 2 awaiting a match")
     .waitFor();
-  await button(page, "Use 1 best match").click();
+  const ninth = dialog(page).locator(".match-entry").nth(8);
+  await ninth.locator("summary").click();
+  await ninth.locator(".track-info").first().click();
   await button(page, "Save playlist").click();
   await title(page, "Playlist options").click();
   await button(page, "Match 1 remaining song").waitFor();
@@ -417,7 +418,8 @@ async function singleLink(page) {
   await page.reload({ waitUntil: "domcontentloaded" });
   const all = await saved();
   assert.equal(requests, 1);
-  assert.deepEqual(matched, [...list.map((_, i) => i + 1), 101]);
+  assert.equal(matched.pop(), 101);
+  assert.deepEqual(matched.sort((a,b) => a-b), list.map((_,i) => i+1));
   assert.deepEqual(
     all.tracks.map((t) => t.title),
     list.map((t) => t.title),
@@ -425,30 +427,55 @@ async function singleLink(page) {
   assert.equal(all.unmatched, undefined);
 }
 
+async function youtubeImport(browser, url) {
+  const {page,log} = await client(browser,url);
+  const name = "profile_" + profile;
+  const second = await client(browser,url,1280,"block",true);
+  await signIn(second.page,false,name,false);
+  const calls = [];
+  const raw = {...songs[0],title:"OutStation - Dilhaara (Official Music Video) | New Song 2026",artist:"Studio Channel",video:true};
+  await page.route(bridge + "meta/youtube/browse?*", r => {
+    const data = JSON.parse(new URL(r.request().url()).searchParams.get("body"));
+    calls.push(data.continuation || data.browseId);
+    return localReply(r, data.continuation
+      ? youtubePage("My playlist", [songs[1]])
+      : youtubePage("My playlist", [raw], "next-1"));
+  });
+  await page.route(bridge + "meta/saavn?*", r => {
+    const q = new URL(r.request().url()).searchParams.get("q");
+    if (q === "Dilhaara OutStation") return saavn(r,"Dilhaara","Outstation",149);
+    return saavn(r,"Second");
+  });
+  await button(page,"Import playlist").click();
+  await page.getByLabel("Playlist link or ID").fill("https://music.youtube.com/playlist?list=PLBCF2DAC6FFB574DE");
+  await button(page,"Preview playlist").click();
+  await dialog(page).getByText("2 songs ready").waitFor();
+  await button(page,"Save playlist").click();
+  await page.getByRole("heading",{name:"My playlist",exact:true}).waitFor();
+  await second.page.getByText("My playlist",{exact:true}).first().waitFor();
+  await second.page.getByText("My playlist",{exact:true}).first().click();
+  await second.page.locator("main").getByText("Dilhaara",{exact:true}).first().waitFor();
+  const list = (await (await second.page.request.get(url + "/api/me")).json()).library.playlists[0];
+  assert.deepEqual(list.tracks.map(t => t.title), ["Dilhaara","Second"]);
+  assert.equal(list.tracks[0].duration,149);
+  assert.match(list.tracks[0].id,/^sv_/);
+  assert(!JSON.stringify(list).includes("fixturemetadata"));
+  assert.deepEqual(calls,["VLPLBCF2DAC6FFB574DE","next-1"]);
+  assert.equal(log.filter(s => s.endsWith("/api/library")).length,1);
+  assert(!log.some(s=>/\/api\/(playlist|match|search)\b/.test(s)));
+  await second.page.close();
+  await page.close();
+}
+
 async function fullSpotify(page) {
-  await page.route("**/api/playlist", (r) =>
-    r.fulfill({
-      json: {
-        source: spotify,
-        name: "Long",
-        credits: Array(100).fill(credits[0]),
-        missing: [],
-        truncated: true,
-      },
-    }),
-  );
-  await page.route("**/api/match", (r) => {
-    const rows = r.request().postDataJSON();
-    return r.fulfill({
-      json: rows.map(({ spotifyTrack }) => {
-        const track = {
-          ...songs[0],
-          title: "Song " + Number(spotifyTrack),
-          id: spotifyTrack.slice(-11),
-        };
-        return { credit: track, matched: true, choices: [track] };
-      }),
-    });
+  await page.route(bridge + "spotify/**", r => localReply(r, {
+    source: spotify, name:"Long", credits: Array(100).fill(credits[0]), missing:[], truncated:true,
+  }));
+  await page.route(bridge + "meta/track/*", r => {
+    const n = Number(r.request().url().split("/").pop());
+    const entity = {title: "Song " + n, artists:[{name: "The Echoes"}], duration:12000};
+    return r.fulfill({headers:{"Access-Control-Allow-Origin":"*"}, body:
+      '<script id="__NEXT_DATA__">' + JSON.stringify({props:{pageProps:{state:{data:{entity}}}}}) + '</script>'});
   });
   await button(page, "Import playlist").click();
   await page.getByLabel("Playlist link or ID").fill(spotify);
@@ -1281,6 +1308,19 @@ async function run() {
       headless: true,
       executablePath: process.env.CHROME_BIN,
     });
+    if (process.argv.includes("--imports")) {
+      await youtubeImport(browser,url);
+      console.log("On-device YouTube pagination, studio replacement and cross-session sync passed.");
+      const linked = await client(browser, url);
+      await singleLink(linked.page);
+      assert(!linked.log.some(s=>/\/api\/(playlist|match|search)\b/.test(s)));
+      console.log("On-device 222-song Spotify import, order and retry passed.");
+      const large = await client(browser,url);
+      await fullSpotify(large.page);
+      console.log("Partial import warning, individual credits and restore passed.");
+      assert.deepEqual(failures, []);
+      return;
+    }
     await newMixes(browser,url);
     console.log("Mood picker, EP and podcast discovery, multi-artist and song-style mixes passed.");
     await studio(browser, url);

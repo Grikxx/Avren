@@ -550,7 +550,7 @@ final class DeviceAudio {
         String dur = uri.getQueryParameter("duration");
         if (dur != null) duration = Math.max(0, Integer.parseInt(dur));
       } catch (NumberFormatException ignored) {}
-      boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_");
+      boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_") || id.startsWith("lc_") || id.startsWith("ar_");
       boolean allowSaavn = !"webm".equals(format)
         && (skip == null || !skip.contains("saavn"))
         && title != null && !title.isEmpty()

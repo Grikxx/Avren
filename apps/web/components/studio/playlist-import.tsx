@@ -1,44 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListMusic, Play, Search } from "lucide-react";
 import { playlistId, time, type Playlist, type Track } from "@/lib/catalog";
-import { hasLocalMetaBridge } from "@/lib/device-meta";
-import { matchStudioTrackOnDevice, upgradeYouTubeTracksOnDevice } from "@/lib/studio-cleaner";
+import { deviceImporter, type ImportSource as Source } from "@/lib/device-import";
+import { createMatcher, type MatchEntry as Entry } from "@/lib/studio-cleaner";
+import { indexLocalTracks } from "@/lib/local-audio";
+import { copies } from "@/lib/audio-cache";
 import { useStudio } from "@/lib/studio";
 import { ImportFiles } from "./import-files";
-import { Artwork } from "./artwork";
 import {
   restoreImport,
   splitImport,
-  type Credit,
   type ImportList,
 } from "@/lib/playlist-data";
-import { api, ApiError, message } from "@/lib/api";
+import { message } from "@/lib/api";
 
-type Source = {
-  kind?: Playlist["kind"];
-  name: string;
-  source: string;
-  tracks?: Track[];
-  credits?: Credit[];
-  missing: string[];
-  duplicates?: number;
-  truncated: boolean;
-};
-type Choice = {
-  credit?: Credit;
-  choices: Track[];
-  matched: boolean;
-  suggested?: boolean;
-  failed?: boolean;
-};
-type Entry = {
-  credit: Credit;
-  options: Track[];
-  selected?: Track;
-  suggested?: boolean;
-  skipped?: boolean;
-  failed?: boolean;
-};
 type Preview = Source & { entries: Entry[]; savedId?: string };
 function playable(track: Track): Entry {
   return { credit: track, selected: track, options: [track] };
@@ -52,13 +27,18 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
   const [busy, setBusy] = useState(false);
   const [status, show] = useState("");
   const { music } = useStudio();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   async function find() {
     setBusy(true);
     try {
-      const tracks = await api<Track[]>("search", { query, kind: "song" });
+      const controller = new AbortController();
+      request.current?.abort();
+      request.current = controller;
+      const tracks = await createMatcher([], controller.signal).search(query.trim());
       show(tracks.length ? "" : "No matches. Try another title.");
       if (tracks.length)
-        pick({ ...row, options: tracks, suggested: false });
+        pick({ ...row, options: tracks, failed: false });
     } catch (error) {
       show(message(error));
     } finally {
@@ -144,6 +124,7 @@ function Review({ row, pick }: { row: Entry; pick: (value: Entry) => void }) {
 export function PlaylistImport() {
   const {
     library,
+    owner,
     update,
     ready,
     importSource,
@@ -182,157 +163,32 @@ export function PlaylistImport() {
       request.current = abort;
       show(undefined);
       progress(
-        file || source.startsWith("spotify:")
+        (file && !saved) || source.startsWith("spotify:")
           ? "Reading Spotify playlist…"
           : "Opening playlist…",
       );
       try {
-        let data: Source | undefined = partialPreview || (file ? { ...file, source, truncated: false } : undefined);
-        // On Desktop & Android, extract Spotify playlists/albums LOCALLY on-device first:
-        // $0 Render bandwidth, 0 MB Render RAM, uses the user's own IP & reads past 100 tracks.
-        if (!data && source.startsWith("spotify:") && typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/")) {
-          const parts = source.split(":");
-          if (parts.length === 3 && (parts[1] === "playlist" || parts[1] === "album") && /^[A-Za-z0-9]{22}$/.test(parts[2]!)) {
-            progress("Reading Spotify playlist on this device…");
-            try {
-              const localRes = await fetch(`/__avren/spotify/${parts[1]}/${parts[2]}`, {
-                signal: abort.signal,
-                cache: "no-store",
-              });
-              if (localRes.ok) {
-                data = (await localRes.json()) as Source;
-              } else if (localRes.status !== 404) {
-                const body = (await localRes.json().catch(() => null)) as { error?: string } | null;
-                throw new Error(body?.error || "Could not read this Spotify playlist on this device. Make sure it is public.");
-              }
-            } catch (localErr) {
-              if (localErr instanceof Error && !/Failed to fetch|NetworkError/i.test(localErr.message)) {
-                throw localErr;
-              }
-              /* Fall back to server importer only if local bridge is absent */
-            }
-          }
-        }
-        if (!data) {
-          data = await api<Source>("playlist", { source }, abort.signal);
-        }
+        const importer = deviceImporter(abort.signal);
+        const data: Source = partialPreview || (file
+          ? { ...file, source, truncated: false }
+          : await importer.read(source));
         if (abort.signal.aborted) return;
-        if (data.truncated && data.credits && !partialPreview) {
+        if (data.truncated && !partialPreview) {
           setPartial(data);
           return;
         }
-        if (data.tracks?.length && !source.startsWith("spotify:") && hasLocalMetaBridge()) {
-          // On-device YouTube-video -> clean 320k studio song upgrade (0% Render load!)
-          const res = await upgradeYouTubeTracksOnDevice(
-            data.tracks,
-            (done, total, up) => progress(`Upgrading to 320k studio songs… ${done}/${total} (${up} cleaned)`),
-            abort.signal,
-          );
-          if (abort.signal.aborted) return;
-          data.tracks = res.tracks;
-        }
-        const entries: Entry[] = (data.tracks ?? []).map(playable);
-        if (data.credits) {
-          const credits = data.credits;
-          const localSlots: (Entry | undefined)[] = new Array(credits.length);
-          const pendingServer: { idx: number; credit: Credit }[] = [];
-          if (hasLocalMetaBridge()) {
-            let done = 0;
-            let cursor = 0;
-            const runLocal = async () => {
-              while (cursor < credits.length) {
-                if (abort.signal.aborted) return;
-                const idx = cursor++;
-                const c = credits[idx]!;
-                const hit = await matchStudioTrackOnDevice(c, abort.signal).catch(() => undefined);
-                if (hit) localSlots[idx] = playable(hit);
-                else pendingServer.push({ idx, credit: c });
-                done++;
-                if (done % 3 === 0 || done === credits.length) {
-                  progress(`Matching on device (320k studio)… ${done}/${credits.length}`);
-                }
-              }
-            };
-            await Promise.all(Array.from({ length: Math.min(4, credits.length) }, runLocal));
-            if (abort.signal.aborted) return;
-          }
-          const serverQueue = hasLocalMetaBridge()
-            ? pendingServer
-            : credits.map((credit, idx) => ({ idx, credit }));
-          for (let i = 0; i < serverQueue.length; i += 4) {
-            if (abort.signal.aborted) return;
-            progress(
-              "Matching " +
-                (i + 1) +
-                "–" +
-                Math.min(i + 4, serverQueue.length) +
-                " of " +
-                serverQueue.length +
-                "…",
-            );
-            const slice = serverQueue.slice(i, i + 4);
-            const batch = slice.map((x) => x.credit);
-            let attempts = 0;
-            let answers: Choice[];
-            for (;;) {
-              try {
-                answers = await api<Choice[]>(
-                  "match",
-                  batch.map((c) =>
-                    c.spotifyTrack ? { spotifyTrack: c.spotifyTrack } : c,
-                  ),
-                  abort.signal,
-                );
-                break;
-              } catch (e) {
-                if (abort.signal.aborted) return;
-                if (++attempts > 3) {
-                  answers = batch.map(() => ({
-                    choices: [],
-                    matched: false,
-                    failed: true,
-                  }));
-                  break;
-                }
-                const seconds =
-                  e instanceof ApiError && e.status === 429
-                    ? Math.max(2, e.retryAfter)
-                    : attempts * 2;
-                progress(
-                  "Waiting " + seconds + " s to retry at song " + (i + 1) + "…",
-                );
-                await new Promise<void>((resolve) => {
-                  const stop = () => {
-                    clearTimeout(timer);
-                    abort.signal.removeEventListener("abort", stop);
-                    resolve();
-                  };
-                  const timer = setTimeout(stop, seconds * 1000);
-                  abort.signal.addEventListener("abort", stop, { once: true });
-                });
-                if (abort.signal.aborted) return;
-              }
-            }
-            if (answers.length !== batch.length)
-              throw new Error(
-                "Song matching was interrupted. Retry this playlist.",
-              );
-            answers.forEach((r, j) => {
-              const slot: Entry = {
-                credit: r.credit ?? batch[j]!,
-                options: r.choices,
-                selected: r.matched ? r.choices[0] : undefined,
-                suggested: r.suggested,
-                failed: r.failed,
-              };
-              if (hasLocalMetaBridge()) localSlots[slice[j]!.idx] = slot;
-              else entries.push(slot);
-            });
-          }
-          if (hasLocalMetaBridge()) {
-            for (const slot of localSlots) if (slot) entries.push(slot);
-          }
-        }
+        const credits = data.credits;
+        progress("Checking songs on this device…");
+        const [files, downloads] = await Promise.all([
+          indexLocalTracks(owner).then(index => index.tracks).catch(() => []),
+          copies(owner).then(items => items.map(item => item.track)).catch(() => []),
+        ]);
+        if (abort.signal.aborted) return;
+        const matcher = createMatcher([...files, ...downloads], abort.signal, importer);
+        progress("Matching on device… 0/" + credits.length);
+        const entries: Entry[] = data.kind === "podcast"
+          ? credits.flatMap(item => item.song ? [playable(item.song)] : [])
+          : await matcher.batch(credits, done => progress("Matching on device… " + done + "/" + credits.length));
         if (!entries.length)
           return fail("No songs available. Try another playlist.");
         if (abort.signal.aborted) return;
@@ -350,7 +206,7 @@ export function PlaylistImport() {
         if (!abort.signal.aborted) progress("");
       }
     },
-    [],
+    [owner],
   );
   // This component stays mounted for the current listener. Closing the dialog
   // leaves matching and review in place, while changing accounts cancels both.
@@ -429,13 +285,8 @@ export function PlaylistImport() {
       ? i.id === preview.savedId
       : preview?.source && i.source === preview.source,
   );
-  const spotify = !!preview?.credits;
   const skipped = preview?.entries.filter((row) => row.skipped).length ?? 0;
-  const suggested =
-    preview?.entries.filter(
-      (row) => !row.selected && !row.skipped && row.suggested,
-    ).length ?? 0;
-  const duplicates = (preview?.duplicates || 0) + repeated;
+  const duplicates = repeated;
   async function save() {
     if (!preview || (!tracks.length && !unmatched.length)) return;
     const p = {
@@ -552,13 +403,10 @@ export function PlaylistImport() {
               : ""}
             {skipped ? " · " + skipped + " skipped" : ""}
           </p>
-          {spotify && (
-            <p>
-              {preview.entries.length} songs from Spotify. Review the YouTube
-              Music matches below. You can finish matching any remaining songs
-              after saving.
-            </p>
-          )}
+          <p>
+            Matched on this device. Saving syncs the playlist to your account.
+            You can review unmatched songs now or retry them later.
+          </p>
           {preview.truncated && (
             <>
               <p role="alert">
@@ -576,76 +424,27 @@ export function PlaylistImport() {
               ))}
             </details>
           )}
-          {spotify && (
-            <div className="compact">
-              <button
-                type="button"
-                aria-pressed={reviewOnly}
-                onClick={() => filter(!reviewOnly)}
-              >
-                Needs review · {unmatched.length}
-              </button>
-              {!!suggested && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    show({
-                      ...preview,
-                      entries: preview.entries.map((row) =>
-                        !row.selected &&
-                        !row.skipped &&
-                        row.suggested &&
-                        row.options[0]
-                          ? { ...row, selected: row.options[0] }
-                          : row,
-                      ),
-                    });
-                    filter(false);
-                  }}
-                >
-                  Use {suggested} best {suggested === 1 ? "match" : "matches"}
-                </button>
-              )}
-            </div>
-          )}
+          <button
+            type="button"
+            aria-pressed={reviewOnly}
+            onClick={() => filter(!reviewOnly)}
+          >
+            Needs review · {unmatched.length}
+          </button>
           <div className="import-songs">
-            {spotify
-              ? visible.map(({ row, i }) => (
-                  <Review
-                    key={i}
-                    row={row}
-                    pick={(next) =>
-                      show((p) =>
-                        p?.entries[i] === row
-                          ? {
-                              ...p,
-                              entries: p.entries.map((r, j) =>
-                                i === j ? next : r,
-                              ),
-                            }
-                          : p,
-                      )
-                    }
-                  />
-                ))
-              : tracks.map((t) => (
-                  <button
-                    type="button"
-                    className="track-info"
-                    key={t.id}
-                    onClick={() =>
-                      music.state.track.id === t.id
-                        ? music.toggle()
-                        : music.play(t, tracks)
-                    }
-                  >
-                    <Artwork track={t}/>
-                    <span className="labels">
-                      <b>{t.title}</b>
-                      <small>{t.artist}</small>
-                    </span>
-                  </button>
-                ))}
+            {visible.map(({ row, i }) => (
+              <Review
+                key={i}
+                row={row}
+                pick={(next) =>
+                  show((p) =>
+                    p?.entries[i] === row
+                      ? { ...p, entries: p.entries.map((r, j) => i === j ? next : r) }
+                      : p,
+                  )
+                }
+              />
+            ))}
           </div>
           {tracks.length > 0 && (
             <div className="compact">
@@ -674,8 +473,7 @@ export function PlaylistImport() {
         <>
           <p>
             Paste a public Spotify, YouTube Music or YouTube playlist link.
-            Avren reads the full list and matches Spotify songs on YouTube
-            Music.
+            Avren checks your device first, then looks for matching studio recordings.
           </p>
           <label>
             Playlist link or ID

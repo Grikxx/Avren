@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUpRight, AudioLines, ChartNoAxesColumn, ChevronDown, ChevronRight,
-  Compass, Download, Ellipsis, Heart, History, House, Import, Library,
+  ArrowUpRight, AudioLines, ChevronDown, ChevronRight,
+  CloudDownload, Ellipsis, Heart, History, Import, Sparkles,
   ListMusic, MessageCircle, MicVocal, MonitorSpeaker, Pause, Play, RefreshCw,
   Search, SkipBack, SkipForward, Users, X,
 } from "lucide-react";
@@ -13,27 +13,37 @@ import { Artwork, PlaylistArt } from "./artwork";
 import { ArtistLinks, Artists, PlayCount } from "./artists";
 import { Like, Row, Results } from "./browse";
 import { Timeline, Transport, Recovery } from "./player";
-import { tabs, useSwipe } from "./gestures";
+import { minimizePlayer, tabs, useSwipe } from "./gestures";
 
-const destinations = [
-  [House, "Home"], [ChartNoAxesColumn, "Stats"], [Compass, "Discover"], [Library, "Library"],
+const labels = ["Home", "Stats", "Discover", "Library"] as const;
+const symbols = [
+  <path key="home" d="M3 10.7Q3 9 4.5 7.9l5.6-4.3q1.9-1.5 3.8 0l5.6 4.3Q21 9 21 10.7V18q0 3-3 3h-3v-5a3 3 0 00-6 0v5H6q-3 0-3-3Z"/>,
+  <g key="stats" strokeWidth="3.4"><path d="M4.5 14v6"/><path d="M12 4v16"/><path d="M19.5 9v11"/></g>,
+  <g key="discover"><circle fill="none" cx="12" cy="12" r="9.7"/><path fill="currentColor" d="m16 8-2.3 5.7L8 16l2.3-5.7Z"/></g>,
+  <g key="library"><rect x="3" y="3" width="4" height="18" rx="1.5"/><path d="M11 4v16"/><rect x="15" y="4" width="4" height="16" rx="1.5" transform="rotate(-14 17 4)"/></g>,
 ] as const;
 
+function Signal() {
+  return <span className="phone-signal" aria-hidden="true"><i/><i/><i/><i/><i/></span>;
+}
+
 export function AndroidTabs() {
-  const { navigate, page, music, content, downloads, challengeInvite, phoneSearch, closePhoneSearch } = useStudio();
+  const { navigate, page, music, downloads, challengeInvite, phoneSearch, closePhoneSearch } = useStudio();
   const active = tabs.findIndex(tab => tab === page);
+  const selected = active >= 0 || page === "chat" ? active : tabs.indexOf("library");
   return (
     <nav className="phone-tabs" aria-label="Navigation" inert={music.expanded}>
+      <div className="phone-cursor" aria-hidden="true" style={{
+        transform: "translateX(" + Math.max(0, selected) * 100 + "%)", opacity: selected < 0 ? 0 : 1,
+      }}/>
       {tabs.map((tab, i) => {
-        const [Icon, label] = destinations[i]!;
-        const current = active === i || (tab === "library" && active < 0 && page !== "chat");
-        return <button key={tab} aria-current={current ? "page" : undefined} onClick={() => {
+        return <button key={tab} aria-current={selected === i ? "page" : undefined} onClick={() => {
           if (phoneSearch && page === tab) return closePhoneSearch();
-          content.current?.style.setProperty("--enter-x", Math.sign(i - active) * 24 + "px");
           navigate(tab);
         }}>
-          <span><Icon/>{((tab === "library" && downloads.progress) || (tab === "stats" && challengeInvite)) && <i/>}</span>
-          {label}
+          <span><svg viewBox="0 0 24 24" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{symbols[i]}</svg>
+            {((tab === "library" && downloads.progress) || (tab === "stats" && challengeInvite)) && <i/>}</span>
+          {labels[i]}
         </button>;
       })}
     </nav>
@@ -54,7 +64,7 @@ export function AndroidBar() {
     }}>
       <Search/>
       <input aria-label="Search music" ref={searchBox} value={query} enterKeyHint="search"
-        placeholder="Songs, artists, albums or a link" onChange={e => setQuery(e.target.value)}
+        placeholder="Search or paste a link" onChange={e => setQuery(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") closePhoneSearch(); }}/>
       {query && <button type="button" aria-label="Clear search" onClick={() => {
         setQuery(""); searchBox.current?.focus();
@@ -67,7 +77,7 @@ export function AndroidBar() {
     </section>
   );
   return <header className="phone-bar">
-    <button className="phone-wordmark" onClick={() => navigate("home")}><img alt="" src="/avren.svg"/>Avren</button>
+    <button className="phone-wordmark" onClick={() => navigate("home")}><Signal/>Avren</button>
     <button aria-label="Search" onClick={() => navigate("search")}><Search/></button>
     <button aria-label="Chat" onClick={() => navigate("chat")}><MessageCircle/>
       {(unread || !!music.jam.invitations.length) && <i/>}</button>
@@ -85,41 +95,76 @@ export function RefreshIndicator() {
   </span>;
 }
 
+function MixRecord({ playing }: { playing: boolean }) {
+  return <span className="phone-disc" data-playing={playing} aria-hidden="true">
+    <svg className="press-label" viewBox="0 0 120 120">
+      <defs>
+        <linearGradient id="sunset" x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="#ffe5a2"/><stop offset=".64" stopColor="#ff805d"/><stop offset="1" stopColor="#fc5084"/>
+        </linearGradient>
+        <path id="press-type" d="M60 60m-44 0a44 44 0 1 1 88 0a44 44 0 1 1-88 0"/>
+      </defs>
+      <circle cx="60" cy="60" r="60" fill="url(#sunset)"/>
+      <circle cx="60" cy="60" r="56" stroke="currentColor" fill="none"/>
+      <text fill="currentColor" fontSize="10" fontWeight="850" letterSpacing="2.4">
+        <textPath href="#press-type" textLength="276">✦ AVREN ✦ DAILY MIX ✦ AVREN ✦ DAILY MIX </textPath>
+      </text>
+      <circle cx="60" cy="60" r="40" fill="#291520"/>
+      <circle cx="60" cy="56" r="26" fill="url(#sunset)"/>
+      <path fill="#291520" d="M22 60h76v7H22zm0 10h76v5H22zm0 9h76v5H22z"/>
+      <path fill="#ffbd83" d="M26 67h68v2H26zm4 7h60v2H30zm5 7h50v2H35zm8 7h34v2H43z"/>
+    </svg>
+    <i/><i/>
+  </span>;
+}
+
 function FeatureRail({ songs }: { songs: Track[] }) {
   const { music, open, importPlaylist, user } = useStudio();
   const [index, select] = useState(0);
   const rail = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.intersectionRatio >= .6) select(Array.from(el.children).indexOf(entry.target));
+      }
+    }, { root: el, threshold: .6 });
+    for (const slide of el.children) observer.observe(slide);
+    return () => observer.disconnect();
+  }, []);
   const playing = music.state.playing && music.state.suggestions;
   const slides = [
     {
-      label: "Made for you", title: "Daily mix", image: "horizon", Icon: playing ? Pause : Play,
+      label: "Made for you", title: "Daily Mix", image: "", Icon: playing ? Pause : Play,
+      action: playing ? "Pause mix" : "Play mix", Badge: Sparkles,
       text: [...new Set(songs.slice(0, 6).map(t => t.artist))].slice(0, 2).join(", "),
       run: () => playing ? music.toggle() : music.play(songs[0]!, songs, true, false),
     },
     {
-      label: "Avren Jam", title: "Listen together", image: "concert", Icon: Users,
+      label: "Avren Jam", title: "Listen together", image: "concert", Icon: Users, action: "Open Jam", Badge: AudioLines,
       text: "Share a live queue with friends", run: () => open(user ? "jam" : "account"),
     },
     {
-      label: "Your library", title: "Bring your music", image: "records", Icon: Import,
+      label: "Your library", title: "Bring your music", image: "records", Icon: Import, action: "Import", Badge: AudioLines,
       text: "Import a playlist or album", run: () => importPlaylist(),
     },
   ];
   return <section className="phone-feature" aria-label="Highlights">
-    <div className="phone-highlights" ref={rail} onScroll={({currentTarget: el}) => {
-      select(Math.round(el.scrollLeft / (el.clientWidth + 12)));
-    }}>
-      {slides.map(({ label, title, text, Icon, image, run }, i) =>
-        <button key={label} onClick={run} aria-label={i ? title : (playing ? "Pause" : "Play") + " daily mix"}>
-          <img src={"/art/" + image + ".jpg"} alt="" fetchPriority={i ? "low" : "high"}/>
-          <span className="phone-caption"><AudioLines/>{label}</span>
+    <div className="phone-highlights" ref={rail}>
+      {slides.map(({ label, title, text, Icon, image, run, action, Badge }, i) =>
+        <button key={label} onClick={run} data-current={index === i} aria-label={i ? title : (playing ? "Pause" : "Play") + " daily mix"}>
+          {image ? <img src={"/art/" + image + ".jpg"} alt="" decoding="async" fetchPriority="low"/> :
+            <MixRecord playing={playing}/>}
+          <span className="phone-caption"><Badge/>{label}</span>
           <strong>{title}</strong>
           <small>{text}</small>
-          <span className="phone-feature-action"><Icon fill={i ? "none" : "currentColor"}/></span>
+          <span className="phone-feature-action"><Icon fill={i ? "none" : "currentColor"}/>{action}</span>
         </button>)}
     </div>
     <div className="phone-pages" aria-hidden="true">
-      {slides.map(({ label }, i) => <i key={label} className={index === i ? "selected" : ""}/>)}
+      {slides.map(({ label }) => <i key={label}/>)}
+      <i className="selected" style={{transform:"translateX(" + index * 100 + "%)"}}/>
     </div>
   </section>;
 }
@@ -136,12 +181,17 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
   const shelf = recent ? library.history : songs;
   const lists = library.playlists.filter(isPlaylist).sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
   const quick = [
-    ["liked", "Liked songs", Heart], ["downloads", "Downloads", Download],
+    ["liked", "Liked songs", Heart], ["downloads", "Downloads", CloudDownload],
     ["history", "History", History], ["artists", "Artists", Users],
   ] as const;
   return <div className="phone-home">
     {account.notice && <p className="notice">{account.notice}</p>}
     {design.spotlight !== "Hidden" && <FeatureRail songs={songs}/>}
+    {design.shortcuts !== "Hidden" && <div className="phone-quick">
+      {quick.map(([id, label, Icon]) => <button key={id} onClick={() => navigate(id)}>
+        <span><Icon fill={id === "liked" ? "currentColor" : "none"}/></span>{label}
+      </button>)}
+    </div>}
     <SectionLink title={recent ? "Recently played" : "Picked for you"} to={recent ? "history" : "suggestions"}/>
     {recent && design.recent === "Rows" ? shelf.slice(0, 4).map(track =>
       <Row key={track.id} track={track} list={shelf}/>) : (
@@ -150,17 +200,15 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
           const active = music.state.track.id === track.id;
           return <button key={track.id} onClick={() => active ? music.toggle() : music.play(track, shelf)}
             aria-label={(active && music.state.playing ? "Pause " : "Play ") + track.title}>
-            <Artwork track={track} size={512}/>
+            <span className="phone-cover">
+              <Artwork track={track} size={512}/>
+              {active && music.state.playing && <Signal/>}
+            </span>
             <b className={active ? "accent" : ""}>{track.title}</b><small>{track.artist}</small>
           </button>;
         })}
       </div>
     )}
-    {design.shortcuts !== "Hidden" && <div className="phone-quick">
-      {quick.map(([id, label, Icon]) => <button key={id} onClick={() => navigate(id)}>
-        <Icon fill={id === "liked" ? "currentColor" : "none"}/>{label}
-      </button>)}
-    </div>}
     {!!lists.length && <>
       <SectionLink title="Your playlists" to="library"/>
       <div className="phone-shelf">
@@ -194,68 +242,63 @@ function MiniPlayer() {
     right: () => music.step(-1),
   });
   return <footer className="phone-mini" {...swipe} inert={music.expanded}>
+    <Artwork className="phone-ambient" track={track}/>
     <button className="mini-open" aria-label="Now playing" onClick={() => music.expand(true)}>
       <Artwork track={track}/>
       <span key={track.id}><b>{track.title}</b><small>{music.remote ? "Playing remotely" : track.artist}</small></span>
     </button>
     <button aria-label="Previous" onClick={() => music.step(-1)}><SkipBack fill="currentColor"/></button>
-    <button aria-label={playing ? "Pause" : "Play"} aria-busy={playing && music.buffering} onClick={music.toggle}>
+    <button className="mini-toggle" aria-label={playing ? "Pause" : "Play"} aria-busy={playing && music.buffering} onClick={music.toggle}>
       {playing ? <Pause fill="currentColor"/> : <Play fill="currentColor"/>}
     </button>
     <button aria-label="Next" disabled={queue.length < 2} onClick={() => music.step(1)}><SkipForward fill="currentColor"/></button>
-    <MiniProgress/>
+    {!music.expanded && <MiniProgress/>}
   </footer>;
 }
 
 function FullPlayer() {
-  const { music, open, menu, motion } = useStudio();
+  const { music, open, menu, design } = useStudio();
   const { track, queue, station } = music.state;
   const container = useRef<HTMLElement>(null);
-  const closing = useRef(false);
-  const { expand } = music;
   useEffect(() => {
-    const player = container.current;
-    closing.current = false;
-    player?.focus({ preventScroll: true });
-    return () => { closing.current = true; };
+    container.current?.focus({ preventScroll: true });
   }, []);
-  function close() {
-    if (closing.current) return;
-    const el = container.current;
-    if (!motion || !el) return expand(false);
-    closing.current = true;
-    const animation = el.animate([{ transform: "translateY(0)" }, { transform: "translateY(100%)" }],
-      { duration: 205, easing: "cubic-bezier(.4,0,.7,.45)", fill: "forwards" });
-    animation.onfinish = () => expand(false);
-  }
+  const close = () => minimizePlayer(music.expand);
   const swipe = useSwipe({
     down: close, up: () => open("queue"),
     left: queue.length > 1 ? () => music.step(1) : undefined,
     right: () => music.step(-1),
-  });
+  }, "player");
   return <section className="phone-full" ref={container} tabIndex={-1} aria-label="Now playing">
+    <Artwork className="phone-ambient" track={track}/>
     <div className="phone-swipe" {...swipe}>
       <header>
         <button aria-label="Minimize player" onClick={close}><ChevronDown/></button>
+        <Signal/>
         <span>{station ? station.name + " station" : music.remote ? "Playing remotely" :
           music.jam.session ? "Avren Jam" : "Now playing"}</span>
         {isLocal(track) ? <button aria-label="Devices" onClick={() => open("devices")}><MonitorSpeaker/></button>
           : <button aria-label="Song options" onClick={() => menu(track)}><Ellipsis/></button>}
       </header>
       <div className="phone-art">
-        <Artwork key={track.id} track={track} size={1080}/>
+        <div className="phone-deck" key={track.id}>
+          {design.artwork === "Vinyl" && <span className="phone-disc" aria-hidden="true"/>}
+          <Artwork className="phone-jacket" track={track} size={1080}/>
+        </div>
       </div>
       <div className="phone-song">
         <div key={track.id}>
           <h1>{track.title}</h1>
-          <ArtistLinks track={track}/>
-          <PlayCount track={track}/>
+          <div className="phone-credits">
+            <ArtistLinks track={track}/>
+            <PlayCount track={track}/>
+          </div>
         </div>
         {!isLocal(track) && <Like track={track}/>}
       </div>
     </div>
     <div className="phone-controls">
-      <Timeline key={track.id}/><Transport/>
+      <Timeline key={track.id} wave={design.seek === "Line"}/><Transport/>
       <div className="phone-actions">
         <button onClick={() => open("lyrics")}><MicVocal/>Lyrics</button>
         <button onClick={() => open("queue")}><ListMusic/>Queue</button>

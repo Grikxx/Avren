@@ -2,7 +2,6 @@ import { z } from "zod";
 import { artworkUrl, HttpError, videoId } from "./db";
 import { matchesCandidate, searchSaavn } from "./jiosaavn";
 import { rememberFastPath } from "./mesh-router";
-import { warmImportedPlaylist } from "./import-pipeline";
 
 const image = (id: string) => "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
 async function metadata(address: string) {
@@ -565,9 +564,6 @@ export function summarize(
   if (!unique.size)
     throw new HttpError(404, "No public songs found in this playlist.");
   const tracks = Array.from(unique.values());
-  // Background Architecture 4 pre-map (L3 JioSaavn -> L4 Audius -> L6 Archive)
-  // for imported YouTube playlists (up to 100 tracks, bounded concurrency).
-  warmImportedPlaylist(tracks, 100);
   return {
     source,
     name: name.trim().slice(0, 50) || "YouTube playlist",

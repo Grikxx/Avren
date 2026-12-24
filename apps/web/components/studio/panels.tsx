@@ -512,7 +512,7 @@ function Devices() {
 
 export function Panels() {
   const { panel, open, library, update, owner,toast,selected,client } = useStudio();
-  const drag = useSwipe({ down: () => open("") }, true);
+  const drag = useSwipe({ down: () => open("") }, "sheet");
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (panel) {

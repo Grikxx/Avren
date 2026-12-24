@@ -17,7 +17,7 @@ The player uses the runtime separately from the Android user interface.
 
 The desktop packages include [Electron 45.8.2](https://github.com/electron/electron/tree/v45.8.2)
 with its Electron and Chromium license files. The player uses Next.js,
-React, Inter, Lucide, csv-parse and music-metadata.
+React, Inter, Lucide, csv-parse, music-metadata and youtubei.js.
 
 The build creates THIRD_PARTY.txt with these notes and the upstream
 licenses. It is included in the APK assets and desktop resources and

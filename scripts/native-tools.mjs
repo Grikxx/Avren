@@ -80,6 +80,7 @@ for (const license of [
   "lucide-react/LICENSE",
   "csv-parse/LICENSE",
   "music-metadata/LICENSE.txt",
+  "youtubei.js/LICENSE",
 ])
   texts.push(
     license,

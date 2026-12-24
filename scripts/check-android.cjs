@@ -1,5 +1,5 @@
 // Exercise the Android-only shell against the exported bundle using real
-// Chromium touch events, a controlled account, and three long audio streams.
+// Chromium touch events, a controlled account, and local test streams.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const { createServer } = require("node:http");
@@ -98,6 +98,11 @@ async function run() {
     if (path==="lyrics") return r.fulfill({json:[{trackName:data.title,artistName:data.artist,duration:180,
       text:"[00:00.00] First line\n[00:06.00] Second line",synced:true}]});
     if (path==="views/"+songs[0].id) return r.fulfill({json:{views:23455678}});
+    if (path==="search/all") return r.fulfill({json:{
+      query:data.query, songs, topResult:songs[0], albums:[], eps:[], artists:[],
+      playlists:[], podcasts:[], sources:[], suggestions:[], degraded:false,
+    }});
+    if (path==="search/suggest") return r.fulfill({json:{suggestions:[]}});
     if (path==="related" || path==="search") return r.fulfill({json:songs});
     return r.fulfill({json:{}});
   });
@@ -116,13 +121,16 @@ async function run() {
     await button("Play Borderline").first().waitFor();
     assert.equal(await page.locator(".back-forward,.side,.tabs,.phone-mini").count(),0);
     await shot("home");
-    await swipe(292,155,-174,3);
+    // Cross the snap midpoint even when the host delivers a slow swipe.
+    await swipe(292,155,-225,3);
     assert(await page.locator(".phone-highlights").evaluate(e=>e.scrollLeft>200));
     assert.equal(await page.locator(".phone-tabs [aria-current]").innerText(),"Home");
     await button("Play Borderline").first().tap();
     await visible("Borderline");
     await page.waitForFunction(()=>localStorage.getItem("avren-lyric-cache-"+localStorage.getItem("avren-local-owner")));
-    const cached = await page.evaluate(async owner => {
+    // The current song and three upcoming songs are saved asynchronously.
+    // Lyrics completing doesn't imply that the last IndexedDB write has landed.
+    const cached = await page.waitForFunction(async owner => {
       const db = await new Promise(resolve => {
         const req=indexedDB.open("avren-copies-"+owner);
         req.onsuccess=()=>resolve(req.result);
@@ -132,9 +140,9 @@ async function run() {
         req.onsuccess=()=>resolve(req.result);
       });
       db.close();
-      return keys;
-    },owner);
-    assert.deepEqual(cached,songs.slice(0,3).map(t=>t.id));
+      return keys.length >= 4 && keys;
+    },owner,{polling:100});
+    assert.deepEqual(await cached.jsonValue(),songs.slice(0,4).map(t=>t.id));
     assert(log.includes("/__avren/session"));
     const loaded = log.filter(s=>s.includes("/audio/")).length;
     assert(log.includes("/__avren/audio/"+songs[1].id) && log.includes("/__avren/audio/"+songs[2].id));
@@ -158,6 +166,12 @@ async function run() {
     const full=page.locator(".phone-full");
     await full.waitFor();
     await shot("player");
+    const seek = full.getByRole("slider",{name:"Seek"});
+    const range = await seek.boundingBox();
+    await seek.tap({position:{x:range.width*.4,y:range.height/2}});
+    await page.waitForFunction(()=>Number(document.querySelector(".phone-full input[type=range]").value)>65);
+    await seek.tap({position:{x:1,y:range.height/2}});
+    await page.waitForFunction(()=>Number(document.querySelector(".phone-full input[type=range]").value)<3);
     await swipe(88,246,177,1);
     await full.getByRole("heading",{name:"Borderline"}).waitFor();
     await button("Lyrics").tap();
@@ -172,7 +186,9 @@ async function run() {
     await full.waitFor({state:"hidden"});
     await button("Library").tap();
     await shot("library");
-    library.likes.push(songs[0]);
+    library.likes.push(songs[0],...Array.from({length:120},(_,i)=>({
+      ...songs[0],id:"98765432"+String(i).padStart(3,"0"),title:"Library track "+i,
+    })));
     const calls = log.filter(s=>s==="me").length;
     await swipe(150,355,0,160);
     await page.getByText("Library updated").waitFor();
@@ -180,6 +196,13 @@ async function run() {
     assert(await page.evaluate(()=>window.decks.some(a=>!a.paused)));
     await page.locator(".library-shortcuts").getByText("Liked Songs").tap();
     await page.locator("main").getByText("Borderline",{exact:true}).waitFor();
+    const list = page.locator("main .song-list.continuous");
+    await list.waitFor();
+    await page.locator("main").evaluate(el=>el.scrollTo(0,el.scrollHeight));
+    await list.getByText("Library track 119",{exact:true}).waitFor();
+    assert(await list.locator("[role=listitem]").count()<60);
+    await page.locator("main").evaluate(el=>el.scrollTo(0,0));
+    await list.getByText("Borderline",{exact:true}).waitFor();
     await button("Discover").tap();
     await shot("discover");
     const lookups=log.filter(s=>s==="related").length;
@@ -205,6 +228,7 @@ async function run() {
     await page.getByLabel("Search music").fill("album");
     await button("Options for Espresso").first().tap();
     await shot("options");
+    await page.waitForFunction(()=>!document.querySelector("dialog[open]")?.getAnimations().length);
     const grip=await page.locator(".phone-grip").boundingBox();
     await swipe(170,grip.y+9,0,126);
     await page.locator("dialog[open]").waitFor({state:"hidden"});
@@ -218,11 +242,23 @@ async function run() {
       assert(await page.locator("main").evaluate(e=>e.scrollWidth===e.clientWidth));
       await button("Now playing").tap();
       await shot("full"+width);
+      await full.waitFor();
+      await page.waitForFunction(()=>!document.querySelector(".phone-full")?.getAnimations().length);
+      assert(await full.evaluate(el=>[".phone-jacket",".phone-actions",".phone-disc"].every(selector=>{
+        const r = el.querySelector(selector).getBoundingClientRect();
+        return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+      })), "Player within viewport at "+width+"px");
       await back();
       await full.waitFor({state:"hidden"});
     }
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await page.reload();
+    await page.locator(".android.still .phone-tabs").waitFor();
+    await button("Library").tap();
+    await page.getByRole("heading",{name:"Your library"}).waitFor();
+    assert.equal(await page.evaluate(()=>document.getAnimations().length),0);
     assert.deepEqual(problems,[]);
-    console.log("APK touch navigation, full three-song cache, early skips, lyrics, sync, sheets and Android Back passed.");
+    console.log("APK touch navigation, four-song cache, early skips, lyrics, sync, sheets and Android Back passed.");
   } catch(e) {
     console.error(problems,log);
     await shot("failed");

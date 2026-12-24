@@ -5,7 +5,7 @@ const path = require("node:path");
 // the account server, including its persistent HttpOnly cookie jar.
 const local = "https://player.avren.invalid";
 const media = require("./media.cjs");
-const { extractSpotifyLocal } = require("./spotify-local.cjs");
+const { metadata } = require("./metadata.cjs");
 const origins = require(
   app.isPackaged
     ? path.join(process.resourcesPath, "origins.json")
@@ -84,54 +84,9 @@ app.whenReady().then(async () => {
           });
         return new Response(null, { status: 403 });
       }
-      if (url.pathname.startsWith("/__avren/meta/") && request.method === "GET") {
-        let target;
-        if (url.pathname === "/__avren/meta/saavn") {
-          target = "https://www.jiosaavn.com/api.php" + url.search;
-        } else if (url.pathname === "/__avren/meta/itunes") {
-          target = "https://itunes.apple.com/search" + url.search;
-        } else if (url.pathname.startsWith("/__avren/meta/deezer/")) {
-          const sub = url.pathname.slice("/__avren/meta/deezer/".length);
-          if (/^(?:search|search\/artist|search\/album|artist\/\d+(?:\/top|\/albums|\/related)?)$/.test(sub)) {
-            target = "https://api.deezer.com/" + sub + url.search;
-          }
-        }
-        if (!target) return new Response(null, { status: 403 });
-        try {
-          const up = await player.fetch(target, {
-            method: "GET",
-            headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
-            credentials: "omit",
-            redirect: "error",
-            bypassCustomProtocolHandlers: true,
-            signal: request.signal,
-          });
-          const body = await up.arrayBuffer();
-          return new Response(body, {
-            status: up.status,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Cache-Control": "private, max-age=120",
-            },
-          });
-        } catch {
-          return Response.json({ error: "Metadata unavailable" }, { status: 502 });
-        }
-      }
-      if (url.pathname.startsWith("/__avren/spotify/")) {
-        if (request.method !== "GET" || !(await authorized()))
-          return Response.json({ error: "Sign in to Avren first." }, { status: 401 });
-        const m = /^\/__avren\/spotify\/(playlist|album)\/([A-Za-z0-9]{22})$/.exec(url.pathname);
-        if (!m) return Response.json({ error: "Invalid Spotify link." }, { status: 400 });
-        try {
-          const data = await extractSpotifyLocal(m[1], m[2], request.signal);
-          return Response.json(data);
-        } catch (err) {
-          return Response.json(
-            { error: err?.message || "Local Spotify import failed." },
-            { status: err?.status || 502 },
-          );
-        }
+      if (url.pathname.startsWith("/__avren/meta/") || url.pathname.startsWith("/__avren/spotify/")) {
+        if (request.method !== "GET") return new Response(null, { status: 405 });
+        return metadata(url, request.signal, authorized);
       }
       if (url.pathname.startsWith("/__avren/"))
         return media.audio(
