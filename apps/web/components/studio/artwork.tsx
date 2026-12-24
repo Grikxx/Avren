@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Camera, Heart, History, RotateCcw } from "lucide-react";
 import { playlistArtwork } from "@/lib/playlist-art";
-import { coverSource, fallbackCover } from "@/lib/cover";
+import { coverSource, fallbackCover, trackCoverUrl } from "@/lib/cover";
 import { isPlaylist, type Playlist, type Track } from "@/lib/catalog";
 
 type Size = 256 | 512 | 1080;
@@ -21,8 +21,9 @@ export function CoverImage({url = "/art/records.jpg", video, className, size = 2
     } : undefined}/>;
 }
 
-export function Artwork({track, className, size}:{track:Track;className?:string;size?:Size}) {
-  return <CoverImage url={track.coverUrl} className={className} video={track.id} size={size}/>;
+export function Artwork({track, className, size = 256}:{track:Track;className?:string;size?:Size}) {
+  const canonical = trackCoverUrl(track, size);
+  return <CoverImage url={canonical} className={className} video={track.id} size={size}/>;
 }
 
 export function PlaylistArt({ entry, size = 512 }: { entry: Playlist; size?: Size }) {

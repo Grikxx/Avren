@@ -36,11 +36,13 @@ async function audio(url, method, range, signal, authorized) {
       .split(",")
       .map((s) => s.trim())
       .filter((s) => ["saavn", "audius", "archive", "piped", "youtube"].includes(s));
+    const encRaw = url.searchParams.get("enc") || "";
     const hint = {
       title: url.searchParams.get("title")?.slice(0, 200) || undefined,
       artist: url.searchParams.get("artist")?.slice(0, 120) || undefined,
       duration: Number.isFinite(duration) && duration > 0 ? duration : undefined,
       skipSources: skipSources.length ? skipSources : undefined,
+      encUrl: /^[A-Za-z0-9+/=]{16,512}$/.test(encRaw) ? encRaw : undefined,
     };
     return await resolver.deviceAudio(
       binary,

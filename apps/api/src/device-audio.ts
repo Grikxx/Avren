@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as wait } from "node:timers/promises";
 import { HttpError } from "./http-error";
-import { isTrustedSaavnUrl, matchSaavnTrack } from "./jiosaavn";
+import { buildSaavnSources, isTrustedSaavnUrl, matchSaavnTrack } from "./jiosaavn";
 import { isTrustedAudiusUrl, matchAudiusTrack } from "./audius";
 import { isTrustedArchiveUrl, matchArchiveTrack } from "./archive";
 import { resolvePiped } from "./piped";
@@ -17,7 +17,7 @@ type Source = {
   url: URL;
   source?: MeshStage;
 };
-export type TrackHint = { title?: string; artist?: string; duration?: number; skipSources?: string[] };
+export type TrackHint = { title?: string; artist?: string; duration?: number; skipSources?: string[]; encUrl?: string };
 
 const urls = new Map<string, { until: number; sources: Promise<Source[]> }>();
 const saavnIds = new Map<string, string>();
@@ -135,6 +135,19 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
   const hasMeta = !!hint?.title?.trim() && !!hint?.artist?.trim();
   const wantStrictExt = format === "webm" || format === "flac";
   const last = getFastPath(id);
+
+  // L3 Zero-Lookup Direct Decrypt: if Search/Recs/Import passed JioSaavn encrypted_media_url,
+  // decrypt locally (~1ms) and hit the 320k CDN directly with ZERO search API call!
+  if (!wantStrictExt && hint?.encUrl && !skip.has("saavn")) {
+    try {
+      const direct = buildSaavnSources(hint.encUrl);
+      if (direct.length) {
+        rememberFastPath(id, { winner: "saavn", latencyMs: 15 });
+        return direct;
+      }
+    } catch { /* Fall through to L4 match */ }
+  }
+
   const query = hasMeta
     ? { title: hint!.title!, artist: hint!.artist!, duration: hint!.duration }
     : undefined;

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListMusic, Play, Search } from "lucide-react";
 import { playlistId, time, type Playlist, type Track } from "@/lib/catalog";
+import { hasLocalMetaBridge } from "@/lib/device-meta";
+import { matchStudioTrackOnDevice, upgradeYouTubeTracksOnDevice } from "@/lib/studio-cleaner";
 import { useStudio } from "@/lib/studio";
 import { ImportFiles } from "./import-files";
 import { Artwork } from "./artwork";
@@ -219,21 +221,57 @@ export function PlaylistImport() {
           setPartial(data);
           return;
         }
+        if (data.tracks?.length && !source.startsWith("spotify:") && hasLocalMetaBridge()) {
+          // On-device YouTube-video -> clean 320k studio song upgrade (0% Render load!)
+          const res = await upgradeYouTubeTracksOnDevice(
+            data.tracks,
+            (done, total, up) => progress(`Upgrading to 320k studio songs… ${done}/${total} (${up} cleaned)`),
+            abort.signal,
+          );
+          if (abort.signal.aborted) return;
+          data.tracks = res.tracks;
+        }
         const entries: Entry[] = (data.tracks ?? []).map(playable);
         if (data.credits) {
           const credits = data.credits;
-          for (let i = 0; i < credits.length; i += 4) {
+          const localSlots: (Entry | undefined)[] = new Array(credits.length);
+          const pendingServer: { idx: number; credit: Credit }[] = [];
+          if (hasLocalMetaBridge()) {
+            let done = 0;
+            let cursor = 0;
+            const runLocal = async () => {
+              while (cursor < credits.length) {
+                if (abort.signal.aborted) return;
+                const idx = cursor++;
+                const c = credits[idx]!;
+                const hit = await matchStudioTrackOnDevice(c, abort.signal).catch(() => undefined);
+                if (hit) localSlots[idx] = playable(hit);
+                else pendingServer.push({ idx, credit: c });
+                done++;
+                if (done % 3 === 0 || done === credits.length) {
+                  progress(`Matching on device (320k studio)… ${done}/${credits.length}`);
+                }
+              }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, credits.length) }, runLocal));
+            if (abort.signal.aborted) return;
+          }
+          const serverQueue = hasLocalMetaBridge()
+            ? pendingServer
+            : credits.map((credit, idx) => ({ idx, credit }));
+          for (let i = 0; i < serverQueue.length; i += 4) {
             if (abort.signal.aborted) return;
             progress(
               "Matching " +
                 (i + 1) +
                 "–" +
-                Math.min(i + 4, credits.length) +
+                Math.min(i + 4, serverQueue.length) +
                 " of " +
-                credits.length +
+                serverQueue.length +
                 "…",
             );
-            const batch = credits.slice(i, i + 4);
+            const slice = serverQueue.slice(i, i + 4);
+            const batch = slice.map((x) => x.credit);
             let attempts = 0;
             let answers: Choice[];
             for (;;) {
@@ -279,15 +317,20 @@ export function PlaylistImport() {
               throw new Error(
                 "Song matching was interrupted. Retry this playlist.",
               );
-            answers.forEach((r, j) =>
-              entries.push({
+            answers.forEach((r, j) => {
+              const slot: Entry = {
                 credit: r.credit ?? batch[j]!,
                 options: r.choices,
                 selected: r.matched ? r.choices[0] : undefined,
                 suggested: r.suggested,
                 failed: r.failed,
-              }),
-            );
+              };
+              if (hasLocalMetaBridge()) localSlots[slice[j]!.idx] = slot;
+              else entries.push(slot);
+            });
+          }
+          if (hasLocalMetaBridge()) {
+            for (const slot of localSlots) if (slot) entries.push(slot);
           }
         }
         if (!entries.length)

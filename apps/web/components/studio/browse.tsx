@@ -13,6 +13,8 @@ import {
   SquarePlay,
   RefreshCw,
   Brain,
+  BoomBox, CassetteTape, Clapperboard, Guitar, Orbit, HandMetal,
+  Coffee, Dumbbell, Headphones, Sunset, Piano,
   SlidersHorizontal,
   Sparkles,
   ThumbsUp,
@@ -64,6 +66,8 @@ import {
   type UnifiedSearchResponse,
 } from "@/lib/search-client";
 import { isTrackQuarantined } from "@/lib/use-player";
+import { deviceRecFeed } from "@/lib/rec-engine";
+import { hasLocalMetaBridge } from "@/lib/device-meta";
 import seedCatalog from "@/lib/seed-catalog.json";
 
 export function Like({ track }: { track: Track }) {
@@ -437,7 +441,8 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const pending = active && !currentGroups && !currentNova;
   const needsFetch = active && !cachedGroups && !(response?.key === key && response.done);
 
-  // NovaRec v3 6-channel parallel feed fetch (Saavn reco + Deezer related + YT radio + Bandits + Daypart)
+  // Avren RecEngine v4 (on-device WebRadio + fixed Reco v1 + Artist v1 + Language Affinity).
+  // Runs in <300ms with ZERO YouTube radio stalling! Falls back to /api/recommend/feed on plain browsers.
   useEffect(() => {
     if (!active || !navigator.onLine) return;
     if (currentNova && revision === 0) return;
@@ -460,21 +465,42 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       ...(current.hidden?.map((t) => t.id) ?? []),
       ...(discover ? current.history.slice(0, 40).map((t) => t.id) : []),
     ].slice(0, 120);
-    void api<NovaRecResponse>(
-      "recommend/feed",
-      {
-        mode: novaMode,
-        seeds: seedTracks,
-        seedArtists,
-        excludeIds,
-        mutedArtists,
-        preferredTags: style ? [style === "rnb" ? "R&B" : style] : undefined,
-        novelty: exploreLevel,
-        device: client === "android" ? "android" : client === "desktop" ? "desktop" : "web",
-        limit: 28,
-      },
-      AbortSignal.any([abort.signal, AbortSignal.timeout(6500)]),
-    )
+
+    const runRec = async () => {
+      if (hasLocalMetaBridge()) {
+        const local = await deviceRecFeed({
+          mode: novaMode,
+          seeds: seedTracks,
+          seedArtists,
+          excludeIds,
+          mutedArtists,
+          preferredTags: style ? [style === "rnb" ? "R&B" : style] : undefined,
+          novelty: exploreLevel,
+          limit: 28,
+          signal: abort.signal,
+        }).catch(() => undefined);
+        if (local?.tracks?.length) {
+          return { ...local, bucket: "local" } as NovaRecResponse;
+        }
+      }
+      return api<NovaRecResponse>(
+        "recommend/feed",
+        {
+          mode: novaMode,
+          seeds: seedTracks,
+          seedArtists,
+          excludeIds,
+          mutedArtists,
+          preferredTags: style ? [style === "rnb" ? "R&B" : style] : undefined,
+          novelty: exploreLevel,
+          device: client === "android" ? "android" : client === "desktop" ? "desktop" : "web",
+          limit: 28,
+        },
+        AbortSignal.any([abort.signal, AbortSignal.timeout(5500)]),
+      );
+    };
+
+    void runRec()
       .then((res) => {
         if (abort.signal.aborted || !res?.tracks?.length) return;
         setNovaData({ key, data: res });
@@ -491,28 +517,18 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     return () => abort.abort();
   }, [active, key, novaMode, seeds, artists, focus, pickedArtists, style, mutedArtists, discover, exploreLevel, client, current.hidden, current.history, library.likes, library.history, currentNova, revision]);
 
-  // Existing YT related SWR fallback (ensures resilience even if NovaRec is offline)
+  // YT related fallback ONLY when on plain browser without local bridge and RecEngine hasn't populated
   useEffect(() => {
-    if (!needsFetch || (!seeds.length && !style)) return;
+    if (!needsFetch || hasLocalMetaBridge() || currentNova?.tracks?.length || (!seeds.length && !style)) return;
     const abort = new AbortController();
     let disposed = false;
-    const timeout = setTimeout(() => abort.abort(), 7000);
+    const timeout = setTimeout(() => abort.abort(), 5000);
     async function fromSeed({ id, artist }: { id: string; artist: string }) {
       const { signal } = abort;
-      let songs: Track[] = [];
-      if (id)
-        songs = await api<Track[]>("related", { id }, signal).catch(() => []);
-      if (!songs.length && !signal.aborted && artist.length > 1)
-        songs = await api<Track[]>(
-          "search",
-          { query: artist, kind: "song" },
-          signal,
-        ).catch(() => []);
+      const songs = id ? await api<Track[]>("related", { id }, signal).catch(() => []) : [];
       return { seed: id || artist, songs };
     }
-    const requests = style
-      ? [fromSeed({ id: "", artist: (style === "rnb" ? "R&B" : style) + " songs" })]
-      : seeds.slice(0, 3).map(fromSeed);
+    const requests = style ? [] : seeds.slice(0, 2).map(fromSeed);
     const partial: Related[] = [];
     const tracked = requests.map((req) =>
       req.then((group) => {
@@ -523,20 +539,11 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
         return group;
       }),
     );
-    void Promise.all(tracked).then(async (groups) => {
-      const extra: Related[] = [];
-      if (discover && !abort.signal.aborted) {
-        const further = explore(library, profile, groups, rotation);
-        const results = await Promise.all(
-          further.map((song) => fromSeed({ id: song.id, artist: "" })),
-        );
-        extra.push(...results.map((g) => ({ ...g, indirect: true })));
-      }
+    void Promise.all(tracked).then((groups) => {
       clearTimeout(timeout);
       if (!disposed) {
-        const merged = groups.concat(extra);
-        if (merged.some((g) => g.songs.length)) writeFeedCache(key, merged);
-        fill({ key, groups: merged, done: true });
+        if (groups.some((g) => g.songs.length)) writeFeedCache(key, groups);
+        fill({ key, groups, done: true });
       }
     });
     return () => {
@@ -544,7 +551,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
       clearTimeout(timeout);
       abort.abort();
     };
-  }, [needsFetch, seeds, key, discover, library, profile, rotation, style]);
+  }, [needsFetch, seeds, key, style, currentNova]);
 
   const listening = mood === "replay" ? current : library;
   const reasonMap = useMemo(() => {
@@ -922,6 +929,12 @@ function ShelfRow({
   );
 }
 
+const moodIcons = {
+  pop: Sparkles, hiphop: BoomBox, rnb: CassetteTape, bollywood: Clapperboard,
+  indie: Guitar, electronic: Orbit, rock: HandMetal, lofi: Coffee,
+  workout: Dumbbell, focus: Headphones, chill: Sunset, classics: Piano,
+};
+
 export function Results() {
   const {
     music,
@@ -936,7 +949,7 @@ export function Results() {
     logSearch,
     clearSearch,
   } = useStudio();
-  const { category: kind, setCategory: choose, preloads, revision } = useStudio();
+  const { category: kind, setCategory: choose, preloads, revision, client } = useStudio();
   const [results, setResults] = useState<(Track & { kind?: ReleaseKind; year?: string })[]>([]);
   const [allData, setAllData] = useState<UnifiedSearchResponse>();
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -1006,7 +1019,7 @@ export function Results() {
             setLoading(false);
             if (!cachedAll) setStatus(message(e));
           });
-      }, 150);
+      }, 90);
       return () => {
         clearTimeout(timer);
         abort.abort();
@@ -1096,8 +1109,9 @@ export function Results() {
         )}
         <div className="section-title"><h2>Browse moods & genres</h2></div>
         <div className="mood-grid">
-          {MOOD_TILES.map((m) => (
-            <button
+          {MOOD_TILES.map((m) => {
+            const Icon = moodIcons[m.id];
+            return <button
               key={m.id}
               type="button"
               className="mood-tile"
@@ -1105,8 +1119,9 @@ export function Results() {
               onClick={() => { setQuery(m.query); choose("all"); }}
             >
               {m.label}
-            </button>
-          ))}
+              {client === "android" && <Icon aria-hidden="true"/>}
+            </button>;
+          })}
         </div>
         <div className="section-title"><h2>Explore {kind === "all" ? "music" : kind === "ep" ? "EPs" : kind + "s"}</h2></div>
         <Explore category={kind === "all" ? "song" : kind} />

@@ -3,7 +3,7 @@
 // with ByteLRU SWR caching, single-flight coalescing, and automatic JioSaavn fastPath
 // cross-mapping so every track on an artist page starts instantly (~150ms L3 320k).
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { cleanText, decodeHtml, matchesCandidate, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
+import { cleanText, decodeHtml, matchesCandidate, saavnArtistV1, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { isHealthy, recordFailure, recordSuccess } from "./provider-health";
 import { syntheticId, type SearchRow } from "./search-mesh";
@@ -127,98 +127,23 @@ async function fetchSaavnArtist(
     }
 
     if (rawId) {
-      const url = new URL("https://www.jiosaavn.com/api.php");
-      url.searchParams.set("__call", "artist.getArtistPageDetails");
-      url.searchParams.set("_format", "json");
-      url.searchParams.set("_marker", "0");
-      url.searchParams.set("api_version", "4");
-      url.searchParams.set("ctx", "web64");
-      url.searchParams.set("artistId", rawId);
-      url.searchParams.set("n_song", "20");
-      url.searchParams.set("n_album", "16");
-      const res = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          name?: string;
-          image?: string;
-          bio?: string;
-          topSongs?: {
-            id?: string;
-            title?: string;
-            year?: string;
-            image?: string;
-            more_info?: {
-              duration?: string | number;
-              album?: string;
-              encrypted_media_url?: string;
-              artistMap?: { primary_artists?: { name?: string }[] };
-            };
-          }[];
-          topAlbums?: {
-            id?: string;
-            title?: string;
-            year?: string;
-            image?: string;
-            more_info?: { song_count?: string | number };
-          }[];
-        };
+      // Uses fixed v1 artist.getArtistPageDetails (without api_version=4) so topSongs/topAlbums/similarArtists populate!
+      const v1 = await saavnArtistV1(rawId, signal);
+      if (v1 && (v1.topSongs.length || v1.topAlbums.length || v1.name)) {
         recordSuccess("saavn", Date.now() - t0);
-        const tracks: SaavnTrack[] = (data.topSongs ?? []).flatMap((s) => {
-          if (!s?.id || !s?.title) return [];
-          const artists = (s.more_info?.artistMap?.primary_artists ?? [])
-            .map((a) => decodeHtml(a?.name || "").trim())
-            .filter(Boolean);
-          const cover = upgradeSaavnArt(String(s.image || ""));
-          return [
-            {
-              id: String(s.id),
-              title: decodeHtml(s.title).trim(),
-              artist: artists.join(", ") || decodeHtml(data.name || artistName) || "Unknown",
-              album: s.more_info?.album ? decodeHtml(s.more_info.album).trim() : undefined,
-              year: s.year ? String(s.year) : undefined,
-              duration: Math.max(0, Math.round(Number(s.more_info?.duration) || 0)),
-              coverUrl: cover,
-              encryptedUrl: s.more_info?.encrypted_media_url,
-            },
-          ];
-        });
-        const albums: ArtistAlbum[] = (data.topAlbums ?? []).flatMap((a) => {
-          if (!a?.id || !a?.title) return [];
-          const cnt = Number(a.more_info?.song_count) || 0;
-          const kind: ArtistAlbum["kind"] = cnt === 1 ? "single" : cnt >= 2 && cnt <= 6 ? "ep" : "album";
-          return [
-            {
-              id: syntheticId("sv", String(a.id)),
-              title: decodeHtml(a.title).trim(),
-              coverUrl: upgradeSaavnArt(String(a.image || "")),
-              year: a.year ? String(a.year) : undefined,
-              kind,
-            },
-          ];
-        });
-        let description: string | undefined;
-        if (typeof data.bio === "string" && data.bio.trim()) {
-          try {
-            const parsed = JSON.parse(data.bio) as { text?: string }[];
-            if (Array.isArray(parsed)) {
-              description = parsed.map((p) => p?.text || "").join("\n").trim().slice(0, 600) || undefined;
-            }
-          } catch {
-            description = data.bio.trim().slice(0, 600);
-          }
-        }
-        if (tracks.length || albums.length || data.name) {
-          return {
-            name: data.name ? decodeHtml(data.name).trim() : artistName || undefined,
-            coverUrl: data.image ? upgradeSaavnArt(data.image) : undefined,
-            description,
-            tracks,
-            albums,
-          };
-        }
+        return {
+          name: v1.name || artistName || undefined,
+          coverUrl: v1.coverUrl !== "/art/records.jpg" ? v1.coverUrl : undefined,
+          description: v1.bio,
+          tracks: v1.topSongs,
+          albums: v1.topAlbums.map((a) => ({
+            id: syntheticId("sv", a.id),
+            title: a.title,
+            coverUrl: a.coverUrl,
+            year: a.year,
+            kind: "album" as const,
+          })),
+        };
       }
     }
 

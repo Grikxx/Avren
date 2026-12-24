@@ -3,6 +3,7 @@ import { useCallback, useState, useEffect, useRef, useSyncExternalStore } from "
 import type { ArtistCredit, Library, Listen, Track } from "./catalog";
 import { buildMix, extendStation, stationCandidates, type MixRequest } from "./mixes";
 import { readRecord, writeRecord } from "./storage";
+import { trackCoverUrl } from "./cover";
 import {
   adjacent,
   atTime,
@@ -885,7 +886,7 @@ export function usePlayer({
     session.metadata = new MediaMetadata({
       title: track.title,
       artist: track.artist,
-      artwork: [{ src: track.coverUrl }],
+      artwork: [{ src: trackCoverUrl(track, 512) }],
     });
     session.setActionHandler("play", () =>
       callbacks.current.apply({ playing: true }),

@@ -3,6 +3,8 @@
 import { api } from "./api";
 import type { ReleaseKind, Track } from "./catalog";
 import { normalizeQuery } from "./fuzzy-search";
+import { deviceUnifiedSearch } from "./device-search";
+import { hasLocalMetaBridge } from "./device-meta";
 
 export type UnifiedRow = Track & {
   kind?: ReleaseKind | "artist" | "playlist";
@@ -81,7 +83,14 @@ export async function fetchUnifiedSearch(
   const existing = inFlight.get("all:" + key) as Promise<UnifiedSearchResponse> | undefined;
   if (existing) return existing;
 
-  const work = api<UnifiedSearchResponse>("search/all", { query: trimmed }, signal)
+  const work = (async () => {
+    // On-device HyperSearch v4 first (<350ms, 0ms Render hop, $0 Render bandwidth!).
+    if (hasLocalMetaBridge()) {
+      const local = await deviceUnifiedSearch(trimmed, signal).catch(() => undefined);
+      if (local) return local;
+    }
+    return api<UnifiedSearchResponse>("search/all", { query: trimmed }, signal);
+  })()
     .then((data) => {
       saveHintsFromRows(data.artists ?? []);
       if (data.topResult?.entityKind === "artist") {

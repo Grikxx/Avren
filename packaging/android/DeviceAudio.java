@@ -261,6 +261,22 @@ final class DeviceAudio {
     }
   }
 
+  private List<Source> buildSaavnFromEnc(String encryptedBase64) {
+    try {
+      String base = decryptSaavn(encryptedBase64);
+      if (!base.startsWith("https://") || !new URL(base).getHost().endsWith(".saavncdn.com")) return null;
+      List<Source> list = new ArrayList<>();
+      int[] rates = {96, 160, 320};
+      for (int rate : rates) {
+        String candidate = base.replaceAll("_(?:96|160|320)\\.(?:mp4|m4a)$", "_" + rate + ".mp4");
+        list.add(new Source(validate(new URL(candidate)), "m4a", rate, "saavn"));
+      }
+      return list;
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
   private List<Source> resolvePiped(String id) {
     long now = android.os.SystemClock.elapsedRealtime();
     for (String base : PIPED_INSTANCES) {
@@ -544,7 +560,17 @@ final class DeviceAudio {
         && title != null && !title.isEmpty();
       boolean allowPiped = !synthetic && (skip == null || !skip.contains("piped"));
 
-      List<Source> list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+      // L3 Zero-Lookup Direct Decrypt: if Search/Recs/Import passed encrypted_media_url,
+      // decrypt locally in <1ms and hit aac.saavncdn.com with ZERO search API call!
+      String encParam = uri.getQueryParameter("enc");
+      List<Source> list = null;
+      if (encParam != null && encParam.matches("[A-Za-z0-9+/=]{16,512}")
+          && !"webm".equals(format) && (skip == null || !skip.contains("saavn"))) {
+        list = buildSaavnFromEnc(encParam);
+      }
+      if (list == null || list.isEmpty()) {
+        list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+      }
       if (uri.getPath().startsWith("/__avren/quality/")) {
         JSONObject rates = new JSONObject();
         for (String key : new String[]{"saver", "normal", "high", "best"}) {

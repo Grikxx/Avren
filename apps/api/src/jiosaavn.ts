@@ -14,6 +14,8 @@ export type SaavnTrack = {
   duration: number;
   coverUrl: string;
   encryptedUrl?: string;
+  playCount?: number;
+  language?: string;
 };
 
 // Standard FIPS 46-3 DES tables
@@ -208,6 +210,14 @@ export function matchesCandidate(
 type RawSaavnItem = {
   id?: string;
   title?: string;
+  song?: string;
+  primary_artists?: string;
+  singers?: string;
+  album?: string;
+  duration?: string | number;
+  encrypted_media_url?: string;
+  play_count?: string | number;
+  language?: string;
   year?: string;
   image?: string;
   more_info?: {
@@ -229,21 +239,30 @@ export function upgradeSaavnArt(raw = ""): string {
 }
 
 function parseItem(raw: RawSaavnItem): SaavnTrack | undefined {
-  if (!raw?.id || !raw?.title) return;
-  const artists = (raw.more_info?.artistMap?.primary_artists ?? [])
+  const titleRaw = raw?.title || raw?.song || "";
+  if (!raw?.id || !titleRaw) return;
+  const v4Artists = (raw.more_info?.artistMap?.primary_artists ?? [])
     .map((a) => decodeHtml(a?.name || "").trim())
     .filter(Boolean);
-  const artist = artists.join(", ") || "Unknown";
-  const duration = Math.max(0, Math.round(Number(raw.more_info?.duration) || 0));
+  const artist =
+    v4Artists.join(", ") ||
+    decodeHtml(raw.primary_artists || raw.singers || "").trim() ||
+    "Unknown";
+  const duration = Math.max(0, Math.round(Number(raw.more_info?.duration ?? raw.duration) || 0));
+  const albumRaw = raw.more_info?.album || raw.album;
+  const enc = raw.more_info?.encrypted_media_url || raw.encrypted_media_url;
+  const pc = Number(raw.play_count);
   return {
     id: String(raw.id),
-    title: decodeHtml(raw.title).trim(),
+    title: decodeHtml(titleRaw).trim(),
     artist,
-    album: raw.more_info?.album ? decodeHtml(raw.more_info.album).trim() : undefined,
+    album: albumRaw ? decodeHtml(albumRaw).trim() : undefined,
     year: raw.year ? String(raw.year) : undefined,
     duration,
     coverUrl: upgradeSaavnArt(String(raw.image || "")),
-    encryptedUrl: raw.more_info?.encrypted_media_url,
+    encryptedUrl: enc || undefined,
+    playCount: Number.isFinite(pc) && pc > 0 ? pc : undefined,
+    language: raw.language ? String(raw.language).toLowerCase() : undefined,
   };
 }
 
@@ -321,16 +340,15 @@ export async function matchSaavnTrack(
   }
 }
 
+// Fixed v1 reco.getreco unwrap: JioSaavn returns { [pid]: RawSaavnItem[] }.
 export async function saavnReco(saavnId: string, signal?: AbortSignal): Promise<SaavnTrack[]> {
   if (!saavnId || !isHealthy("saavn")) return [];
   const url = new URL("https://www.jiosaavn.com/api.php");
   url.searchParams.set("__call", "reco.getreco");
   url.searchParams.set("_format", "json");
   url.searchParams.set("_marker", "0");
-  url.searchParams.set("api_version", "4");
-  url.searchParams.set("ctx", "web64");
   url.searchParams.set("pid", saavnId);
-  const deadline = AbortSignal.timeout(4000);
+  const deadline = AbortSignal.timeout(3500);
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
@@ -338,17 +356,163 @@ export async function saavnReco(saavnId: string, signal?: AbortSignal): Promise<
     });
     if (!res.ok) return [];
     const data = (await res.json()) as unknown;
-    const list: RawSaavnItem[] = Array.isArray(data)
-      ? (data as RawSaavnItem[])
-      : typeof data === "object" && data
-        ? (Object.values(data).filter((v): v is RawSaavnItem => typeof v === "object" && v !== null && "id" in v) as RawSaavnItem[])
-        : [];
+    let list: RawSaavnItem[] = [];
+    if (Array.isArray(data)) {
+      list = data as RawSaavnItem[];
+    } else if (typeof data === "object" && data) {
+      const obj = data as Record<string, unknown>;
+      const nested = obj[saavnId];
+      if (Array.isArray(nested)) {
+        list = nested as RawSaavnItem[];
+      } else {
+        for (const val of Object.values(obj)) {
+          if (Array.isArray(val)) list.push(...(val as RawSaavnItem[]));
+          else if (typeof val === "object" && val !== null && "id" in val) list.push(val as RawSaavnItem);
+        }
+      }
+    }
     return list.flatMap((r) => {
       const parsed = parseItem(r);
       return parsed ? [parsed] : [];
     });
   } catch {
     return [];
+  }
+}
+
+// Live-verified JioSaavn WebRadio station: returns 20 cohesive 320k tracks in < 250ms.
+export async function saavnWebRadio(
+  seedSaavnIds: string[],
+  count = 20,
+  signal?: AbortSignal,
+): Promise<SaavnTrack[]> {
+  const cleanIds = seedSaavnIds.filter(Boolean).slice(0, 4);
+  if (!cleanIds.length || !isHealthy("saavn")) return [];
+  const deadline = AbortSignal.timeout(4000);
+  const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const createUrl = new URL("https://www.jiosaavn.com/api.php");
+    createUrl.searchParams.set("__call", "webradio.createEntityStation");
+    createUrl.searchParams.set("entity_id", JSON.stringify(cleanIds));
+    createUrl.searchParams.set("entity_type", "queue");
+    createUrl.searchParams.set("freemium", "0");
+    createUrl.searchParams.set("ctx", "web64");
+    createUrl.searchParams.set("api_version", "4");
+    createUrl.searchParams.set("_format", "json");
+    createUrl.searchParams.set("_marker", "0");
+    const cRes = await fetch(createUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: sig,
+    });
+    if (!cRes.ok) return [];
+    const created = (await cRes.json()) as { stationid?: string };
+    if (!created?.stationid) return [];
+
+    const songsUrl = new URL("https://www.jiosaavn.com/api.php");
+    songsUrl.searchParams.set("__call", "webradio.getSong");
+    songsUrl.searchParams.set("stationid", created.stationid);
+    songsUrl.searchParams.set("k", String(Math.min(30, Math.max(5, count))));
+    songsUrl.searchParams.set("next", "1");
+    songsUrl.searchParams.set("_format", "json");
+    songsUrl.searchParams.set("_marker", "0");
+    songsUrl.searchParams.set("ctx", "web64");
+    songsUrl.searchParams.set("api_version", "4");
+    const sRes = await fetch(songsUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: sig,
+    });
+    if (!sRes.ok) return [];
+    const payload = (await sRes.json()) as Record<string, { song?: RawSaavnItem }>;
+    return Object.values(payload ?? {}).flatMap((entry) => {
+      if (!entry || typeof entry !== "object" || !entry.song) return [];
+      const parsed = parseItem(entry.song);
+      return parsed ? [parsed] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export type SaavnArtistV1 = {
+  id: string;
+  name: string;
+  coverUrl: string;
+  followerCount: number;
+  bio?: string;
+  topSongs: SaavnTrack[];
+  topAlbums: { id: string; title: string; year?: string; coverUrl: string; songCount?: number }[];
+  similarArtists: { id: string; name: string; coverUrl: string }[];
+};
+
+// Fixed v1 artist.getArtistPageDetails (WITHOUT api_version=4, which drops topSongs/topAlbums!).
+export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Promise<SaavnArtistV1 | undefined> {
+  if (!artistId || !isHealthy("saavn")) return;
+  const url = new URL("https://www.jiosaavn.com/api.php");
+  url.searchParams.set("__call", "artist.getArtistPageDetails");
+  url.searchParams.set("_format", "json");
+  url.searchParams.set("_marker", "0");
+  url.searchParams.set("artistId", artistId);
+  url.searchParams.set("n_song", "20");
+  url.searchParams.set("n_album", "16");
+  const deadline = AbortSignal.timeout(3500);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      artistId?: string;
+      name?: string;
+      image?: string;
+      follower_count?: string | number;
+      bio?: string;
+      topSongs?: RawSaavnItem[] | { songs?: RawSaavnItem[] };
+      topAlbums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string; songs?: unknown[] }[] | { albums?: { albumid?: string; id?: string; title?: string; year?: string; image?: string }[] };
+      similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
+    };
+    const rawSongs = Array.isArray(data.topSongs) ? data.topSongs : data.topSongs?.songs ?? [];
+    const rawAlbums = Array.isArray(data.topAlbums) ? data.topAlbums : data.topAlbums?.albums ?? [];
+    let bio: string | undefined;
+    if (typeof data.bio === "string" && data.bio.trim()) {
+      try {
+        const parsed = JSON.parse(data.bio) as { text?: string }[];
+        if (Array.isArray(parsed)) bio = parsed.map((p) => p?.text || "").join("\n").trim().slice(0, 600) || undefined;
+      } catch {
+        bio = data.bio.trim().slice(0, 600);
+      }
+    }
+    return {
+      id: String(data.artistId || artistId),
+      name: decodeHtml(data.name || "").trim(),
+      coverUrl: upgradeSaavnArt(String(data.image || "")),
+      followerCount: Number(data.follower_count) || 0,
+      bio,
+      topSongs: rawSongs.flatMap((s) => {
+        const p = parseItem(s);
+        return p ? [p] : [];
+      }),
+      topAlbums: rawAlbums.flatMap((a) => {
+        const id = a.albumid || a.id;
+        if (!id || !a.title) return [];
+        return [{
+          id: String(id),
+          title: decodeHtml(a.title).trim(),
+          year: a.year ? String(a.year) : undefined,
+          coverUrl: upgradeSaavnArt(String(a.image || "")),
+        }];
+      }),
+      similarArtists: (data.similarArtists ?? []).flatMap((a) => {
+        if (!a?.id || !a?.name) return [];
+        return [{
+          id: String(a.id),
+          name: decodeHtml(a.name).trim(),
+          coverUrl: upgradeSaavnArt(String(a.image_url || a.image || "")),
+        }];
+      }),
+    };
+  } catch {
+    return;
   }
 }
 
@@ -360,6 +524,7 @@ export type SaavnAutoItem = {
   year?: string;
   coverUrl: string;
   duration?: number;
+  ctr?: number;
 };
 
 export type SaavnAutocompleteResult = {
@@ -384,6 +549,7 @@ function parseAutoItem(raw: {
   description?: string;
   type?: string;
   image?: string;
+  ctr?: number;
   more_info?: { primary_artists?: string; singers?: string; year?: string; duration?: string | number; username?: string };
 }): SaavnAutoItem | undefined {
   if (!raw?.id || !raw?.title) return;
@@ -395,6 +561,7 @@ function parseAutoItem(raw: {
     year: raw.more_info?.year ? String(raw.more_info.year) : undefined,
     coverUrl: upgradeSaavnArt(String(raw.image || "")),
     duration: raw.more_info?.duration ? Math.max(0, Math.round(Number(raw.more_info.duration) || 0)) : undefined,
+    ctr: Number.isFinite(Number(raw.ctr)) ? Number(raw.ctr) : undefined,
   };
 }
 

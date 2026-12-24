@@ -1,30 +1,16 @@
-// NovaRec v3 — 6-channel parallel recommendation & consensus engine.
-// Channels:
-//   C1: JioSaavn reco.getreco (instant Indian + global collaborative filtering, L3 320k)
-//   C2: Deezer related artists -> top tracks (fast keyless graph, ~550ms)
-//   C3: YouTube Music getUpNext (editorial + session radio)
-//   C4: Track metadata tags / MusicBrainz graph
-//   C5: Account-isolated SQLite Beta Thompson bandits + Markov transitions
-//   C6: Local taste signals (liked/recent seed artists + era/energy filters)
-//
-// Zero-503 guarantee, account-isolated output caching, playability pre-check via fastPaths.
-import { loadBrainState, contextBucket, type BanditArm, type TransitionEdge } from "./bandit";
+// NovaRec v4 (Server fallback for plain web browsers).
+// Uses fixed JioSaavn WebRadio + Reco v1 (data[pid]) + Artist v1 (similarArtists/topSongs)
+// with ZERO YouTube radio stalling!
+import { loadBrainState, contextBucket, type BanditArm } from "./bandit";
 import { ByteLRU, canonicalQueryKey, coalesce } from "./cache-pool";
-import { deezerRelatedArtists } from "./deezer";
-import { cleanText, matchSaavnTrack, saavnReco, searchSaavn, type SaavnTrack } from "./jiosaavn";
+import { cleanText, matchSaavnTrack, saavnArtistV1, saavnAutocomplete, saavnReco, saavnWebRadio, searchSaavn, upgradeSaavnArt, type SaavnTrack } from "./jiosaavn";
 import { getFastPath, rememberFastPath } from "./mesh-router";
 import { syntheticId, type SearchRow } from "./search-mesh";
-import { related as ytRelated } from "./youtube";
 import { getKnownSaavnId } from "./device-audio";
 
 export type RecMode = "for_you" | "discovery_station" | "daypart" | "deep_cuts" | "style";
 
-export type SeedTrack = {
-  id: string;
-  title: string;
-  artist: string;
-  duration?: number;
-};
+export type SeedTrack = { id: string; title: string; artist: string; duration?: number };
 
 export type NovaRecRequest = {
   userId: string;
@@ -34,7 +20,7 @@ export type NovaRecRequest = {
   excludeIds: string[];
   mutedArtists: string[];
   preferredTags?: string[];
-  novelty?: number; // 0..1
+  novelty?: number;
   energy?: "low" | "mid" | "high" | "any";
   device?: string;
   limit?: number;
@@ -58,382 +44,162 @@ export type NovaRecResponse = {
   generatedAt: number;
 };
 
-const feedCache = new ByteLRU<NovaRecResponse>(6 * 1024 * 1024, 3 * 60_000, 30 * 60_000);
-const dzTopCache = new ByteLRU<SearchRow[]>(4 * 1024 * 1024, 30 * 60_000, 6 * 60 * 60_000);
-
-function safeArt(url?: string): string {
-  if (!url) return "/art/records.jpg";
-  if (
-    /^https:\/\/(?:i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\//.test(
-      url,
-    )
-  )
-    return url;
-  return "/art/records.jpg";
-}
+const feedCache = new ByteLRU<NovaRecResponse>(6 * 1024 * 1024, 4 * 60_000, 30 * 60_000);
 
 function daypartLabel(bucket: string): { label: string; query: string } {
-  if (bucket.startsWith("morning")) return { label: "Morning Momentum", query: "morning feel good indie pop" };
-  if (bucket.startsWith("afternoon")) return { label: "Afternoon Focus", query: "chill focus instrumental lo-fi" };
-  if (bucket.startsWith("evening")) return { label: "Evening Drift", query: "sunset chill r&b electronic" };
-  return { label: "Late Night Vibes", query: "late night ambient lo-fi chill" };
+  if (bucket.startsWith("morning")) return { label: "Morning Momentum", query: "morning feel good hits" };
+  if (bucket.startsWith("afternoon")) return { label: "Afternoon Flow", query: "chill focus acoustic indie" };
+  if (bucket.startsWith("evening")) return { label: "Evening Drive", query: "sunset chill romantic vibes" };
+  return { label: "Late Night Vibes", query: "late night slow chill lofi" };
 }
 
-function canonicalTrackKey(title: string, artist: string): string {
-  const lead = artist.split(/,|&|\bfeat\.?\b/i)[0] || artist;
-  return cleanText(title) + "|" + cleanText(lead);
-}
-
-// Deterministic Thompson-like Beta expectation + small exploration bonus based on novelty
 function banditBoost(arms: BanditArm[], artistKey: string, bucket: string, novelty: number): number {
-  const exact = arms.find((a) => a.armKey === artistKey && a.contextBucket === bucket);
-  const global = arms.find((a) => a.armKey === artistKey && a.contextBucket === "global");
-  const arm = exact ?? global;
+  const arm = arms.find((a) => a.armKey === artistKey && a.contextBucket === bucket)
+    ?? arms.find((a) => a.armKey === artistKey && a.contextBucket === "global");
   if (!arm) return novelty * 0.08;
   const mean = arm.alpha / Math.max(0.1, arm.alpha + arm.beta);
-  const uncertainty = 1 / Math.sqrt(Math.max(1, arm.alpha + arm.beta));
-  // Lower novelty exploits high mean; higher novelty boosts uncertain arms.
-  return (mean - 0.5) * 0.9 + uncertainty * novelty * 0.25;
-}
-
-function transitionBoost(edges: TransitionEdge[], seedIds: Set<string>, candidateId: string): number {
-  let maxW = 0;
-  for (const e of edges) {
-    if (seedIds.has(e.fromId) && e.toId === candidateId) {
-      if (e.weight > maxW) maxW = e.weight;
-    }
-  }
-  return Math.min(0.8, maxW * 0.22);
-}
-
-async function deezerArtistTop(artistId: string, artistName: string, signal: AbortSignal): Promise<SearchRow[]> {
-  return dzTopCache
-    .swr("dztop:" + artistId, async () => {
-      const res = await fetch(`https://api.deezer.com/artist/${artistId}/top?limit=6`, {
-        headers: { "User-Agent": "Avren/3.0" },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(2600)]),
-      });
-      if (!res.ok) return [];
-      const j = (await res.json()) as {
-        data?: { id?: number; title?: string; duration?: number; artist?: { name?: string }; album?: { title?: string; cover_big?: string } }[];
-      };
-      return (j.data ?? []).flatMap((t) => {
-        if (!t?.id || !t?.title) return [];
-        return [
-          {
-            id: syntheticId("dz", String(t.id)),
-            title: t.title.slice(0, 200),
-            artist: (t.artist?.name || artistName).slice(0, 120),
-            coverUrl: safeArt(t.album?.cover_big),
-            duration: Math.max(0, Math.round(Number(t.duration) || 0)),
-            album: t.album?.title,
-            source: "deezer" as const,
-          },
-        ];
-      });
-    })
-    .then((r) => r.value)
-    .catch(() => []);
+  return (mean - 0.5) * 0.8;
 }
 
 export async function generateNovaRecFeed(req: NovaRecRequest): Promise<NovaRecResponse> {
   const limit = Math.min(36, Math.max(8, req.limit ?? 24));
-  const novelty = Math.max(0, Math.min(1, req.novelty ?? (req.mode === "discovery_station" ? 0.85 : req.mode === "deep_cuts" ? 0.7 : 0.42)));
+  const novelty = Math.max(0, Math.min(1, req.novelty ?? (req.mode === "discovery_station" ? 0.85 : 0.4)));
   const bucket = contextBucket(Date.now(), req.device);
   const seedKey = req.seeds.slice(0, 4).map((s) => s.id).join(",");
   const artistKey = req.seedArtists.slice(0, 4).map((a) => canonicalQueryKey(a)).join(",");
-  // Strictly account-isolated cache key
-  const cacheKey = `u:${req.userId}:m:${req.mode}:b:${bucket}:s:${seedKey}:a:${artistKey}:n:${Math.round(novelty * 10)}`;
+  const cacheKey = `v4:u:${req.userId}:m:${req.mode}:b:${bucket}:s:${seedKey}:a:${artistKey}`;
   const cached = feedCache.get(cacheKey);
   if (cached && !cached.stale) return cached.value;
 
   const work = async (): Promise<NovaRecResponse> => {
-    const abort = AbortSignal.timeout(4800);
+    const abort = AbortSignal.timeout(4500);
     const excludeSet = new Set(req.excludeIds);
     const mutedSet = new Set(req.mutedArtists.map((a) => cleanText(a)).filter(Boolean));
-    const seedIds = new Set(req.seeds.map((s) => s.id));
     const seedArtistNorms = new Set(req.seedArtists.map((a) => cleanText(a)).filter(Boolean));
-
     const dp = daypartLabel(bucket);
-    const leadSeeds = req.seeds.slice(0, 3);
-    const leadArtists = req.seedArtists.slice(0, 3);
 
-    // Parallel 6-channel retrieval
-    const [brainRes, saavnRes, deezerRes, ytRes, daypartRes] = await Promise.allSettled([
-      loadBrainState(req.userId),
-      // C1: JioSaavn reco.getreco from seed tracks
+    const [brainRes, saavnSeedIds] = await Promise.all([
+      loadBrainState(req.userId).catch(() => ({ bandits: [], transitions: [] })),
+      Promise.all(
+        req.seeds.slice(0, 3).map(async (s) => {
+          const known = getKnownSaavnId(s.id) ?? getFastPath(s.id)?.saavnId;
+          if (known) return known;
+          const m = await matchSaavnTrack({ title: s.title, artist: s.artist, duration: s.duration }, abort).catch(() => undefined);
+          if (m?.saavnId) rememberFastPath(s.id, { winner: "saavn", saavnId: m.saavnId, latencyMs: 180 });
+          return m?.saavnId;
+        }),
+      ).then((arr) => arr.filter((x): x is string => !!x)),
+    ]);
+
+    const leadArtist = req.seedArtists[0] || req.seeds[0]?.artist?.split(",")[0] || "";
+    const [radioRes, recoRes, artistRes, moodRes] = await Promise.allSettled([
+      saavnWebRadio(saavnSeedIds, 22, abort),
+      Promise.all(saavnSeedIds.slice(0, 2).map((sid) => saavnReco(sid, abort))).then((a) => a.flat()),
       (async (): Promise<SaavnTrack[]> => {
-        const out: SaavnTrack[] = [];
-        const resolvedIds = await Promise.all(
-          leadSeeds.slice(0, 2).map(async (s) => {
-            const known = getKnownSaavnId(s.id) ?? getFastPath(s.id)?.saavnId;
-            if (known) return known;
-            const m = await matchSaavnTrack({ title: s.title, artist: s.artist, duration: s.duration }, abort).catch(() => undefined);
-            if (m?.saavnId) rememberFastPath(s.id, { winner: "saavn", saavnId: m.saavnId, latencyMs: 250 });
-            return m?.saavnId;
-          }),
-        );
-        const recLists = await Promise.all(
-          resolvedIds.filter((x): x is string => !!x).map((sid) => saavnReco(sid, abort).catch(() => [])),
-        );
-        for (const list of recLists) out.push(...list);
-        // If cold start or sparse seeds, pull fast Saavn tracks for seed artists or daypart mood.
-        if (out.length < 8) {
-          const fallbackQ = leadArtists[0] || (req.mode === "daypart" ? dp.query : req.preferredTags?.[0] || "top trending hits");
-          const searched = await searchSaavn(fallbackQ, abort, 10).catch(() => []);
-          out.push(...searched);
-        }
-        return out;
+        if (!leadArtist) return [];
+        const auto = await saavnAutocomplete(leadArtist, abort).catch(() => undefined);
+        const aid = auto?.artists?.[0]?.id;
+        if (!aid) return [];
+        const v1 = await saavnArtistV1(aid, abort);
+        return v1?.topSongs?.slice(0, 10) ?? [];
       })(),
-      // C2: Deezer related artists -> top tracks
-      (async (): Promise<{ rows: SearchRow[]; relatedArtistMap: Map<string, string> }> => {
-        const rows: SearchRow[] = [];
-        const relatedArtistMap = new Map<string, string>();
-        const target = leadArtists[0] || leadSeeds[0]?.artist?.split(",")[0];
-        if (!target) return { rows, relatedArtistMap };
-        const rel = await deezerRelatedArtists(target, abort).catch(() => []);
-        const topLists = await Promise.all(
-          rel.slice(0, 4).map(async (a) => {
-            const t = await deezerArtistTop(a.id, a.name, abort);
-            for (const row of t) relatedArtistMap.set(row.id, target);
-            return t;
-          }),
-        );
-        for (const list of topLists) rows.push(...list);
-        return { rows, relatedArtistMap };
-      })(),
-      // C3: YouTube Music related radio (only for real 11-char YT IDs, non-blocking)
-      (async (): Promise<SearchRow[]> => {
-        const ytSeed = leadSeeds.find((s) => !/^(?:sv|au|dz)_/.test(s.id));
-        if (!ytSeed) return [];
-        const rows = await Promise.race([
-          ytRelated(ytSeed.id),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("yt reco timeout")), 3000)),
-        ]).catch(() => []);
-        return rows;
-      })(),
-      // C4/C6: Daypart / style mood query on Saavn for instant 320k flavor
-      req.mode === "daypart" || req.mode === "deep_cuts" || req.seeds.length === 0
-        ? searchSaavn(
-            req.mode === "daypart" ? dp.query : req.preferredTags?.[0] || (leadArtists[0] ? leadArtists[0] + " hidden gems" : "indie chill vibes"),
-            abort,
-            10,
-          ).catch(() => [])
+      req.mode === "daypart" || req.mode === "style" || !saavnSeedIds.length
+        ? searchSaavn(req.mode === "daypart" ? dp.query : req.preferredTags?.[0] || leadArtist || "trending hits", abort, 12)
         : Promise.resolve([] as SaavnTrack[]),
     ]);
 
-    const brain = brainRes.status === "fulfilled" ? brainRes.value : { bandits: [], transitions: [] };
-    const saavnTracks = saavnRes.status === "fulfilled" ? saavnRes.value : [];
-    const dzVal = deezerRes.status === "fulfilled" ? deezerRes.value : { rows: [], relatedArtistMap: new Map<string, string>() };
-    const ytRows = ytRes.status === "fulfilled" ? ytRes.value : [];
-    const dpTracks = daypartRes.status === "fulfilled" ? daypartRes.value : [];
+    const radio = radioRes.status === "fulfilled" ? radioRes.value : [];
+    const reco = recoRes.status === "fulfilled" ? recoRes.value : [];
+    const artTracks = artistRes.status === "fulfilled" ? artistRes.value : [];
+    const mood = moodRes.status === "fulfilled" ? moodRes.value : [];
 
-    const sources: string[] = [];
-    if (saavnTracks.length || dpTracks.length) sources.push("saavn");
-    if (dzVal.rows.length) sources.push("deezer");
-    if (ytRows.length) sources.push("youtube");
-    if (brain.bandits.length || brain.transitions.length) sources.push("bandit");
-
-    // Aggregate & deduplicate by canonical title+artist key, tracking channel consensus
-    type Candidate = {
-      row: SearchRow;
-      channels: Set<string>;
-      saavnId?: string;
-      reason: string;
-      reasonCode: NovaRecTrack["reasonCode"];
-    };
-    const pool = new Map<string, Candidate>();
-    const addCandidate = (
-      row: SearchRow,
-      channel: string,
-      reason: string,
-      reasonCode: NovaRecTrack["reasonCode"],
-      saavnId?: string,
-    ) => {
-      if (!row.id || !row.title || excludeSet.has(row.id) || seedIds.has(row.id)) return;
-      const artistNorm = cleanText(row.artist.split(",")[0] || row.artist);
-      if (artistNorm && mutedSet.has(artistNorm)) return;
-      const cKey = canonicalTrackKey(row.title, row.artist);
-      if (!cKey || cKey === "|") return;
-      const existing = pool.get(cKey);
-      if (existing) {
-        existing.channels.add(channel);
-        if (!existing.saavnId && saavnId) existing.saavnId = saavnId;
-        // Prefer real YT id for cross-compatibility OR preserve saavn fastPath
-        if (saavnId && existing.row.source !== "saavn") {
-          rememberFastPath(existing.row.id, { winner: "saavn", saavnId, latencyMs: 250 });
+    type Cand = { t: SaavnTrack; id: string; channels: Set<string>; reason: string; code: NovaRecTrack["reasonCode"] };
+    const pool = new Map<string, Cand>();
+    const add = (list: SaavnTrack[], ch: string, reason: string, code: NovaRecTrack["reasonCode"]) => {
+      for (const t of list) {
+        const id = syntheticId("sv", t.id);
+        if (excludeSet.has(id)) continue;
+        const aNorm = cleanText(t.artist.split(",")[0] || t.artist);
+        if (aNorm && mutedSet.has(aNorm)) continue;
+        const k = cleanText(t.title) + "|" + aNorm;
+        if (!k || k === "|") continue;
+        const prev = pool.get(k);
+        if (prev) {
+          prev.channels.add(ch);
+          continue;
         }
-        return;
+        if (t.encryptedUrl) rememberFastPath(id, { winner: "saavn", saavnId: t.id, latencyMs: 180 });
+        pool.set(k, { t, id, channels: new Set([ch]), reason, code });
       }
-      if (saavnId) {
-        rememberFastPath(row.id, { winner: "saavn", saavnId, latencyMs: 250 });
-      }
-      pool.set(cKey, {
-        row,
-        channels: new Set([channel]),
-        saavnId,
-        reason,
-        reasonCode,
-      });
     };
 
-    for (const s of saavnTracks) {
-      const id = syntheticId("sv", s.id);
-      addCandidate(
-        {
-          id,
-          title: s.title.slice(0, 200),
-          artist: s.artist.slice(0, 120),
-          coverUrl: safeArt(s.coverUrl),
-          duration: s.duration,
-          album: s.album,
-          year: s.year,
-          source: "saavn",
-        },
-        "saavn_reco",
-        leadSeeds[0] ? `Because you played ${leadSeeds[0].title.slice(0, 28)}` : "Trending match for you",
-        "saavn_reco",
-        s.encryptedUrl ? s.id : undefined,
-      );
-    }
+    add(radio, "webradio", req.seeds[0] ? `Radio from ${req.seeds[0].title.slice(0, 26)}` : "Smart radio pick", "saavn_reco");
+    add(reco, "reco", req.seeds[0] ? `Because you played ${req.seeds[0].title.slice(0, 26)}` : "Trending match", "saavn_reco");
+    add(artTracks, "artist", leadArtist ? `More from ${leadArtist.slice(0, 24)}` : "Artist pick", "artist_seed");
+    add(mood, req.mode === "daypart" ? "daypart" : "mood", req.mode === "daypart" ? dp.label : "Fresh discovery", req.mode === "daypart" ? "daypart" : "deep_cut");
 
-    for (const r of ytRows) {
-      addCandidate(
-        { ...r, source: "youtube" },
-        "yt_radio",
-        leadSeeds[0] ? `Up next from ${leadSeeds[0].title.slice(0, 28)}` : "Radio match",
-        "yt_radio",
-      );
-    }
-
-    for (const r of dzVal.rows) {
-      const fromArtist = dzVal.relatedArtistMap.get(r.id);
-      addCandidate(
-        r,
-        "deezer_related",
-        fromArtist ? `Similar to ${fromArtist.slice(0, 24)}` : "Related artist pick",
-        "deezer_related",
-      );
-    }
-
-    for (const s of dpTracks) {
-      const id = syntheticId("sv", s.id);
-      addCandidate(
-        {
-          id,
-          title: s.title.slice(0, 200),
-          artist: s.artist.slice(0, 120),
-          coverUrl: safeArt(s.coverUrl),
-          duration: s.duration,
-          album: s.album,
-          year: s.year,
-          source: "saavn",
-        },
-        req.mode === "daypart" ? "daypart" : "deep_cut",
-        req.mode === "daypart" ? dp.label : "Fresh discovery",
-        req.mode === "daypart" ? "daypart" : "deep_cut",
-        s.encryptedUrl ? s.id : undefined,
-      );
-    }
-
-    // Score candidates with consensus boost + Thompson bandit + Markov transition + fast-stream bias + mode separation
     const scored: NovaRecTrack[] = [];
-    for (const cand of pool.values()) {
-      const lead = cleanText(cand.row.artist.split(",")[0] || cand.row.artist);
-      const isSeedArtist = seedArtistNorms.has(lead);
-      const channels = [...cand.channels];
-      let score = 0.5;
-      let reason = cand.reason;
-      let reasonCode = cand.reasonCode;
-
-      // Cross-channel consensus boost (2+ independent providers agreed!)
-      if (channels.length >= 2) {
-        score += 0.45 * (channels.length - 1);
-        reason = `Matched across ${channels.length} sources`;
-        reasonCode = "consensus";
+    for (const c of pool.values()) {
+      const aNorm = cleanText(c.t.artist.split(",")[0] || c.t.artist);
+      const isSeedArtist = seedArtistNorms.has(aNorm);
+      const channels = [...c.channels];
+      let score = 0.5 + (channels.length >= 2 ? 0.5 * (channels.length - 1) : 0);
+      score += banditBoost(brainRes.bandits, "artist:" + aNorm, bucket, novelty);
+      if (req.mode === "discovery_station") score += isSeedArtist ? -0.4 : 0.35;
+      else if (req.mode === "deep_cuts") {
+        if ((c.t.playCount ?? 0) > 25_000_000) score -= 0.4;
+        score += isSeedArtist ? -0.25 : 0.3;
       }
-
-      // Bandit + Markov transition personalization
-      const bBoost = banditBoost(brain.bandits, "artist:" + lead, bucket, novelty);
-      score += bBoost;
-      const tBoost = transitionBoost(brain.transitions, seedIds, cand.row.id);
-      if (tBoost > 0.15) {
-        score += tBoost;
-        reason = "Fits your listening flow";
-        reasonCode = "transition";
-      }
-
-      // Mode-specific separation
-      if (req.mode === "discovery_station") {
-        score += isSeedArtist ? -0.4 : 0.32;
-        if (channels.includes("deezer_related")) score += 0.2;
-      } else if (req.mode === "deep_cuts") {
-        score += isSeedArtist ? -0.25 : 0.22;
-        if (cand.row.source === "deezer") score += 0.15;
-      } else if (req.mode === "for_you") {
-        if (isSeedArtist) score += 0.12;
-      }
-
-      // Seamless playback bias: verified L3 JioSaavn / fastPath tracks rank higher
-      const fp = getFastPath(cand.row.id);
-      const fastSrc = fp?.winner ?? (cand.saavnId ? "saavn" : undefined);
-      if (fastSrc === "saavn") score += 0.18;
-      else if (fastSrc === "audius") score += 0.1;
-
       scored.push({
-        ...cand.row,
+        id: c.id,
+        title: c.t.title.slice(0, 200),
+        artist: c.t.artist.slice(0, 120),
+        coverUrl: upgradeSaavnArt(c.t.coverUrl),
+        duration: c.t.duration,
+        album: c.t.album,
+        year: c.t.year,
+        source: "saavn",
         score: Number(score.toFixed(4)),
-        reason,
-        reasonCode,
+        reason: channels.length >= 2 ? `Matched across ${channels.length} sources` : c.reason,
+        reasonCode: channels.length >= 2 ? "consensus" : c.code,
         channels,
-        fastSrc,
-        saavnId: cand.saavnId ?? fp?.saavnId,
+        fastSrc: c.t.encryptedUrl ? "saavn" : undefined,
+        saavnId: c.t.id,
       });
     }
 
     scored.sort((a, b) => b.score - a.score);
-
-    // Diversity cap: max 2 consecutive / max 3 total per artist (MMR-lite)
-    const final: NovaRecTrack[] = [];
-    const artistCount = new Map<string, number>();
+    const out: NovaRecTrack[] = [];
+    const counts = new Map<string, number>();
     const overflow: NovaRecTrack[] = [];
-    for (const track of scored) {
-      const a = cleanText(track.artist.split(",")[0] || track.artist);
-      const cnt = artistCount.get(a) ?? 0;
-      const prev = final.at(-1);
-      const prevA = prev ? cleanText(prev.artist.split(",")[0] || prev.artist) : "";
-      if (cnt >= 3 || (a && a === prevA)) {
-        overflow.push(track);
+    for (const t of scored) {
+      const a = cleanText(t.artist.split(",")[0] || t.artist);
+      const prevA = out.at(-1) ? cleanText(out.at(-1)!.artist.split(",")[0] || out.at(-1)!.artist) : "";
+      if ((a && a === prevA) || (counts.get(a) ?? 0) >= 2) {
+        overflow.push(t);
         continue;
       }
-      artistCount.set(a, cnt + 1);
-      final.push(track);
-      if (final.length >= limit) break;
+      counts.set(a, (counts.get(a) ?? 0) + 1);
+      out.push(t);
+      if (out.length >= limit) break;
     }
-    while (final.length < limit && overflow.length) {
-      final.push(overflow.shift()!);
-    }
+    while (out.length < limit && overflow.length) out.push(overflow.shift()!);
+
+    const sources: string[] = [];
+    if (radio.length) sources.push("webradio");
+    if (reco.length) sources.push("reco");
+    if (artTracks.length) sources.push("artist_v1");
+    if (mood.length) sources.push("mood");
 
     const label =
-      req.mode === "discovery_station"
-        ? "Discovery Station"
-        : req.mode === "daypart"
-          ? dp.label
-          : req.mode === "deep_cuts"
-            ? "Deep Cuts"
-            : req.mode === "style"
-              ? "Style Mix"
+      req.mode === "discovery_station" ? "Discovery Station"
+        : req.mode === "daypart" ? dp.label
+          : req.mode === "deep_cuts" ? "Deep Cuts"
+            : req.mode === "style" ? "Style Mix"
               : "Made for you";
 
-    const response: NovaRecResponse = {
-      mode: req.mode,
-      label,
-      bucket,
-      tracks: final,
-      sources,
-      generatedAt: Date.now(),
-    };
-    if (final.length) feedCache.set(cacheKey, response);
+    const response: NovaRecResponse = { mode: req.mode, label, bucket, tracks: out, sources, generatedAt: Date.now() };
+    if (out.length) feedCache.set(cacheKey, response);
     return response;
   };
 
@@ -450,5 +216,4 @@ export async function generateNovaRecFeed(req: NovaRecRequest): Promise<NovaRecR
 
 export function clearNovaRecCache() {
   feedCache.clear();
-  dzTopCache.clear();
 }

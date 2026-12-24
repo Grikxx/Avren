@@ -63,7 +63,7 @@ final class PlayerHost {
       PlaybackService.update(context, this, state);
     } catch (org.json.JSONException ignored) {}
   }
-  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://c.saavncdn.com https://c.sop.saavncdn.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://c.saavncdn.com https://c.sop.saavncdn.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net https://is1-ssl.mzstatic.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
   void openPlayer() {
     // Read the entry document directly from the APK. The base origin lets
     // same-origin fetch, EventSource and audio use the API's HttpOnly cookie.
@@ -153,6 +153,9 @@ final class PlayerHost {
           }
           if(!request.isForMainFrame() && path!=null && path.matches("/__avren/(audio|quality)/[a-zA-Z0-9_-]{11}"))
             return audio.serve(request);
+          if(!request.isForMainFrame() && path!=null && path.startsWith("/__avren/meta/")){
+            return MetaProxy.handle(path, uri.getEncodedQuery());
+          }
           if(!request.isForMainFrame() && path!=null && path.matches("/__avren/spotify/(playlist|album)/[A-Za-z0-9]{22}")){
             String[] parts = path.split("/");
             return SpotifyLocal.extract(context, parts[3], parts[4]);
@@ -170,7 +173,8 @@ final class PlayerHost {
               "c.saavncdn.com",
               "c.sop.saavncdn.com",
               "cdn-images.dzcdn.net",
-              "e-cdns-images.dzcdn.net"
+              "e-cdns-images.dzcdn.net",
+              "is1-ssl.mzstatic.com"
             ).contains(uri.getHost()))return null;
         return unavailable();
       }

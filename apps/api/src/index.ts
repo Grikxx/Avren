@@ -100,6 +100,7 @@ app.use(
           "https://c.sop.saavncdn.com",
           "https://cdn-images.dzcdn.net",
           "https://e-cdns-images.dzcdn.net",
+          "https://is1-ssl.mzstatic.com",
         ],
         "frame-src": ["'none'"],
         "script-src": ["'self'", "'unsafe-inline'"],

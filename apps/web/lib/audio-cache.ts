@@ -1,4 +1,5 @@
 import origins from "./origins.json";
+import { getCanonicalFastPathByTrack } from "./canonical";
 import type { Track } from "./catalog";
 
 export const qualities = {
@@ -34,7 +35,7 @@ export function mediaPath(path: string) {
     return "/__avren/" + path;
   return "/api/" + path;
 }
-export type AudioHint = { title?: string; artist?: string; duration?: number; skipSource?: string };
+export type AudioHint = { title?: string; artist?: string; duration?: number; skipSource?: string; encUrl?: string };
 export const audioURL = (id: string, format: string, refresh = false, hint?: AudioHint) => {
   const params = new URLSearchParams();
   if (format !== "auto") params.set("format", format);
@@ -43,6 +44,10 @@ export const audioURL = (id: string, format: string, refresh = false, hint?: Aud
   if (hint?.artist) params.set("artist", hint.artist.slice(0, 120));
   if (hint?.duration && hint.duration > 0) params.set("duration", String(Math.round(hint.duration)));
   if (hint?.skipSource) params.set("skipSource", hint.skipSource);
+  // L3 Zero-Lookup Play: pass cached JioSaavn encrypted_media_url so the player
+  // decrypts locally (~15ms) and hits the 320k CDN with ZERO search API call!
+  const enc = hint?.encUrl ?? (hint?.title && hint?.artist ? getCanonicalFastPathByTrack(hint.title, hint.artist)?.encUrl : undefined);
+  if (enc) params.set("enc", enc);
   const query = params.toString();
   return mediaPath("audio/") + encodeURIComponent(id) + (query ? "?" + query : "");
 };
