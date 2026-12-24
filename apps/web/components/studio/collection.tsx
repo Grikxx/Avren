@@ -236,7 +236,7 @@ function Releases({ releases }: {releases: Artist["albums"]}) {
   </section>
 }
 function Release() {
-  const { page, music, navigate, library, update, notify } = useStudio();
+  const { page, music, navigate, library, update, notify, revision } = useStudio();
   const [artist, setArtist] = useState<Artist>();
   const [album, setAlbum] = useState<Playlist>();
   const [error, fail] = useState("");
@@ -260,7 +260,7 @@ function Release() {
       if (!request.signal.aborted) fail(message(e));
     });
     return () => request.abort();
-  }, [source, page, library.artistProfiles]);
+  }, [source, page, library.artistProfiles, revision]);
   const release = artist || album;
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
   const list = release.tracks;

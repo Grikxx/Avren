@@ -46,6 +46,10 @@ export type RecResponseV4 = {
 const feedMem = new Map<string, { at: number; data: RecResponseV4 }>();
 const FEED_TTL = 4 * 60_000;
 
+export function clearRecEngineCache() {
+  feedMem.clear();
+}
+
 function daypartInfo(): { label: string; query: string } {
   const h = new Date().getHours();
   if (h >= 5 && h < 11) return { label: "Morning Momentum", query: "morning feel good fresh hits" };

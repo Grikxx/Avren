@@ -746,26 +746,33 @@ function useStudioState(start: string) {
       const tag = meEtag.current?.owner === owner ? meEtag.current.tag : undefined;
       const res = await apiMe(tag, AbortSignal.timeout(15000));
       if (version !== loadId.current) return;
-      if (res.notModified) return;
-      const data = res.data;
-      if (res.etag && data.user) meEtag.current = { owner: data.user.id, tag: res.etag };
-      if (data.user?.id !== owner) {
-        localStorage.removeItem("avren-local-owner");
-        location.reload();
-        return;
+      if (!res.notModified) {
+        const data = res.data;
+        if (res.etag && data.user) meEtag.current = { owner: data.user.id, tag: res.etag };
+        if (data.user?.id !== owner) {
+          localStorage.removeItem("avren-local-owner");
+          location.reload();
+          return;
+        }
+        if (offlineOwner) await load(data);
+        else {
+          localStorage.setItem("avren-local-expires", String(data.expires ?? 0));
+          // A newer live event or save wins over an older HTTP snapshot.
+          setAccount(previous => previous === account ? data : previous);
+          invite(!!data.challengeInvite && page !== "stats");
+        }
       }
-      if (offlineOwner) await load(data);
-      else {
-        localStorage.setItem("avren-local-expires", String(data.expires ?? 0));
-        // A newer live event or save wins over an older HTTP snapshot.
-        setAccount(previous => previous === account ? data : previous);
-        invite(!!data.challengeInvite && page !== "stats");
-      }
+      // Always reload the current view (Search, Suggestions, Artist, Album, Stats, etc.)
+      // even when /api/me returned 304 Not Modified — matches pull-to-refresh in other apps!
+      preloads.dispose();
       refreshFriends(n => n + 1);
       setRevision(n => n + 1);
       void downloads.refresh();
-      notify("Library updated");
+      window.dispatchEvent(new CustomEvent("avren-refresh", { detail: { page } }));
+      notify(res.notModified ? "Refreshed" : "Library updated");
     } catch {
+      // Still let the current view attempt a fresh reload on pull/click
+      window.dispatchEvent(new CustomEvent("avren-refresh", { detail: { page } }));
       notify("Couldn’t refresh. Check your connection and try again.");
     } finally {
       setRefreshing(false);

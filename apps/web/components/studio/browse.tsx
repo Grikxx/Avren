@@ -57,6 +57,7 @@ import { MixBrowser } from "./mix-browser";
 import { TasteInspector } from "./taste-inspector";
 import { fuzzySearchLibrary } from "@/lib/fuzzy-search";
 import {
+  clearSearchClientCache,
   fetchSuggestions,
   fetchUnifiedSearch,
   MOOD_TILES,
@@ -66,7 +67,7 @@ import {
   type UnifiedSearchResponse,
 } from "@/lib/search-client";
 import { isTrackQuarantined } from "@/lib/use-player";
-import { deviceRecFeed } from "@/lib/rec-engine";
+import { clearRecEngineCache, deviceRecFeed } from "@/lib/rec-engine";
 import { hasLocalMetaBridge } from "@/lib/device-meta";
 import seedCatalog from "@/lib/seed-catalog.json";
 
@@ -384,6 +385,19 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
     setMutedArtists(readMutedArtists(owner));
     try { setPickerDismissed(localStorage.getItem(PICKER_DISMISS_KEY(owner)) === "1"); } catch { setPickerDismissed(false); }
   }, [owner]);
+
+  // Reload active Suggestions feed on pull-to-refresh (Android) or Reload button (Desktop)
+  useEffect(() => {
+    const onRefresh = () => {
+      clearRecEngineCache();
+      feedMemory.clear();
+      setNovaData(undefined);
+      freeze({ library: current, candidates: latest, day: rotationFor(Date.now(), false), sync });
+      refresh((r) => r + 1);
+    };
+    window.addEventListener("avren-refresh", onRefresh);
+    return () => window.removeEventListener("avren-refresh", onRefresh);
+  }, [current, latest, sync]);
 
   const now = Date.now();
   const day = rotationFor(now, false);
@@ -955,6 +969,17 @@ export function Results() {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  // Reload active Search results fresh on pull-to-refresh or Reload button
+  useEffect(() => {
+    const onRefresh = () => {
+      clearSearchClientCache(query);
+      setReloadTick((t) => t + 1);
+    };
+    window.addEventListener("avren-refresh", onRefresh);
+    return () => window.removeEventListener("avren-refresh", onRefresh);
+  }, [query]);
 
   const q = query.trim().toLowerCase();
   const id = videoId(query);
@@ -1051,7 +1076,7 @@ export function Results() {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, q, source, id, kind, isAll, playable, cache, incognito, preloads, revision]);
+  }, [query, q, source, id, kind, isAll, playable, cache, incognito, preloads, revision, reloadTick]);
 
   // Pre-warm the most likely playable hit before tap
   const first = playable && q.length >= 2 && !source

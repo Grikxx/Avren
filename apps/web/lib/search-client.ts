@@ -111,6 +111,18 @@ export async function fetchUnifiedSearch(
   return work;
 }
 
+export function clearSearchClientCache(query?: string) {
+  if (query?.trim()) {
+    const key = canonicalKey(query);
+    allCache.delete(key);
+    suggestCache.delete(key);
+    try { localStorage.removeItem("avren-hs-" + key); } catch { /* ignore */ }
+    return;
+  }
+  allCache.clear();
+  suggestCache.clear();
+}
+
 export async function fetchSuggestions(query: string, signal?: AbortSignal): Promise<string[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
