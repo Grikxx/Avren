@@ -4,7 +4,8 @@ import { api } from "./api";
 import type { ReleaseKind, Track } from "./catalog";
 import { normalizeQuery } from "./fuzzy-search";
 import { deviceUnifiedSearch } from "./device-search";
-import { hasLocalMetaBridge } from "./device-meta";
+import { hasLocalMetaBridge, saavnCall } from "./device-meta";
+import { decodeHtmlEntities } from "./canonical";
 
 export type UnifiedRow = Track & {
   kind?: ReleaseKind | "artist" | "playlist";
@@ -34,13 +35,35 @@ const suggestCache = new Map<string, { at: number; items: string[] }>();
 const inFlight = new Map<string, Promise<unknown>>();
 const artistNameHints = new Map<string, string>();
 
+const HINTS_STORAGE = "avren-artist-hints";
+function loadArtistHints() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HINTS_STORAGE) || "{}") as Record<string, string>;
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === "string" && v.trim()) artistNameHints.set(k, v.trim());
+    }
+  } catch { /* ignore */ }
+}
+let hintsLoaded = false;
+
 export function rememberArtistNameHint(id: string, name: string) {
   if (!id || !name?.trim()) return;
+  if (!hintsLoaded && typeof localStorage !== "undefined") {
+    hintsLoaded = true;
+    loadArtistHints();
+  }
   if (artistNameHints.size >= 512) artistNameHints.delete(artistNameHints.keys().next().value!);
   artistNameHints.set(id, name.trim().slice(0, 120));
+  try {
+    localStorage.setItem(HINTS_STORAGE, JSON.stringify(Object.fromEntries(artistNameHints)));
+  } catch { /* ignore quota */ }
 }
 
 export function getArtistNameHint(id: string): string | undefined {
+  if (!hintsLoaded && typeof localStorage !== "undefined") {
+    hintsLoaded = true;
+    loadArtistHints();
+  }
   return artistNameHints.get(id);
 }
 
@@ -130,12 +153,39 @@ export async function fetchSuggestions(query: string, signal?: AbortSignal): Pro
   const hit = suggestCache.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.items;
   try {
-    const res = await api<{ suggestions?: string[] }>(
-      "search/suggest?q=" + encodeURIComponent(trimmed),
-      undefined,
-      signal,
-    );
-    const items = Array.isArray(res?.suggestions) ? res.suggestions : [];
+    let items: string[] = [];
+    // On-device autocomplete first (0 Render load, works while Render is asleep/offline).
+    if (hasLocalMetaBridge()) {
+      const auto = await saavnCall<{
+        topquery?: { data?: { title?: string }[] };
+        songs?: { data?: { title?: string }[] };
+        artists?: { data?: { title?: string }[] };
+        albums?: { data?: { title?: string }[] };
+      }>({ __call: "autocomplete.get", cc: "in", query: trimmed.slice(0, 80) }, signal);
+      if (auto) {
+        const seen = new Set<string>();
+        const push = (raw?: string) => {
+          const clean = decodeHtmlEntities(raw || "").trim();
+          const norm = normalizeQuery(clean);
+          if (!clean || !norm || seen.has(norm)) return;
+          seen.add(norm);
+          items.push(clean);
+        };
+        for (const r of auto.topquery?.data ?? []) push(r.title);
+        for (const r of auto.artists?.data ?? []) push(r.title);
+        for (const r of auto.songs?.data ?? []) push(r.title);
+        for (const r of auto.albums?.data ?? []) push(r.title);
+        items = items.slice(0, 6);
+      }
+    }
+    if (!items.length && !hasLocalMetaBridge()) {
+      const res = await api<{ suggestions?: string[] }>(
+        "search/suggest?q=" + encodeURIComponent(trimmed),
+        undefined,
+        signal,
+      );
+      items = Array.isArray(res?.suggestions) ? res.suggestions : [];
+    }
     if (suggestCache.size >= 120) suggestCache.delete(suggestCache.keys().next().value!);
     suggestCache.set(key, { at: Date.now(), items });
     return items;

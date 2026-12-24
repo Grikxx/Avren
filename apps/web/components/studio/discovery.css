@@ -263,6 +263,11 @@
   display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);
   background:var(--soft);border:1px solid var(--line);border-radius:99px;padding:3px 10px;margin-left:auto
 }
+.search-deeper {
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:16px 0 8px
+}
+.search-deeper button {gap:7px;font-size:13px;min-height:38px;padding-inline:16px;border-radius:99px}
+.search-deeper small {color:var(--muted);font-size:12px}
 .vibe-drawer {
   display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:12px 14px;margin:0 0 14px;
   border-radius:16px;background:var(--soft);border:1px solid var(--line)

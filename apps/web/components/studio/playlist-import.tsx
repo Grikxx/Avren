@@ -7,6 +7,7 @@ import { indexLocalTracks } from "@/lib/local-audio";
 import { copies } from "@/lib/audio-cache";
 import { useStudio } from "@/lib/studio";
 import { ImportFiles } from "./import-files";
+import { askConfirm } from "./app-dialog";
 import {
   restoreImport,
   splitImport,
@@ -222,8 +223,24 @@ export function PlaylistImport() {
     consumeImportSource();
     if (stage || preview || partial) {
       if (playlistId(url) === importSource) return;
-      if (!confirm("Discard the current import and open another playlist?"))
-        return;
+      void askConfirm("Discard the current import and open another playlist?", { okLabel: "Discard" }).then((ok) => {
+        if (!ok) return;
+        const saved = library.playlists.find((p) => p.id === importSource);
+        if (saved?.unmatched?.length) {
+          change(saved.source ?? "");
+          void inspect(saved.source || "", {
+            name: saved.name,
+            credits: saved.unmatched.map(({ title, artist, duration, spotifyTrack }) => ({
+              title, artist, duration, spotifyTrack,
+            })),
+            missing: [],
+          }, undefined, saved);
+        } else {
+          change(importSource);
+          void inspect(importSource);
+        }
+      });
+      return;
     }
     const saved = library.playlists.find((p) => p.id === importSource);
     if (saved?.unmatched?.length) {
@@ -311,9 +328,10 @@ export function PlaylistImport() {
       );
     if (
       existing &&
-      !confirm(
+      !(await askConfirm(
         "Replace " + existing.name + " with these " + tracks.length + " songs?",
-      )
+        { okLabel: "Replace", danger: true },
+      ))
     )
       return;
     progress("Saving…");

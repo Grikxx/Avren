@@ -1,4 +1,5 @@
 import { CoverImage } from "./artwork";
+import { askConfirm } from "./app-dialog";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -179,8 +180,8 @@ export function Chat() {
             <b>{peer}</b>
             <button
               className="text-btn friend-status"
-              onClick={() => {
-                if (confirm("Remove @" + peer + " from friends?"))
+              onClick={async () => {
+                if (await askConfirm("Remove @" + peer + " from friends?", { okLabel: "Remove" }))
                   void friends.change("remove", peer);
               }}
             >
@@ -376,10 +377,10 @@ export function Admin() {
           ) : (
             <button
               className="secondary"
-              onClick={() => {
+              onClick={async () => {
                 if (
                   u.disabled ||
-                  confirm("Sign out and suspend @" + u.name + "?")
+                  (await askConfirm("Sign out and suspend @" + u.name + "?", { okLabel: "Suspend" }))
                 )
                   void save({ id: u.id, disabled: !u.disabled });
               }}

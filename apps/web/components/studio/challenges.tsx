@@ -5,6 +5,7 @@ import { useStudio } from "@/lib/studio";
 import { statistics } from "@/lib/statistics";
 import { ActivityChart, Figures, StatsCover } from "./stats-overview";
 import { useFriends } from "./social";
+import { askConfirm } from "./app-dialog";
 
 const goals = {
   songs: {label: "Unique songs", rule: "Each different song counts once.", Icon: Disc3},
@@ -85,7 +86,7 @@ export function Challenges({ rows, error, refresh }: ReturnType<typeof useChalle
   const free = people.friends.filter(name => !rows.some(c => c.name === name && c.status !== "finished"));
   const friend = free.includes(selected) ? selected : free[0];
   async function act(action: "accept" | "leave" | "invite", row?: Challenge) {
-    if (row?.status === "active" && !confirm("Leave this challenge and remove the scoreboard for both of you?")) return;
+    if (row?.status === "active" && !(await askConfirm("Leave this challenge and remove the scoreboard for both of you?", { okLabel: "Leave" }))) return;
     wait(true);
     try {
       await api("challenges", action === "invite"

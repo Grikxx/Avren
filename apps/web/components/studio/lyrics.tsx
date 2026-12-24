@@ -1,5 +1,6 @@
 import { ArtistLinks } from "./artists";
 import { Artwork } from "./artwork";
+import { askConfirm } from "./app-dialog";
 import { useState, useEffect, useRef } from "react";
 import { ListMusic, Music2, SlidersHorizontal, Search, X } from "lucide-react";
 import { api, message } from "@/lib/api";
@@ -383,8 +384,8 @@ function LyricsEditor({
         <button onClick={() => write("")}>Clear</button>
         {saved && (
           <button
-            onClick={() => {
-              if (confirm("Remove the lyrics saved on this device?")) save("");
+            onClick={async () => {
+              if (await askConfirm("Remove the lyrics saved on this device?", { okLabel: "Remove" })) save("");
             }}
           >
             Remove saved lyrics

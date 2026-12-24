@@ -282,54 +282,64 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
 function MiniProgress() {
   const { music } = useStudio();
   const elapsed = usePosition(music);
-  const [scrub, setScrub] = useState<number>();
+  const [scrubbing, setScrubbing] = useState(false);
   const dragging = useRef(false);
   const bar = useRef<HTMLDivElement>(null);
+  const fill = useRef<HTMLElement>(null);
+  const thumb = useRef<HTMLElement>(null);
+  const dragRatio = useRef(0);
   const duration = music.state.track.duration || 0;
-  const position = scrub ?? elapsed;
-  const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
+  const ratio = duration > 0 ? Math.min(1, Math.max(0, elapsed / duration)) : 0;
 
-  function timeAt(clientX: number) {
+  function ratioAt(clientX: number) {
     const rect = bar.current?.getBoundingClientRect();
-    if (!rect || !rect.width || !duration) return 0;
-    const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    return pct * duration;
+    if (!rect || !rect.width) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }
+
+  function paint(r: number) {
+    dragRatio.current = r;
+    if (fill.current) fill.current.style.transform = "scaleX(" + r + ")";
+    if (thumb.current) thumb.current.style.left = r * 100 + "%";
   }
 
   return (
     <div
       ref={bar}
-      className={"mini-progress" + (scrub !== undefined ? " scrubbing" : "")}
+      className={"mini-progress" + (scrubbing ? " scrubbing" : "")}
       role="slider"
       aria-label="Mini player seek"
       aria-valuemin={0}
       aria-valuemax={duration}
-      aria-valuenow={Math.round(position)}
+      aria-valuenow={Math.round(elapsed)}
       tabIndex={duration ? 0 : -1}
       onPointerDown={(e) => {
         if (!duration) return;
+        e.preventDefault();
         e.stopPropagation();
         dragging.current = true;
+        setScrubbing(true);
         e.currentTarget.setPointerCapture(e.pointerId);
-        setScrub(timeAt(e.clientX));
+        paint(ratioAt(e.clientX));
       }}
       onPointerMove={(e) => {
         if (!dragging.current) return;
         e.stopPropagation();
-        setScrub(timeAt(e.clientX));
+        paint(ratioAt(e.clientX));
       }}
       onPointerUp={(e) => {
         if (!dragging.current) return;
         e.stopPropagation();
         dragging.current = false;
-        const target = timeAt(e.clientX);
-        setScrub(undefined);
-        music.apply({ position: target });
+        const r = ratioAt(e.clientX);
+        paint(r);
+        setScrubbing(false);
+        music.apply({ position: r * duration });
       }}
       onPointerCancel={(e) => {
         e.stopPropagation();
         dragging.current = false;
-        setScrub(undefined);
+        setScrubbing(false);
       }}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
@@ -337,9 +347,9 @@ function MiniProgress() {
       onClick={(e) => e.stopPropagation()}
     >
       <span className="mini-track">
-        <i style={{ transform: "scaleX(" + ratio + ")" }} />
+        <i ref={fill} style={scrubbing ? undefined : { transform: "scaleX(" + ratio + ")" }} />
       </span>
-      <b className="mini-thumb" style={{ left: ratio * 100 + "%" }} />
+      <b ref={thumb} className="mini-thumb" style={scrubbing ? undefined : { left: ratio * 100 + "%" }} />
     </div>
   );
 }

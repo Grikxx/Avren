@@ -8,6 +8,7 @@ import { ContinuousList,useFilter } from "./list-tools";
 import { exportJSON } from "./extras";
 import { QualityControls } from "./downloads";
 import { useStudio } from "@/lib/studio";
+import { askConfirm, askPrompt } from "./app-dialog";
 
 export function LocalFiles() {
   const { music, owner, ready, notify, open } = useStudio();
@@ -118,7 +119,7 @@ export function LocalFiles() {
               title="Remove local file"
               disabled={current}
               onClick={async () => {
-                if (!confirm("Remove this copy from Avren?")) return;
+                if (!(await askConfirm("Remove this copy from Avren?", { okLabel: "Remove" }))) return;
                 await files(owner, "remove", track.id);
                 load(songs.filter((t) => t.id !== track.id));
                 if (isLocal(music.state.track))
@@ -182,8 +183,8 @@ function CustomPresets() {
       ))}
       <div className="compact">
         <button
-          onClick={() => {
-            const name = prompt("Name this preset")?.trim().slice(0, 40);
+          onClick={async () => {
+            const name = (await askPrompt("Name this preset", "", { maxLength: 40 }))?.trim().slice(0, 40);
             if (name)
               save([
                 ...items,

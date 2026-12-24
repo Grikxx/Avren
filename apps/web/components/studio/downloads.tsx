@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { askConfirm } from "./app-dialog";
 import {
   qualities,
   retain,
@@ -55,7 +56,7 @@ export function QualityControls() {
         if (!Number.isFinite(duration) || !duration) throw new Error("Invalid audio");
         if (copy || (track.duration && Math.abs(duration - track.duration) > 5)) {
           const warning = copy ? "This replaces the existing download." : "The lengths differ.";
-          if (!confirm(warning + " Use this file for “" + track.title + "”?")) return;
+          if (!(await askConfirm(warning + " Use this file for “" + track.title + "”?", { okLabel: "Use file", danger: false }))) return;
         }
         await retain(owner, track, "flac", file, Math.round(file.size * .008 / duration), true);
         await downloads.refresh();
@@ -177,17 +178,18 @@ export function DownloadButton({
       title={text}
       className={song || menu ? "action" : ""}
       disabled={!ready}
-      onClick={() => {
+      onClick={async () => {
         if (saved || downloads.progress) return navigate("downloads");
         if (
           tracks.length > 1 &&
-          !confirm(
+          !(await askConfirm(
             "Download " +
               tracks.length +
               " songs at " +
               qualities[quality] +
               " quality to this device?",
-          )
+            { okLabel: "Download", danger: false },
+          ))
         )
           return;
         void downloads.save(tracks, quality);

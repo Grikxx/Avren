@@ -30,6 +30,7 @@ import { ShareButton } from "./social";
 import {PlaylistArt,CoverEditor,CoverImage} from "./artwork";
 import {ArtistLinks,Artists,FollowButton} from "./artists";
 import { Row, SongList } from "./browse";
+import { askConfirm } from "./app-dialog";
 import { StationButton } from "./song-mixes";
 
 function byPin(a: Playlist, b: Playlist) {
@@ -470,9 +471,9 @@ function TrackCollection({
                 </button>
                 <button
                   className="text-btn"
-                  onClick={() => {
-                    if (confirm("Clear history and listening stats?"))
-                      update({ ...library, history: [], listens: [] });
+                  onClick={async () => {
+                    if (await askConfirm("Clear history and listening stats?", { okLabel: "Clear" }))
+                      void update({ ...library, history: [], listens: [] });
                   }}
                 >
                   Clear
@@ -551,13 +552,14 @@ function TrackCollection({
                   onClick={async () => {
                     const removing = new Set(picked.map((track) => track.id));
                     if (
-                      confirm(
+                      (await askConfirm(
                         "Remove " +
                           picked.length +
                           (picked.length === 1 ? " song from " : " songs from ") +
                           entry.name +
                           "?",
-                      ) &&
+                        { okLabel: "Remove" },
+                      )) &&
                       (await replace(
                         entry.tracks.filter((t) => !removing.has(t.id)),
                       ))
@@ -661,9 +663,9 @@ function HistoryView() {
             <button className="text-btn" onClick={() => navigate("stats")}>Stats</button>
             <button
               className="text-btn"
-              onClick={() => {
-                if (confirm("Clear history and listening stats?"))
-                  update({ ...library, history: [], listens: [] });
+              onClick={async () => {
+                if (await askConfirm("Clear history and listening stats?", { okLabel: "Clear" }))
+                  void update({ ...library, history: [], listens: [] });
               }}
             >
               Clear
@@ -875,7 +877,7 @@ export function ManagePlaylist() {
           className="action"
           onClick={async () => {
             if (
-              confirm("Delete this playlist?") &&
+              (await askConfirm("Delete this playlist?", { okLabel: "Delete" })) &&
               (await update({
                 ...library,
                 playlists: library.playlists.filter((p) => p !== entry),

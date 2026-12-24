@@ -1,5 +1,5 @@
 /* A shared surface for menus and forms. Lyrics uses the full player. */
-dialog:not(.lyrics-dialog) {
+dialog:not(.lyrics-dialog,.app-dialog) {
   --edge: clamp(20px, 3.5vw, 28px);
   background:
     radial-gradient(ellipse 78% 180px at 4% 0, color-mix(in srgb, var(--accent) 9%, transparent), transparent),
@@ -8,11 +8,11 @@ dialog:not(.lyrics-dialog) {
   box-shadow: 0 32px 110px #0006, inset 0 1px 0 #ffffff0b;
   overflow: hidden;
 }
-dialog:not(.lyrics-dialog)::backdrop {
+dialog:not(.lyrics-dialog,.app-dialog)::backdrop {
   background: #08070bcc;
   backdrop-filter: blur(10px);
 }
-.Paper dialog:not(.lyrics-dialog)::backdrop { background: #211a2755; }
+.Paper dialog:not(.lyrics-dialog,.app-dialog)::backdrop { background: #211a2755; }
 dialog > .dismiss {
   z-index: 5;
   right: 17px;
@@ -25,13 +25,13 @@ dialog > .dismiss {
 }
 dialog > .dismiss:hover { background: var(--bar); color: var(--accent); }
 dialog > .dismiss svg { width: 17px; height: 17px; }
-dialog:not(.lyrics-dialog) .panel {
+dialog:not(.lyrics-dialog,.app-dialog) .panel {
   padding: var(--edge);
   padding-bottom: calc(var(--edge) + env(safe-area-inset-bottom));
 }
-.motion dialog:not(.lyrics-dialog) .panel { animation: none; }
-dialog:not(.lyrics-dialog) .panel > * { flex-shrink: 0; }
-dialog:not(.lyrics-dialog) .panel h2 {
+.motion dialog:not(.lyrics-dialog,.app-dialog) .panel { animation: none; }
+dialog:not(.lyrics-dialog,.app-dialog) .panel > * { flex-shrink: 0; }
+dialog:not(.lyrics-dialog,.app-dialog) .panel h2 {
   font-size: 22px;
   letter-spacing: -.045em;
   margin-right: 34px;
@@ -67,20 +67,20 @@ dialog:not(.lyrics-dialog) .panel h2 {
 .panel .cover-edit .secondary { padding-inline: 14px; }
 .panel .stack .motion-toggle { padding-inline: 14px; }
 @media(min-width:741px) {
-  dialog:not(.lyrics-dialog) { width: min(452px, 92vw); border-radius: 24px; }
+  dialog:not(.lyrics-dialog,.app-dialog) { width: min(452px, 92vw); border-radius: 24px; }
   dialog:is([data-panel="queue"],[data-panel="import"],[data-panel="sound"]) { width: min(500px, 92vw); }
-  .motion dialog:not(.lyrics-dialog)[open] { animation: open-panel .26s var(--ease); }
+  .motion dialog:not(.lyrics-dialog,.app-dialog)[open] { animation: open-panel .26s var(--ease); }
 }
 @keyframes open-panel {
   from { opacity: 0; transform: translateY(12px) scale(.97); }
 }
 
 @media(max-width:740px) {
-  dialog:not(.lyrics-dialog) { max-height: 94dvh; }
-  dialog:not(.lyrics-dialog) .panel { padding-top: 26px; max-height: 93dvh; }
+  dialog:not(.lyrics-dialog,.app-dialog) { max-height: 94dvh; }
+  dialog:not(.lyrics-dialog,.app-dialog) .panel { padding-top: 26px; max-height: 93dvh; }
 }
 @media(max-width:355px) {
-  dialog:not(.lyrics-dialog) { --edge: 14px; }
+  dialog:not(.lyrics-dialog,.app-dialog) { --edge: 14px; }
 }
 
 /* The preview inherits the candidate palette, the label inherits the active theme. */
@@ -141,4 +141,86 @@ dialog:not(.lyrics-dialog) .panel h2 {
 @media(max-width:360px) {
   .swatches { gap: 10px; }
   .theme-name { font-size: 11px; gap: 2px; }
+}
+
+/* Themed in-app confirm & prompt modal (uses native top-layer <dialog> so it sits above open panels) */
+dialog.app-dialog {
+  width: min(390px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  margin: auto;
+  padding: 0;
+  border-radius: 22px;
+  background: var(--surface);
+  border: 1px solid var(--lift);
+  box-shadow: 0 24px 70px #0009;
+  color: var(--text);
+  overflow: hidden;
+}
+dialog.app-dialog:not([open]) {
+  display: none;
+}
+dialog.app-dialog::backdrop {
+  background: #06040ab8;
+  backdrop-filter: blur(8px);
+}
+.Paper dialog.app-dialog::backdrop {
+  background: #211a2766;
+}
+.motion dialog.app-dialog[open] {
+  animation: open-panel .18s cubic-bezier(.22,1,.36,1);
+}
+.app-dialog-body {
+  padding: 22px 22px 18px;
+  display: grid;
+  gap: 16px;
+}
+.app-dialog-msg {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.45;
+  color: var(--text);
+  font-weight: 560;
+}
+.app-dialog-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  outline: none;
+}
+.app-dialog-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint);
+}
+.app-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.app-dialog-actions button {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.app-dialog-cancel {
+  background: var(--soft);
+  color: var(--sub);
+}
+.app-dialog-cancel:hover {
+  background: var(--lift);
+  color: var(--text);
+}
+.app-dialog-ok {
+  background: var(--accent);
+  color: var(--bg);
+}
+.app-dialog-ok.danger {
+  background: #e11d48;
+  color: #fff;
 }

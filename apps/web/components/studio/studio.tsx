@@ -23,6 +23,7 @@ import { LocalFiles } from "./sound";
 import { AndroidBar, AndroidHome, AndroidPlayer, AndroidTabs, RefreshIndicator } from "./android";
 import { useAndroidNavigation } from "./gestures";
 import { BackgroundLookups } from "./preload";
+import { AppDialogHost } from "./app-dialog";
 import "./android.css";
 
 function Screen() {
@@ -97,6 +98,7 @@ function Screen() {
         </div>
       )}
       <Panels />
+      <AppDialogHost />
     </div>
   );
 }

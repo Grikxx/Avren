@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { JamButton, ShareButton } from "./social";
+import { askConfirm, askPrompt } from "./app-dialog";
 import { StationControls } from "./song-mixes";
 import { SongInfo } from "./artists";
 import { ContinuousList } from "./list-tools";
@@ -85,7 +86,7 @@ export function Queue() {
     music.apply({ queue: next, shuffle: false });
   }
   async function save() {
-    const name = prompt("Playlist name", "My queue")?.trim();
+    const name = (await askPrompt("Playlist name", "My queue"))?.trim();
     if (!name) return;
     const p = {
       id: "list-" + Date.now(),
@@ -355,7 +356,7 @@ export function Backups() {
         "validate-library",
         JSON.parse(input),
       );
-      if (!confirm("Replace your saved Avren library with this backup?"))
+      if (!(await askConfirm("Replace your saved Avren library with this backup?", { okLabel: "Replace", danger: true })))
         return;
       if (!(await update({ artistProfiles: [], artists: [], listens: [], hidden: [], ...payload })))
         return fail("Backup could not be saved.");

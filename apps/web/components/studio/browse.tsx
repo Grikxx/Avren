@@ -880,6 +880,19 @@ export function Results() {
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [deeperBusy, setDeeperBusy] = useState(false);
+  const [deeperDone, setDeeperDone] = useState(false);
+  const [deeperNote, setDeeperNote] = useState("");
+  const deeperAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    deeperAbort.current?.abort();
+    setDeeperBusy(false);
+    setDeeperDone(false);
+    setDeeperNote("");
+  }, [query, kind]);
+
+  useEffect(() => () => deeperAbort.current?.abort(), []);
 
   // Reload active Search results fresh on pull-to-refresh or Reload button
   useEffect(() => {
@@ -964,10 +977,28 @@ export function Results() {
     setLoading(true);
     const timer = setTimeout(() => {
       const reqKind: SearchCategory = kind === "all" ? "song" : kind;
-      const request = incognito
-        ? api<Track[]>("search", { query: query.trim(), id, kind: reqKind }, abort.signal)
-        : preloads.search(query, reqKind, id);
-      request
+      // On Android/Desktop, serve category tabs from on-device HyperSearch cache
+      // so tab switches are instant and make ZERO Render server requests.
+      const runCategory = async (): Promise<Track[]> => {
+        if (hasLocalMetaBridge() && !id) {
+          const data = await fetchUnifiedSearch(query, abort.signal).catch(() => undefined);
+          if (data) {
+            const pick =
+              reqKind === "song" ? data.songs
+                : reqKind === "artist" ? data.artists
+                  : reqKind === "album" ? data.albums
+                    : reqKind === "ep" ? data.eps
+                      : reqKind === "playlist" ? data.playlists
+                        : data.podcasts;
+            if (pick?.length) return pick;
+            if (reqKind !== "ep" && reqKind !== "podcast") return pick ?? [];
+          }
+        }
+        return incognito
+          ? api<Track[]>("search", { query: query.trim(), id, kind: reqKind }, abort.signal)
+          : preloads.search(query, reqKind, id);
+      };
+      runCategory()
         .then((rows) => {
           if (abort.signal.aborted) return;
           setResults(rows);
@@ -981,7 +1012,7 @@ export function Results() {
             setStatus(message(e));
           }
         });
-    }, 160);
+    }, hasLocalMetaBridge() && !id ? 40 : 160);
     return () => {
       clearTimeout(timer);
       abort.abort();
@@ -999,6 +1030,63 @@ export function Results() {
     music.warm(first, 120);
     return () => music.warm();
   }, [first, music]);
+
+  async function searchDeeper() {
+    if (deeperBusy || q.length < 2 || id || source) return;
+    deeperAbort.current?.abort();
+    const ctrl = deeperAbort.current = new AbortController();
+    setDeeperBusy(true);
+    setDeeperNote("");
+    try {
+      if (isAll) {
+        const extra = await api<UnifiedSearchResponse>(
+          "search/all",
+          { query: query.trim() },
+          AbortSignal.any([ctrl.signal, AbortSignal.timeout(12000)]),
+        );
+        if (ctrl.signal.aborted) return;
+        const mergeRows = (base: UnifiedRow[] = [], add: UnifiedRow[] = []) => {
+          const seen = new Set(base.map((r) => r.id));
+          return [...base, ...add.filter((r) => r.id && !seen.has(r.id))];
+        };
+        setAllData((old) => old ? {
+          ...old,
+          songs: mergeRows(old.songs, extra.songs),
+          artists: mergeRows(old.artists, extra.artists),
+          albums: mergeRows(old.albums, extra.albums),
+          eps: mergeRows(old.eps, extra.eps),
+          playlists: mergeRows(old.playlists, extra.playlists),
+          podcasts: mergeRows(old.podcasts, extra.podcasts),
+          sources: [...new Set([...(old.sources ?? []), ...(extra.sources ?? [])])],
+          degraded: false,
+        } : extra);
+        if (extra.songs?.length && !incognito) cache(extra.songs);
+        setDeeperDone(true);
+        const total = (extra.songs?.length ?? 0) + (extra.artists?.length ?? 0) + (extra.albums?.length ?? 0) + (extra.eps?.length ?? 0) + (extra.playlists?.length ?? 0) + (extra.podcasts?.length ?? 0);
+        if (!total) setDeeperNote("No additional results found on YouTube.");
+      } else {
+        const reqKind: SearchCategory = kind === "all" ? "song" : kind;
+        const extra = await api<Track[]>(
+          "search",
+          { query: query.trim(), kind: reqKind },
+          AbortSignal.any([ctrl.signal, AbortSignal.timeout(12000)]),
+        );
+        if (ctrl.signal.aborted) return;
+        setResults((old) => {
+          const seen = new Set(old.map((r) => r.id));
+          return [...old, ...extra.filter((r) => r.id && !seen.has(r.id))];
+        });
+        if (playable && extra.length && !incognito) cache(extra);
+        setDeeperDone(true);
+        if (!extra.length) setDeeperNote("No additional results found on YouTube.");
+      }
+      setStatus("");
+    } catch (e) {
+      if (!ctrl.signal.aborted) setDeeperNote(message(e));
+    } finally {
+      if (!ctrl.signal.aborted) setDeeperBusy(false);
+    }
+  }
 
   function openItem(item: UnifiedRow, fallbackKind: "artist" | "album" | "ep" | "playlist" | "podcast") {
     logSearch();
@@ -1231,6 +1319,21 @@ export function Results() {
                   )}
                 </div>
               ))}
+            </div>
+          )}
+          {hasLocalMetaBridge() && !id && !source && q.length >= 2 && !loading && (
+            <div className="search-deeper">
+              {!deeperDone && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={deeperBusy}
+                  onClick={() => void searchDeeper()}
+                >
+                  {deeperBusy ? <><RefreshCw className="buffering" size={15} /> Searching YouTube…</> : <>Search deeper (YouTube &amp; more)</>}
+                </button>
+              )}
+              {deeperNote && <small role="status">{deeperNote}</small>}
             </div>
           )}
         </>

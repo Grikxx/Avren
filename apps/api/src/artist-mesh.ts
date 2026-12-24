@@ -119,9 +119,10 @@ async function fetchSaavnArtist(
       if (fRes.ok) {
         const fJson = (await fRes.json()) as { artists?: { data?: { id?: string; title?: string }[] } };
         const norm = cleanText(artistName);
-        const match =
-          fJson.artists?.data?.find((a) => cleanText(decodeHtml(a.title || "")) === norm) ??
-          fJson.artists?.data?.[0];
+        // Never fall back to data[0] — that opened completely different artists' profiles!
+        const match = norm
+          ? fJson.artists?.data?.find((a) => cleanText(decodeHtml(a.title || "")) === norm)
+          : undefined;
         if (match?.id) rawId = String(match.id);
       }
     }
@@ -147,10 +148,13 @@ async function fetchSaavnArtist(
       }
     }
 
-    // Fallback: keyword search for artist's songs when artistId lookup fails
+    // Fallback: keyword search for artist's songs only when no exact artist ID existed,
+    // and strictly filter results to tracks that actually credit this artist.
     if (artistName) {
-      const tracks = await searchSaavn(artistName, AbortSignal.any([signal, AbortSignal.timeout(3000)]), 10);
-      return { name: artistName, tracks, albums: [] };
+      const norm = cleanText(artistName);
+      const tracks = (await searchSaavn(artistName, AbortSignal.any([signal, AbortSignal.timeout(3000)]), 10))
+        .filter((t) => cleanText(t.artist).includes(norm));
+      if (tracks.length) return { name: artistName, tracks, albums: [] };
     }
     return { tracks: [], albums: [] };
   } catch {
@@ -190,8 +194,10 @@ async function fetchDeezerArtist(
           data?: { id?: number; name?: string; picture_xl?: string; picture_big?: string }[];
         };
         const norm = cleanText(resolvedName);
-        const hit =
-          sJson.data?.find((a) => cleanText(a.name || "") === norm) ?? sJson.data?.[0];
+        // Exact normalized match only — never substitute an unrelated Deezer artist.
+        const hit = norm
+          ? sJson.data?.find((a) => cleanText(a.name || "") === norm)
+          : undefined;
         if (hit?.id) {
           dzId = String(hit.id);
           resolvedName = hit.name || resolvedName;
@@ -345,6 +351,14 @@ export async function artistMesh(
       ]);
       if (s1.status === "fulfilled") saavn = s1.value;
       if (d1.status === "fulfilled") deezer = d1.value;
+    }
+
+    // When YouTube gives an authoritative artist name for a UC... channel, discard
+    // any Saavn/Deezer enrichment that resolved to a different artist name.
+    if (yt?.name) {
+      const auth = cleanText(yt.name);
+      if (saavn?.name && cleanText(saavn.name) !== auth) saavn = null;
+      if (deezer?.name && cleanText(deezer.name) !== auth) deezer = null;
     }
 
     const sources: string[] = [];

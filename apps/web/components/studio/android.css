@@ -4,8 +4,8 @@
   --pad:clamp(16px,5vw,30px);
   --ease:cubic-bezier(.18,.8,.2,1);
   --spring:cubic-bezier(.23,1.45,.34,1);
-  --header:70px;
-  --nav:68px;
+  --header:54px;
+  --nav:56px;
   display:flex;flex-direction:column;position:relative;isolation:isolate;
   -webkit-user-select:none;user-select:none;overscroll-behavior:none;
 }
@@ -19,8 +19,8 @@
 }
 .android.theater main {display:block}
 .android main {overflow-x:hidden;overscroll-behavior:none;scrollbar-width:none}
-.avren.android .page {max-width:880px;padding-bottom:26px;animation:none;will-change:transform;backface-visibility:hidden;contain:layout style}
-.android .page:not([data-view=home],[data-view=search]) {padding-top:6px}
+.avren.android .page {max-width:880px;padding-bottom:14px;animation:none;will-change:transform;backface-visibility:hidden;contain:layout style}
+.android .page:not([data-view=home],[data-view=search]) {padding-top:2px}
 .android .page h2:not(.mix-copy h2) {font-size:21px;letter-spacing:-.045em}
 .android button {touch-action:manipulation}
 .android :is(input,textarea,.bubble,.lyric-lines) {user-select:text;-webkit-user-select:text}
@@ -34,7 +34,7 @@
 .phone-swipe header,.phone-quick button,.phone-credits {display:flex;align-items:center}
 .phone-bar,.phone-search {max-width:880px;width:100%;margin-inline:auto;flex:none}
 .phone-bar {height:calc(var(--header) + var(--sat,0px));padding-top:var(--sat,0px);padding-inline:var(--pad) calc(var(--pad) - 4px);gap:4px}
-.phone-bar button {width:44px;height:44px;position:relative;border-radius:50%}
+.phone-bar button {width:40px;height:40px;position:relative;border-radius:50%}
 .phone-bar button:nth-child(2),.phone-bar button:nth-child(3) {background:radial-gradient(circle,var(--soft) 60%,transparent 62%)}
 .phone-bar button svg {width:20px;height:20px;stroke-width:2}
 .phone-bar .phone-wordmark {width:auto;gap:10px;font-size:27px;font-weight:780;letter-spacing:-1.45px;margin-right:auto}
@@ -72,7 +72,7 @@
   order:3;flex:none;height:var(--nav);position:relative;margin-inline:auto;width:min(100%,840px);
   background:var(--bg);border-top:1px solid var(--line);isolation:isolate
 }
-.phone-tabs button {flex:1;height:100%;flex-direction:column;gap:4px;font-size:11px;font-weight:560;color:var(--muted)}
+.phone-tabs button {flex:1;height:100%;flex-direction:column;gap:2px;font-size:10.5px;font-weight:560;color:var(--muted)}
 .phone-tabs span {position:relative;display:grid;place-items:center;width:44px;height:26px}
 .phone-tabs svg {width:23px;height:23px;stroke-width:1.9;fill:none}
 .phone-tabs [aria-current] {color:var(--accent);font-weight:720}
@@ -221,7 +221,7 @@
 .phone-full[data-dragging] .phone-ambient,.phone-full[data-closing] .phone-ambient {filter:none;opacity:.22}
 .phone-mini {
   order:2;position:relative;flex:none;isolation:isolate;overflow:hidden;
-  height:66px;width:min(calc(100% - 22px),840px);margin:5px auto 7px;padding:0 5px 0 9px;
+  height:62px;width:min(calc(100% - 22px),840px);margin:4px auto 5px;padding:0 5px 0 9px;
   border-radius:20px;background:var(--surface);touch-action:none;will-change:transform
 }
 .phone-mini:after,.phone-full:before {content:"";position:absolute;inset:0;pointer-events:none;z-index:-1}
@@ -239,14 +239,16 @@
 .mini-open small {color:var(--sub)}
 .mini-progress {
   position:absolute;bottom:0;left:12px;right:12px;height:24px;z-index:6;
-  display:flex;align-items:flex-end;padding-bottom:2px;touch-action:none;cursor:pointer
+  display:flex;align-items:flex-end;padding-bottom:2px;touch-action:none;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;outline:none
 }
 .mini-track {display:block;width:100%;height:4px;background:var(--lift);border-radius:99px;overflow:hidden;pointer-events:none}
 .mini-progress.scrubbing .mini-track {height:6px}
 .mini-track i {display:block;width:100%;height:100%;background:var(--accent);transform-origin:left;border-radius:99px;pointer-events:none}
+.mini-progress.scrubbing .mini-track i {transition:none!important}
 .mini-thumb {
   position:absolute;bottom:0;width:10px;height:10px;border-radius:50%;background:var(--accent);
-  transform:translate(-50%,2px) scale(0);transition:transform .14s ease;pointer-events:none
+  transform:translate(-50%,2px) scale(0);transition:transform .12s ease;pointer-events:none
 }
 .mini-progress.scrubbing .mini-thumb {transform:translate(-50%,0) scale(1.25)}
 .phone-full {
@@ -492,7 +494,7 @@
 .android.motion .phone-song [aria-pressed=true] {position:relative}
 .android.motion .phone-song [aria-pressed=true] svg {animation:phone-like .4s var(--ease)}
 .android.motion .phone-song [aria-pressed=true]:after {content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:phone-burst .45s var(--ease) both}
-.android.motion .mini-progress i {transition:transform .24s linear}
+.android.motion .mini-progress:not(.scrubbing) i {transition:transform .24s linear}
 .android.motion :is(.phone-mini,.phone-full,.phone-art,dialog:not(.lyrics-dialog)):not([data-dragging],[data-closing]) {transition:transform .22s cubic-bezier(.22,1,.36,1)}
 .android.motion .phone-mini:has([aria-busy=true]) .mini-progress:after {content:"";position:absolute;inset:0 70% 0 0;background:var(--accent);animation:phone-wait 1.15s ease-in-out infinite}
 .android.motion dialog:not(.lyrics-dialog)[open] {animation:phone-expand .22s cubic-bezier(.22,1,.36,1)}

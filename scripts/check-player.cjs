@@ -77,7 +77,7 @@ const title = (page, value) => page.getByTitle(value, { exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const close = (page) => title(page, "Close").click();
 const foot = (page) => page.locator("footer");
-const dialog = (page) => page.locator("dialog");
+const dialog = (page) => page.locator("dialog:not(.app-dialog)");
 const bar = (page) => foot(page).locator(".timeline time").first();
 
 let profile = 0;
@@ -412,8 +412,8 @@ async function singleLink(page) {
   await title(page, "Playlist options").click();
   await button(page, "Match 1 remaining song").click();
   await dialog(page).getByText("222 songs ready").waitFor();
-  page.once("dialog", (d) => d.accept());
   await button(page, "Replace playlist").click();
+  await page.locator(".app-dialog-ok").click();
   await dialog(page).waitFor({ state: "hidden" });
   await page.reload({ waitUntil: "domcontentloaded" });
   const all = await saved();
@@ -911,8 +911,8 @@ async function sharedStatsAndStations(host, guest) {
   await button(guest,"Refresh scores").click();
   await guest.locator(".duel-result").getByText("@host_avren leads by 1").waitFor();
   assert.equal(await guest.locator("main").evaluate(el=>el.scrollWidth-el.clientWidth),0);
-  guest.once("dialog",d=>d.accept());
   await button(guest,"Leave challenge").click();
+  await guest.locator(".app-dialog-ok").click();
   await host.locator(".match-score").waitFor({state:"hidden"});
   await button(host,"Chat").click();
 }
@@ -1040,8 +1040,8 @@ async function friendsAndJam(browser, url) {
   await sharedStatsAndStations(host,guest);
   await button(guest,"Chat").click();
   await guest.locator(".contacts .avatar").click();
-  guest.once("dialog", (d) => d.accept());
   await button(guest, "Remove friend").click();
+  await guest.locator(".app-dialog-ok").click();
   await guest.getByText("Search by username.", { exact: false }).waitFor();
   await host.getByText("Search by username.", { exact: false }).waitFor();
   await guest.close();
@@ -1219,8 +1219,8 @@ async function studio(browser, url) {
   await main.getByLabel("Select First").check();
   await main.getByLabel("Select Second").check();
   await main.getByLabel("Filter songs").fill("First");
-  page.once("dialog", d=>d.accept());
   await button(main,"Remove").click();
+  await page.locator(".app-dialog-ok").click();
   await button(main,"Select").waitFor();
   await main.getByLabel("Filter songs").clear();
   await rows.getByText("Second",{exact:true}).waitFor();
@@ -1286,8 +1286,8 @@ async function localLossless(browser,url) {
   const file=dialog(page).locator(".flac-file input");
   await file.setInputFiles({name:"incorrect.flac",mimeType:"audio/flac",buffer:audio});
   await dialog(page).getByText("Choose an original .flac file.").waitFor();
-  page.once("dialog",d=>d.accept());
   await file.setInputFiles({name:"second.flac",mimeType:"audio/flac",buffer:require("./test-flac.cjs")});
+  await page.locator(".app-dialog-ok").click();
   await dialog(page).getByText("An original FLAC is saved on this device.").waitFor();
   await dialog(page).locator(".quality-controls summary").first().click();
   await dialog(page).getByRole("radio",{name:"Lossless · FLAC"}).first().check();
