@@ -283,38 +283,63 @@ function MiniProgress() {
   const { music } = useStudio();
   const elapsed = usePosition(music);
   const [scrub, setScrub] = useState<number>();
+  const dragging = useRef(false);
+  const bar = useRef<HTMLDivElement>(null);
   const duration = music.state.track.duration || 0;
   const position = scrub ?? elapsed;
   const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
+
+  function timeAt(clientX: number) {
+    const rect = bar.current?.getBoundingClientRect();
+    if (!rect || !rect.width || !duration) return 0;
+    const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return pct * duration;
+  }
+
   return (
     <div
-      className="mini-progress"
-      onPointerDown={(e) => e.stopPropagation()}
+      ref={bar}
+      className={"mini-progress" + (scrub !== undefined ? " scrubbing" : "")}
+      role="slider"
+      aria-label="Mini player seek"
+      aria-valuemin={0}
+      aria-valuemax={duration}
+      aria-valuenow={Math.round(position)}
+      tabIndex={duration ? 0 : -1}
+      onPointerDown={(e) => {
+        if (!duration) return;
+        e.stopPropagation();
+        dragging.current = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setScrub(timeAt(e.clientX));
+      }}
+      onPointerMove={(e) => {
+        if (!dragging.current) return;
+        e.stopPropagation();
+        setScrub(timeAt(e.clientX));
+      }}
+      onPointerUp={(e) => {
+        if (!dragging.current) return;
+        e.stopPropagation();
+        dragging.current = false;
+        const target = timeAt(e.clientX);
+        setScrub(undefined);
+        music.apply({ position: target });
+      }}
+      onPointerCancel={(e) => {
+        e.stopPropagation();
+        dragging.current = false;
+        setScrub(undefined);
+      }}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <i style={{ transform: "scaleX(" + ratio + ")" }} />
-      <input
-        className="mini-seek"
-        type="range"
-        aria-label="Mini player seek"
-        min={0}
-        max={duration || 1}
-        step="0.1"
-        disabled={!duration}
-        value={Math.min(position, duration || 1)}
-        onChange={(e) => {
-          const val = +e.target.value;
-          if (e.target.matches(":active")) setScrub(val);
-          else music.apply({ position: val });
-        }}
-        onPointerUp={(e) => {
-          music.apply({ position: +e.currentTarget.value });
-          setScrub(undefined);
-        }}
-        onPointerCancel={() => setScrub(undefined)}
-      />
+      <span className="mini-track">
+        <i style={{ transform: "scaleX(" + ratio + ")" }} />
+      </span>
+      <b className="mini-thumb" style={{ left: ratio * 100 + "%" }} />
     </div>
   );
 }

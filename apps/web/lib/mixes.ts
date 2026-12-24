@@ -1,6 +1,8 @@
 import { api } from "./api";
 import { tracks, type ArtistCredit, type Library, type Track } from "./catalog";
 import { cleanCredits, mainArtist, normalized, songArtists } from "./credits";
+import { clientSyntheticId, hasLocalMetaBridge, parseSaavnItem, saavnCall } from "./device-meta";
+import { registerCanonicalCover } from "./canonical";
 import type { CollectionPick } from "./discover";
 import { moods, recommend, taste } from "./recommend";
 
@@ -83,18 +85,56 @@ export function songStyle(t: Track, context: string[] = []) {
   return { genres: find(genres), moods: find(feelings) };
 }
 
+async function saavnArtistSongs(name: string, signal: AbortSignal): Promise<Track[]> {
+  if (!hasLocalMetaBridge() || name.trim().length < 2) return [];
+  const res = await saavnCall<{ results?: Parameters<typeof parseSaavnItem>[0][] }>({
+    __call: "search.getResults",
+    api_version: "4",
+    ctx: "web64",
+    q: name.trim().slice(0, 80),
+    p: "1",
+    n: "18",
+  }, signal);
+  return (res?.results ?? []).flatMap((raw): Track[] => {
+    const item = parseSaavnItem(raw);
+    if (!item?.encUrl) return [];
+    registerCanonicalCover(item.title, item.artist, item.coverUrl, 2, {
+      saavnId: item.id,
+      encUrl: item.encUrl,
+      lang: item.language,
+      playCount: item.playCount,
+    });
+    return [{
+      id: clientSyntheticId("sv", item.id),
+      title: item.title,
+      artist: item.artist,
+      album: item.album,
+      duration: item.duration,
+      coverUrl: item.coverUrl,
+      source: "saavn",
+    }];
+  });
+}
+
 async function searchSongs(name: string, signal: AbortSignal) {
-  return name.length < 2 ? [] : api<Track[]>("search", { query: name, kind: "song" }, signal).catch(() => []);
+  if (name.length < 2) return [];
+  // Prefer on-device JioSaavn first so Start Station causes 0 Render server load.
+  const local = await saavnArtistSongs(name, signal).catch(() => []);
+  if (local.length >= 6) return local;
+  const remote = await api<Track[]>("search", { query: name, kind: "song" }, signal).catch(() => []);
+  return [...local, ...remote];
 }
 async function artistSongs(artist: ArtistCredit, signal: AbortSignal) {
-  // Artist pages disambiguate names, while song search often supplies more
-  // releases. Neither a missing artist shelf nor a failed search is fatal.
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  const local = await saavnArtistSongs(artist.name, deadline).catch(() => []);
+  const matchedLocal = local.filter(t => matchesArtist(t, artist));
+  if (matchedLocal.length >= 8) return matchedLocal;
+  // Artist pages disambiguate names when on-device results are sparse.
   const [page, hits] = await Promise.all([
     artist.id ? api<{ tracks: Track[] }>("artist", {id:artist.id}, deadline).catch(() => null) : null,
     searchSongs(artist.name.length === 1 ? artist.name + " songs" : artist.name, deadline),
   ]);
-  return [...page?.tracks ?? [], ...hits].filter(t => matchesArtist(t, artist));
+  return [...matchedLocal, ...page?.tracks ?? [], ...hits].filter(t => matchesArtist(t, artist));
 }
 const nearby = (id: string, signal: AbortSignal) =>
   api<Track[]>("related", {id}, signal).catch(() => []);

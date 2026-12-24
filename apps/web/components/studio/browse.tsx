@@ -1130,7 +1130,11 @@ export function Results() {
                         <h3 dir="auto">{top.title}</h3>
                         <div className="top-result-meta">
                           <span className="top-result-pill">{topKind}</span>
-                          {topKind !== "artist" && <span>{top.artist}</span>}
+                          {topKind !== "artist" && (
+                            <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                              <ArtistLinks track={top} />
+                            </span>
+                          )}
                         </div>
                       </div>
                       <span className="top-result-play">

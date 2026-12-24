@@ -75,17 +75,33 @@ public class MainActivity extends Activity {
     else showShare();
   }
 
-  // The container consumes system bars and cutouts before WebView lays out.
-  // With an open keyboard Android reports its full height, including the bar.
+  // Pass bottom/IME/side insets as container padding, while letting the app
+  // gradient flow seamlessly behind the transparent top status bar via --sat.
+  private int topInsetPx = 0;
+  private void applyTopInset() {
+    if (player == null || !host.loaded) return;
+    float density = getResources().getDisplayMetrics().density;
+    int dp = Math.round(topInsetPx / Math.max(1f, density));
+    player.evaluateJavascript(
+      "document.documentElement.style.setProperty('--sat','" + dp + "px')", null);
+  }
+  void onPlayerLoaded() {
+    applyTopInset();
+    showShare();
+  }
   private void layoutPlayer() {
     FrameLayout frame = new FrameLayout(this);
     frame.setBackgroundColor(Color.rgb(13,13,15));
     if (Build.VERSION.SDK_INT >= 30) {
       getWindow().setDecorFitsSystemWindows(false);
+      getWindow().setStatusBarColor(Color.TRANSPARENT);
+      getWindow().setNavigationBarColor(Color.rgb(13,13,15));
       frame.setOnApplyWindowInsetsListener((v, insets) -> {
         android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
             | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-        v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+        topInsetPx = safe.top;
+        v.setPadding(safe.left, 0, safe.right, safe.bottom);
+        applyTopInset();
         return WindowInsets.CONSUMED;
       });
     } else {

@@ -8,16 +8,8 @@ function installSpotifyReader() {
   const source = "spotify:" + kind + ":" + id;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const deadline = Date.now() + 105000;
-  let name = "", cover = "", total = 0, paging = false;
+  let name = "", total = 0, paging = false;
   const slots = new Map();
-  function validCover(url) {
-    if (typeof url !== "string") return "";
-    const trimmed = url.trim();
-    // Skip Spotify's auto-generated 4-song mosaic collage; keep only real custom/album covers.
-    if (/^https:\/\/(?:i\.scdn\.co|image-cdn-(?:ak|fa)\.spotifycdn\.com)\/[\w.~%=&?+/-]+$/.test(trimmed))
-      return trimmed.slice(0, 512);
-    return "";
-  }
   const finish = truncated => {
     const credits = [], missing = [];
     for (const [index, credit] of [...slots].sort(([a], [b]) => a - b)) {
@@ -25,16 +17,8 @@ function installSpotifyReader() {
       else missing.push("Unavailable or non-music entry at position " + (index + 1));
     }
     const title = name || document.querySelector("h1")?.textContent || document.title.replace(/\s*[|-]\s*Spotify.*$/i, "");
-    const resolvedCover = cover || validCover(document.querySelector('meta[property="og:image"]')?.getAttribute("content"));
     window.__avrenResult = credits.length
-      ? {
-          source,
-          name: (title || "Spotify playlist").trim().slice(0, 50),
-          ...(resolvedCover ? { cover: resolvedCover } : {}),
-          credits,
-          missing,
-          truncated,
-        }
+      ? { source, name: (title || "Spotify playlist").trim().slice(0, 50), credits, missing, truncated }
       : { error: "No public songs found. Check the Spotify link and playlist visibility." };
   };
   function credit(title, artist, duration, uri) {
@@ -60,15 +44,6 @@ function installSpotifyReader() {
     const initial = contentOf(first.data);
     if (!Array.isArray(initial?.items) || !Number.isSafeInteger(initial.totalCount) || !initial.totalCount) return;
     name ||= first.data.playlistV2?.name || first.data.albumUnion?.name || "";
-    if (!cover) {
-      const imgs = kind === "album"
-        ? first.data.albumUnion?.coverArt?.sources
-        : first.data.playlistV2?.images?.items?.[0]?.sources;
-      const best = Array.isArray(imgs)
-        ? [...imgs].sort((a, b) => (b?.width || 0) - (a?.width || 0)).map(s => validCover(s?.url)).find(Boolean)
-        : "";
-      if (best) cover = best;
-    }
     total = initial.totalCount;
     if (paging || window.__avrenResult) return;
     paging = true;

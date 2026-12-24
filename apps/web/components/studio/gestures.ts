@@ -43,6 +43,7 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, surfac
     if (!el) return;
     function activate(e: TouchEvent) {
       if (!e.cancelable || e.touches.length) return;
+      if ((e.target as Element).closest(".mini-progress")) return;
       e.preventDefault();
       if (!moved.current) (e.target as Element).closest("button")?.click();
     }
@@ -62,7 +63,7 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, surfac
   return {
     ref: touch,
     onPointerDown(e: PointerEvent<HTMLElement>) {
-      if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("input,select,textarea")) return;
+      if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("input,select,textarea,.mini-progress")) return;
       moved.current = false;
       drag.current = {
         id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now(),
@@ -84,14 +85,13 @@ export function useSwipe(actions: Partial<Record<Direction, () => void>>, surfac
       }
       const dismiss = surface !== "mini" && action === "down";
       const openingQueue = surface === "player" && action === "up";
-      // Subtle lift when pulling up for Queue so the full player never fights the rising sheet.
+      // Keep full player completely steady when pulling up for Queue so only the sheet animates.
+      if (openingQueue) return;
       const d = !actions[action]
         ? amount * 0.1
-        : openingQueue
-          ? Math.max(-42, amount * 0.22)
-          : dismiss
-            ? Math.max(0, amount * 0.94)
-            : amount * 0.72 / (1 + Math.abs(amount) / 310);
+        : dismiss
+          ? Math.max(0, amount * 0.94)
+          : amount * 0.72 / (1 + Math.abs(amount) / 310);
       start.el.style.transform = start.axis === "x"
         ? `translate3d(${d.toFixed(1)}px,0,0)`
         : `translate3d(0,${d.toFixed(1)}px,0)`;
@@ -123,20 +123,13 @@ export function useAndroidNavigation() {
     const toIdx = tabs.findIndex(t => t === page);
     const offset = fromIdx >= 0 && toIdx >= 0 ? toIdx - fromIdx : 0;
     const slide = design.transition === "Slide" && offset !== 0;
-    const startX = slide ? (offset < 0 ? -36 : 36) : 0;
-    let animation: Animation | undefined;
-    // Animate only the .page compositor layer after mount settles so React work
-    // never consumes the opening frames of the transition.
-    const raf = requestAnimationFrame(() => {
-      animation = target.animate([
-        { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,8px,0)", opacity: 0.86 },
-        { transform: "translate3d(0,0,0)", opacity: 1 },
-      ], { duration: 240, easing: "cubic-bezier(.22,1,.36,1)" });
-    });
-    return () => {
-      cancelAnimationFrame(raf);
-      animation?.cancel();
-    };
+    const startX = slide ? (offset < 0 ? -28 : 28) : 0;
+    // Start synchronously BEFORE first paint — eliminates the frame-1 jump/flash.
+    const animation = target.animate([
+      { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,6px,0)" },
+      { transform: "translate3d(0,0,0)" },
+    ], { duration: 200, easing: "cubic-bezier(.22,1,.36,1)" });
+    return () => animation.cancel();
   }, [client, content, page, motion, design.transition]);
 
   const back = useEffectEvent((event: Event) => {
@@ -160,7 +153,7 @@ export function useAndroidNavigation() {
   useEffect(() => {
     const main = content.current;
     if (client !== "android" || !owner || !main) return;
-    let drag: (Drag & { top: boolean; target: Element; sliding?: boolean }) | undefined;
+    let drag: (Drag & { top: boolean; nestedX: boolean; target: Element; sliding?: boolean }) | undefined;
     const indicator = main.parentElement?.querySelector<HTMLElement>(".phone-refresh");
     const pageEl = () => main.querySelector<HTMLElement>(".page");
     let pulling = false;
@@ -168,9 +161,9 @@ export function useAndroidNavigation() {
       if (drag?.sliding) {
         const el = pageEl();
         if (el) {
-          el.style.transition = "transform 180ms cubic-bezier(.22,1,.36,1)";
+          el.style.transition = "transform 160ms cubic-bezier(.22,1,.36,1)";
           el.style.removeProperty("transform");
-          setTimeout(() => { if (!drag?.sliding) el.style.removeProperty("transition"); }, 190);
+          setTimeout(() => { if (!drag?.sliding) el.style.removeProperty("transition"); }, 170);
         }
       }
       drag = undefined;
@@ -183,24 +176,21 @@ export function useAndroidNavigation() {
       if (event.touches.length !== 1 || element.closest("input,textarea,select,[contenteditable],.grip")) return;
       const point = event.touches[0]!;
       const top = main!.scrollTop <= 0 && !element.closest(".chat");
-      drag = { x: point.clientX, y: point.clientY, time: performance.now(), top, target: element };
+      // O(1) selector check on touchstart avoids getComputedStyle reflows inside touchmove!
+      const nestedX = !!element.closest(".phone-highlights,.phone-shelf,.search-filters,.mix-tabs,.mix-filters,.h-shelf");
+      drag = { x: point.clientX, y: point.clientY, time: performance.now(), top, nestedX, target: element };
     }
     function move(event: TouchEvent) {
       if (!drag || event.touches.length !== 1) return reset();
       const point = event.touches[0]!;
       const { action, amount } = direction(drag, point.clientX, point.clientY);
       if (drag.axis === "x") {
-        // Subtle GPU finger-tracking while swiping between top-level tabs.
-        if (!drag.sliding) {
-          for (let el: Element | null = drag.target; el && el !== main; el = el.parentElement) {
-            if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
-          }
-          drag.sliding = true;
-        }
+        if (drag.nestedX) return;
+        drag.sliding = true;
         const el = pageEl();
         if (el) {
           el.style.transition = "none";
-          const dx = Math.max(-44, Math.min(44, amount * 0.24));
+          const dx = Math.max(-40, Math.min(40, amount * 0.22));
           el.style.transform = `translate3d(${dx.toFixed(1)}px,0,0)`;
         }
         return;
@@ -222,10 +212,7 @@ export function useAndroidNavigation() {
       const point = event.changedTouches[0]!;
       const { action, amount, complete } = direction(drag, point.clientX, point.clientY);
       if (pulling && amount >= 92 && main!.scrollTop <= 0) reload();
-      if (drag.axis === "x" && complete && Math.abs(point.clientY - drag.y) < Math.abs(amount) * .6) {
-        for (let el: Element | null = drag.target; el && el !== main; el = el.parentElement) {
-          if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return reset();
-        }
+      if (drag.axis === "x" && !drag.nestedX && complete && Math.abs(point.clientY - drag.y) < Math.abs(amount) * .6) {
         change(action === "left" ? 1 : -1);
       }
       reset();

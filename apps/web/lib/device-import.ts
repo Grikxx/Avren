@@ -7,7 +7,6 @@ export type ImportCredit = Credit & { video?: boolean; song?: Track };
 export type ImportSource = {
   source: string;
   name: string;
-  cover?: string;
   credits: ImportCredit[];
   kind?: Playlist["kind"];
   missing: string[];

@@ -65,6 +65,7 @@ class Deck {
   private stored = false;
   private loadId = 0;
   private pendingSeek?: number;
+  readyBlob?: Blob;
   private energy = 0;
   private readings = 0;
   private samples = new Float32Array(2048);
@@ -86,6 +87,7 @@ class Deck {
     this.abort = new AbortController();
     this.cached = this.stored = this.pending = false;
     this.pendingSeek = undefined;
+    this.readyBlob = undefined;
     this.id = "";
     this.track = undefined;
     this.audio.pause();
@@ -101,7 +103,21 @@ class Deck {
     this.fade.gain.cancelScheduledValues(0);
     this.fade.gain.value = 1;
   }
+  // Switch a live HTTP stream to the already-downloaded full Blob so seeking
+  // happens in RAM (~1ms) with zero network Range stalls on WebView/Electron.
+  swapToReadyBlob(position: number) {
+    if (!this.readyBlob || this.cached) return false;
+    const blob = this.readyBlob;
+    this.readyBlob = undefined;
+    this.cached = true;
+    this.pendingSeek = Math.max(0, position);
+    if (this.url) URL.revokeObjectURL(this.url);
+    this.url = URL.createObjectURL(blob);
+    this.audio.src = this.url;
+    return true;
+  }
   releaseBlob() {
+    this.readyBlob = undefined;
     if (this.url) {
       URL.revokeObjectURL(this.url);
       this.url = "";
@@ -235,7 +251,7 @@ class Deck {
       }
     }
     const fullyBuffered = a.duration > 0 && a.buffered.length > 0 && a.buffered.end(a.buffered.length - 1) >= a.duration - 1;
-    if (!fullyBuffered && bufferedAhead < 5 && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+    if (!fullyBuffered && bufferedAhead < 1.5 && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
       return;
     this.stored = true;
     const quality = this.format;
@@ -246,8 +262,10 @@ class Deck {
       duration: track.duration,
     })
       .then(({ file, rate }) => {
-        if (!signal.aborted)
+        if (!signal.aborted) {
+          this.readyBlob = file;
           return retain(owner, track, quality, file, rate, false);
+        }
       })
       .catch(() => {});
   }
@@ -345,6 +363,8 @@ export class AudioEngine {
   private lastRecoveryAt = 0;
   private owner = "";
   private watchdog?: number;
+  private seekWatchdog?: number;
+  private blobRecovery?: AbortController;
   get audio() {
     return this.active.audio;
   }
@@ -403,17 +423,30 @@ export class AudioEngine {
         else if (deck === this.spare && this.fading) this.endFade();
       };
       a.onseeking = () => {
-        if (current() && this.wanted && !a.paused) this.waiting(true);
+        if (!current() || !this.wanted) return;
+        this.waiting(true);
+        clearTimeout(this.seekWatchdog);
+        // Fast seek-stall rescue: if an HTTP Range seek hangs >2.5s without firing
+        // seeked, rescue it from RAM blob (or fetch full file into Blob) immediately!
+        this.seekWatchdog = window.setTimeout(() => {
+          if (!current() || !this.wanted || !a.seeking) return;
+          void this.rescueSeek();
+        }, 2500);
       };
       a.onseeked = () => {
         if (!current()) return;
+        clearTimeout(this.seekWatchdog);
+        this.seekWatchdog = undefined;
         if (this.wanted && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(false);
-        // Chromium/WebView can leave the element paused after an unbuffered seek.
-        if (this.wanted && a.paused && !a.ended && !a.error) {
-          const token = this.generation;
-          void a.play().catch(() => {
-            if (token === this.generation && a.error) this.recover();
-          });
+        // Chromium/WebView can leave the element paused or context suspended after seek.
+        if (this.wanted) {
+          if (this.context.state === "suspended") void this.context.resume();
+          if (a.paused && !a.ended && !a.error) {
+            const token = this.generation;
+            void a.play().catch(() => {
+              if (token === this.generation && a.error) this.recover();
+            });
+          }
         }
       };
       a.oncanplay = () => {
@@ -436,7 +469,11 @@ export class AudioEngine {
           this.waiting(true);
       };
       a.onplaying = () => {
-        if (current()) this.waiting(false);
+        if (!current()) return;
+        clearTimeout(this.seekWatchdog);
+        this.seekWatchdog = undefined;
+        if (this.context.state === "suspended") void this.context.resume();
+        this.waiting(false);
       };
       a.onerror = () => {
         if (!current() || !a.error) return;
@@ -462,9 +499,50 @@ export class AudioEngine {
     }
     this.buffering(value);
   }
+  private async rescueSeek() {
+    const deck = this.active;
+    if (!deck.id || !this.wanted) return;
+    const position = this.lastPosition;
+    // 1. If the full file already finished downloading in RAM, swap instantaneously.
+    if (deck.swapToReadyBlob(position)) {
+      const token = this.generation;
+      void deck.audio.play().catch(() => {
+        if (token === this.generation && deck.audio.error) this.recover();
+      });
+      return;
+    }
+    // 2. Otherwise try downloading the full song into a local Blob (if non-local/non-flac).
+    if (!deck.cached && !deck.id.startsWith("file:") && this.sound.quality !== "flac") {
+      this.blobRecovery?.abort();
+      const ctrl = this.blobRecovery = new AbortController();
+      const token = this.generation;
+      const track = deck.track;
+      try {
+        const format = deck.format === "auto" ? automatic() : deck.format;
+        const { file } = await fetchAudio(deck.id, format, AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]), true, {
+          title: track?.title,
+          artist: track?.artist,
+          duration: track?.duration,
+        });
+        if (ctrl.signal.aborted || token !== this.generation || !this.wanted) return;
+        deck.readyBlob = file;
+        deck.swapToReadyBlob(this.lastPosition);
+        void deck.audio.play().catch(() => {
+          if (token === this.generation && deck.audio.error) this.recover();
+        });
+        return;
+      } catch {
+        if (ctrl.signal.aborted || token !== this.generation) return;
+      }
+    }
+    this.recover();
+  }
   private recover() {
     const deck = this.active;
     if (!deck.id) return;
+    clearTimeout(this.seekWatchdog);
+    this.seekWatchdog = undefined;
+    this.blobRecovery?.abort();
     this.generation++;
     this.endFade();
     const id = deck.id;
@@ -506,7 +584,8 @@ export class AudioEngine {
       }
       if (position > 0) deck.seekTo(position);
       deck.audio.playbackRate = this.speed;
-      deck.audio.load();
+      // Do NOT call deck.audio.load() here — assigning src already initiates load,
+      // and load() cancels pending seek state on some Blink/WebView builds.
       const token = this.generation;
       void deck.audio.play().catch(() => {
         if (token === this.generation && deck.audio.error) this.recover();
@@ -753,9 +832,18 @@ export class AudioEngine {
     audio.volume = state.volume / 100;
     this.speed = audio.playbackRate = state.speed;
     if (change.position !== undefined || changed) {
-      if (!changed) this.recoveryStep = 0;
+      if (!changed) {
+        this.recoveryStep = 0;
+        clearTimeout(this.seekWatchdog);
+        this.seekWatchdog = undefined;
+      }
       this.lastPosition = state.position;
-      this.active.seekTo(state.position);
+      // Instant RAM seek when the full song blob is ready!
+      if (!changed && this.active.swapToReadyBlob(state.position)) {
+        if (state.playing) this.waiting(true);
+      } else {
+        this.active.seekTo(state.position);
+      }
     }
     if (!state.playing) {
       audio.pause();
@@ -774,6 +862,9 @@ export class AudioEngine {
   }
   stop() {
     this.cancelLookahead();
+    this.blobRecovery?.abort();
+    clearTimeout(this.seekWatchdog);
+    this.seekWatchdog = undefined;
     this.generation++;
     this.wanted = false;
     this.fading = false;

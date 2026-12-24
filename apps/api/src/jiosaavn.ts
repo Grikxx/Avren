@@ -241,9 +241,15 @@ export function upgradeSaavnArt(raw = ""): string {
 function parseItem(raw: RawSaavnItem): SaavnTrack | undefined {
   const titleRaw = raw?.title || raw?.song || "";
   if (!raw?.id || !titleRaw) return;
+  const seenA = new Set<string>();
   const v4Artists = (raw.more_info?.artistMap?.primary_artists ?? [])
     .map((a) => decodeHtml(a?.name || "").trim())
-    .filter(Boolean);
+    .filter((name) => {
+      const k = name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+      if (!k || seenA.has(k)) return false;
+      seenA.add(k);
+      return true;
+    });
   const artist =
     v4Artists.join(", ") ||
     decodeHtml(raw.primary_artists || raw.singers || "").trim() ||

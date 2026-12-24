@@ -16,6 +16,7 @@ export function publishSession(state: Playback | null) {
     id: state?.track.id ?? "",
     title: state?.track.title.slice(0, 180),
     artist: state?.track.artist.slice(0, 180),
+    album: state?.track.album?.slice(0, 120) ?? "",
     coverUrl: coverUrl.startsWith("https://") ? coverUrl.slice(0, 512) : "",
     duration: state?.track.duration,
     position: state?.position,

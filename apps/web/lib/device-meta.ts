@@ -53,9 +53,15 @@ type RawSaavn = {
 export function parseSaavnItem(raw: RawSaavn): ClientSaavnTrack | undefined {
   const titleRaw = raw?.title || raw?.song || "";
   if (!raw?.id || !titleRaw) return;
+  const seenA = new Set<string>();
   const v4Artists = (raw.more_info?.artistMap?.primary_artists ?? [])
     .map((a) => decodeHtmlEntities(a?.name || "").trim())
-    .filter(Boolean);
+    .filter((name) => {
+      const k = normalizeText(name);
+      if (!k || seenA.has(k)) return false;
+      seenA.add(k);
+      return true;
+    });
   const artist =
     v4Artists.join(", ") ||
     decodeHtmlEntities(raw.primary_artists || raw.singers || "").trim() ||

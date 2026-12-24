@@ -36,10 +36,20 @@ export function mainArtist(value: string) {
 }
 
 export function songArtists(track: Pick<Track, "artist" | "artistId" | "artists">): ArtistCredit[] {
-  if (track.artists?.length) return track.artists;
-  // Older saved tracks have a single channel ID belonging to the lead credit.
-  return track.artist.split(separator).map((name, index) => ({
-    name: name.trim(),
-    id: index === 0 ? track.artistId : undefined,
-  })).filter((artist) => artist.name);
+  const raw = track.artists?.length
+    ? track.artists
+    : track.artist.split(separator).map((name, index) => ({
+        name: name.trim(),
+        id: index === 0 ? track.artistId : undefined,
+      }));
+  const seen = new Set<string>();
+  const out: ArtistCredit[] = [];
+  for (const artist of raw) {
+    const name = artist.name.trim();
+    const key = normalized(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name, id: artist.id });
+  }
+  return out;
 }
