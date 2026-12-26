@@ -711,7 +711,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   if (page !== "suggestions") return null;
 
   return (
-    <MixBrowser songs={list} seeds={seeds} profile={profile} pending={pending && !list.length} rotation={rotation}>
+    <MixBrowser>
       {coldStart && (
         <section className="taste-picker" aria-label="Quick taste picker">
           <header>
