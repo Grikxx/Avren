@@ -158,29 +158,25 @@ export const name = z
   .regex(/^[a-zA-Z0-9_]{3,24}$/);
 export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 export const artworkUrl = z.string().max(2048).regex(
- /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/(?:hq|mq|sd|maxres)default\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is1-ssl\.mzstatic\.com)\/[A-Za-z0-9_.~%=&?+/(),!-]+)$/,
+ /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is1-ssl\.mzstatic\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/,
 );
 export const playlistCover = z.string().max(240000).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/);
-const syntheticEntityId = /^(?:sv|au|dz|lc|ar)_[\w-]{8}$/;
-const channelId = z.string().refine(
-  (v) => /^UC[\w-]{22}$/.test(v) || syntheticEntityId.test(v),
-  "Invalid artist ID",
-);
+const channelId = z.string().regex(/^UC[\w-]{22}$/);
 export const track = z.object({
   id: videoId,
   playCount: z.string().regex(/^[\d.,]+[KMBT]? (?:plays?|views?)$/i).max(32).optional(),
-  album: z.string().max(300).optional(),
+  album: z.string().max(200).optional(),
   albumId: z
     .string()
-    .refine((v) => /^MPRE[\w-]{6,86}$/.test(v) || syntheticEntityId.test(v), "Invalid album ID")
+    .regex(/^MPRE[\w-]{6,86}$/)
     .optional(),
   artistId: channelId.optional(),
   artists: z.array(z.object({
-    name: z.string().trim().min(1).max(200),
+    name: z.string().trim().min(1).max(120),
     id: channelId.optional(),
   })).optional(),
-  title: z.string().trim().min(1).max(300),
-  artist: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(200),
+  artist: z.string().trim().min(1).max(120),
   coverUrl: artworkUrl,
   duration: z.number().min(0).max(864000),
 });
@@ -216,10 +212,10 @@ export const library = z.object({
     .array(
       z.object({
         id: z.string().regex(/^list-\d{10,16}$/),
-        name: z.string().trim().min(1).max(120),
+        name: z.string().trim().min(1).max(50),
         cover: playlistCover.optional(),
         kind: z.enum(["ep","podcast","single"]).optional(),
-        folder: z.string().trim().max(80).optional(),
+        folder: z.string().trim().max(40).optional(),
         pinned: z.boolean().optional(),
         source: z
           .string()
@@ -232,8 +228,8 @@ export const library = z.object({
           .array(
             z.object({
               index: z.int().nonnegative(),
-              title: z.string().trim().min(1).max(300),
-              artist: z.string().trim().min(1).max(300),
+              title: z.string().trim().min(1).max(150),
+              artist: z.string().trim().min(1).max(100),
               duration: z.number().nonnegative(),
               spotifyTrack: z
                 .string()

@@ -9,7 +9,7 @@ import {
   type Quality,
 } from "./audio-cache";
 import { clientSyntheticId } from "./device-meta";
-import { canonicalKey, getCanonicalFastPathByTrack } from "./canonical";
+import { canonicalKey } from "./canonical";
 import { equalPowerCurve } from "./taste-brain";
 import type { Track } from "./catalog";
 import type { Playback } from "./use-player";
@@ -50,47 +50,11 @@ export const defaults = {
 };
 export type Sound = typeof defaults;
 
-function holdParam(param: AudioParam, now: number) {
-  if (typeof param.cancelAndHoldAtTime === "function") {
-    param.cancelAndHoldAtTime(now);
-  } else {
-    const val = param.value;
-    param.cancelScheduledValues(now);
-    param.setValueAtTime(val, now);
-  }
-}
-
-export function hasNativePlayer(): boolean {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenNative/");
-}
-
-function sendNative(cmd: Record<string, unknown>) {
-  void fetch("/__avren/native", {
-    cache: "no-store",
-    headers: { "X-Avren-Native": encodeURIComponent(JSON.stringify(cmd)) },
-  }).catch(() => {});
-}
-
-export function needsDsp(s: Sound): boolean {
-  return (
-    s.eq.some((g) => Math.abs(g) > 0.05) ||
-    Math.abs(s.preamp) > 0.05 ||
-    s.orbit ||
-    s.echo ||
-    s.compression ||
-    s.normalize ||
-    s.skip ||
-    Math.abs(s.balance) > 0 ||
-    s.crossfade > 0
-  );
-}
-
 class Deck {
   readonly audio = new Audio();
-  analyser?: AnalyserNode;
-  level?: GainNode;
-  fade?: GainNode;
-  private source?: MediaElementAudioSourceNode;
+  readonly analyser: AnalyserNode;
+  readonly level: GainNode;
+  readonly fade: GainNode;
   id = "";
   track?: Track;
   private url = "";
@@ -105,16 +69,13 @@ class Deck {
   private energy = 0;
   private readings = 0;
   private samples = new Float32Array(2048);
-  constructor() {
+  constructor(ctx: AudioContext, output: AudioNode) {
     if (browserBridge()) this.audio.crossOrigin = "anonymous";
-  }
-  attach(ctx: AudioContext, output: AudioNode) {
-    if (this.source) return;
     this.analyser = ctx.createAnalyser();
     this.level = ctx.createGain();
     this.fade = ctx.createGain();
-    this.source = ctx.createMediaElementSource(this.audio);
-    this.source
+    ctx
+      .createMediaElementSource(this.audio)
       .connect(this.analyser)
       .connect(this.level)
       .connect(this.fade)
@@ -137,16 +98,10 @@ class Deck {
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = "";
     this.energy = this.readings = 0;
-    if (this.level) {
-      const now = this.level.context.currentTime;
-      holdParam(this.level.gain, now);
-      this.level.gain.setTargetAtTime(1, now, 0.012);
-    }
-    if (this.fade) {
-      const now = this.fade.context.currentTime;
-      holdParam(this.fade.gain, now);
-      this.fade.gain.setTargetAtTime(1, now, 0.012);
-    }
+    this.level.gain.cancelScheduledValues(0);
+    this.level.gain.value = 1;
+    this.fade.gain.cancelScheduledValues(0);
+    this.fade.gain.value = 1;
   }
   // Switch a live HTTP stream to the already-downloaded full Blob so seeking
   // happens in RAM (~1ms) with zero network Range stalls on WebView/Electron.
@@ -156,11 +111,9 @@ class Deck {
     this.readyBlob = undefined;
     this.cached = true;
     this.pendingSeek = Math.max(0, position);
-    const oldUrl = this.url;
+    if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(blob);
     this.audio.src = this.url;
-    // Delay revocation slightly so any draining decoder read finishes cleanly without popping.
-    if (oldUrl) window.setTimeout(() => URL.revokeObjectURL(oldUrl), 300);
     return true;
   }
   releaseBlob() {
@@ -298,9 +251,7 @@ class Deck {
       }
     }
     const fullyBuffered = a.duration > 0 && a.buffered.length > 0 && a.buffered.end(a.buffered.length - 1) >= a.duration - 1;
-    // Wait for a comfortable cushion so background full-song caching never starves
-    // live streaming or causes mid-song underruns on Android WebView.
-    if (!fullyBuffered && bufferedAhead < 4.0 && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+    if (!fullyBuffered && bufferedAhead < 1.5 && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
       return;
     this.stored = true;
     const quality = this.format;
@@ -319,7 +270,7 @@ class Deck {
       .catch(() => {});
   }
   measure(normalize: boolean, skip: boolean) {
-    if ((!normalize && !skip) || !this.analyser || !this.level) return false;
+    if (!normalize && !skip) return false;
     this.analyser.getFloatTimeDomainData(this.samples);
     let sum = 0;
     for (const sample of this.samples) sum += sample * sample;
@@ -342,10 +293,9 @@ class Deck {
     return power < 0.000025;
   }
   ramp(from: number, to: number, duration: number, equalPower = true) {
-    if (!this.fade) return;
     const gain = this.fade.gain;
     const now = this.fade.context.currentTime;
-    holdParam(gain, now);
+    gain.cancelScheduledValues(now);
     if (equalPower && duration > 0.05) {
       gain.setValueCurveAtTime(
         equalPowerCurve(64, to > from ? "in" : "out") as Float32Array<ArrayBuffer>,
@@ -360,25 +310,22 @@ class Deck {
 }
 
 export class AudioEngine {
-  private ctx?: AudioContext;
-  private _analyser?: AnalyserNode;
-  private filters: BiquadFilterNode[] = [];
-  private preamp?: GainNode;
-  private duckGain?: GainNode;
-  private pan?: StereoPannerNode;
-  private motion?: GainNode;
-  private lfo?: OscillatorNode;
-  private orbitConnected = false;
-  private compressor?: DynamicsCompressorNode;
-  private limiterActive = false;
-  private delay?: DelayNode;
-  private wet?: GainNode;
-  private echoConnected = false;
-  private eqOut?: AudioNode;
-  private duckFactor = 1;
-  private targetVolume = 0.76;
-  private active = new Deck();
-  private spare = new Deck();
+  readonly context = new AudioContext();
+  readonly analyser = this.context.createAnalyser();
+  private filters = bands.map((frequency, index) => {
+    const filter = this.context.createBiquadFilter();
+    filter.type =
+      index === 0 ? "lowshelf" : index === 9 ? "highshelf" : "peaking";
+    filter.frequency.value = frequency;
+    return filter;
+  });
+  private preamp = this.context.createGain();
+  private pan = this.context.createStereoPanner();
+  private motion = this.context.createGain();
+  private compressor = this.context.createDynamicsCompressor();
+  private wet = this.context.createGain();
+  private active = new Deck(this.context, this.preamp);
+  private spare = new Deck(this.context, this.preamp);
   private preparing?: Promise<void>;
   private lookahead?: AbortController;
   private cancelLookahead() {
@@ -391,135 +338,6 @@ export class AudioEngine {
   private sound = defaults;
   private privateMode = false;
   private upgraded = false;
-  private pausedAt = 0;
-  private nativeActive = false;
-  private nativeId = "";
-  private nativeTrack?: Track;
-  private nativeDur = 0;
-  private nativeHandler?: (event: Event) => void;
-  get analyser(): AnalyserNode | undefined {
-    return this._analyser;
-  }
-  resumeContext() {
-    if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
-  }
-  // Attach the WebAudio DSP graph lazily only when EQ/effects/visualizer are used.
-  // When flat/default, HTMLAudioElement plays directly via OS hardware audio (zero
-  // MediaElementAudioSourceNode buffer underruns or Bluetooth A2DP crackling!).
-  attachDsp(): AudioContext | undefined {
-    if (this.ctx) return this.ctx;
-    try {
-      const ctx = new AudioContext({ latencyHint: "playback" });
-      this.ctx = ctx;
-      this.preamp = ctx.createGain();
-      this.duckGain = ctx.createGain();
-      this.duckGain.gain.value = this.duckFactor;
-      this.filters = bands.map((frequency, index) => {
-        const filter = ctx.createBiquadFilter();
-        filter.type = index === 0 ? "lowshelf" : index === 9 ? "highshelf" : "peaking";
-        filter.frequency.value = frequency;
-        return filter;
-      });
-      this.compressor = ctx.createDynamicsCompressor();
-      this.pan = ctx.createStereoPanner();
-      this.motion = ctx.createGain();
-      this.delay = ctx.createDelay(1);
-      this.delay.delayTime.value = 0.18;
-      this.wet = ctx.createGain();
-      this.wet.gain.value = 0;
-      this._analyser = ctx.createAnalyser();
-      this._analyser.fftSize = 512;
-
-      let node: AudioNode = this.preamp;
-      for (const filter of this.filters) node = node.connect(filter);
-      this.eqOut = node;
-      // Start bypassed: wire compressor/echo/orbit ONLY when enabled so hot masters
-      // never suffer unnecessary DynamicsCompressor lookahead/distortion or LFO modulation.
-      node.connect(this.pan);
-      this.lfo = ctx.createOscillator();
-      this.lfo.frequency.value = 0.09;
-      this.lfo.connect(this.motion);
-      this.lfo.start();
-      this.pan.connect(this.duckGain).connect(this._analyser).connect(ctx.destination);
-
-      this.active.attach(ctx, this.preamp);
-      this.spare.attach(ctx, this.preamp);
-      this.applyDspParams(this.sound);
-      return ctx;
-    } catch {
-      return undefined;
-    }
-  }
-  setDuck(factor: number) {
-    this.duckFactor = Math.max(0.1, Math.min(1, factor));
-    if (this.nativeActive) {
-      sendNative({ action: "duck", factor: this.duckFactor });
-      return;
-    }
-    if (this.ctx && this.duckGain) {
-      this.duckGain.gain.setTargetAtTime(this.duckFactor, this.ctx.currentTime, 0.06);
-    } else {
-      const nextVol = this.targetVolume * this.duckFactor;
-      if (Math.abs(this.active.audio.volume - nextVol) > 0.001) this.active.audio.volume = nextVol;
-      if (this.fading && Math.abs(this.spare.audio.volume - nextVol) > 0.001) this.spare.audio.volume = nextVol;
-    }
-  }
-  private applyDspParams(sound: Sound) {
-    const ctx = this.ctx;
-    if (!ctx || !this.preamp || !this.eqOut || !this.compressor || !this.pan || !this.motion || !this.wet || !this.delay) return;
-    const now = ctx.currentTime;
-    const maxEq = Math.max(0, ...sound.eq);
-    const boost = sound.headroom ? maxEq : 0;
-    const effectivePreampDb = sound.preamp - boost;
-    this.preamp.gain.setTargetAtTime(10 ** (effectivePreampDb / 20), now, 0.025);
-    this.filters.forEach((f, i) => f.gain.setTargetAtTime(sound.eq[i] ?? 0, now, 0.025));
-
-    // Only engage DynamicsCompressor when user enables Compression OR as a transparent
-    // peak-clipping safety guard when EQ/preamp can push peaks past 0 dBFS.
-    const needsLimiter = sound.compression || maxEq + effectivePreampDb > 0.25;
-    if (needsLimiter && !this.limiterActive) {
-      try { this.eqOut.disconnect(this.pan); } catch { /* ignore */ }
-      this.eqOut.connect(this.compressor).connect(this.pan);
-      this.limiterActive = true;
-    } else if (!needsLimiter && this.limiterActive) {
-      try {
-        this.eqOut.disconnect(this.compressor);
-        this.compressor.disconnect(this.pan);
-      } catch { /* ignore */ }
-      this.eqOut.connect(this.pan);
-      this.limiterActive = false;
-    }
-    this.compressor.threshold.setTargetAtTime(sound.compression ? -20 : -1, now, 0.025);
-    this.compressor.knee.setTargetAtTime(sound.compression ? 18 : 2, now, 0.025);
-    this.compressor.ratio.setTargetAtTime(sound.compression ? 4 : 20, now, 0.025);
-
-    this.pan.pan.setTargetAtTime(sound.balance / 100, now, 0.025);
-    this.motion.gain.setTargetAtTime(sound.orbit ? 0.87 : 0, now, 0.04);
-    if (sound.orbit && !this.orbitConnected) {
-      this.motion.connect(this.pan.pan);
-      this.orbitConnected = true;
-    } else if (!sound.orbit && this.orbitConnected) {
-      try { this.motion.disconnect(this.pan.pan); } catch { /* ignore */ }
-      this.orbitConnected = false;
-    }
-
-    this.wet.gain.setTargetAtTime(sound.echo ? 0.25 : 0, now, 0.03);
-    const echoSrc = this.limiterActive ? this.compressor : this.eqOut;
-    if (sound.echo) {
-      try { this.eqOut.disconnect(this.delay); } catch { /* ignore */ }
-      try { this.compressor.disconnect(this.delay); } catch { /* ignore */ }
-      echoSrc.connect(this.delay);
-      if (!this.echoConnected) {
-        this.delay.connect(this.wet).connect(this.pan);
-        this.echoConnected = true;
-      }
-    } else if (this.echoConnected) {
-      try { this.eqOut.disconnect(this.delay); } catch { /* ignore */ }
-      try { this.compressor.disconnect(this.delay); } catch { /* ignore */ }
-      try { this.wet.disconnect(this.pan); } catch { /* ignore */ }
-      this.echoConnected = false;
-    }
-  }
   privacy(value: boolean) {
     if (value) this.cancelLookahead();
     if (value && !this.fading) this.spare.reset();
@@ -556,43 +374,19 @@ export class AudioEngine {
     private onError: () => void,
     private buffering: (busy: boolean) => void,
   ) {
-    if (hasNativePlayer()) {
-      this.nativeHandler = (event: Event) => {
-        if (!this.nativeActive) return;
-        const d = (event as CustomEvent<{
-          type?: string;
-          id?: string;
-          position?: number;
-          duration?: number;
-          playing?: boolean;
-          buffering?: boolean;
-        }>).detail;
-        if (!d || d.id !== this.nativeId) return;
-        if (typeof d.duration === "number" && d.duration > 0) this.nativeDur = d.duration;
-        if (typeof d.position === "number" && Number.isFinite(d.position)) this.lastPosition = d.position;
-        if (d.type === "time") {
-          if (this.nativeDur > 0) onProgress(this.lastPosition, this.nativeDur);
-        } else if (d.type === "buffering") {
-          this.waiting(true);
-        } else if (d.type === "playing") {
-          this.waiting(false);
-          if (this.nativeDur > 0) onProgress(this.lastPosition, this.nativeDur);
-        } else if (d.type === "paused") {
-          this.waiting(false);
-        } else if (d.type === "ended") {
-          this.waiting(false);
-          if (this.wanted) this.onEnd();
-        } else if (d.type === "error") {
-          this.waiting(false);
-          if (this.wanted) {
-            this.nativeActive = false;
-            this.nativeId = "";
-            this.onError();
-          }
-        }
-      };
-      window.addEventListener("avren-native", this.nativeHandler);
-    }
+    const ctx = this.context;
+    let node: AudioNode = this.preamp;
+    for (const filter of this.filters) node = node.connect(filter);
+    node.connect(this.compressor).connect(this.pan);
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = 0.18;
+    this.compressor.connect(delay).connect(this.wet).connect(this.pan);
+    const oscillator = ctx.createOscillator();
+    oscillator.frequency.value = 0.09;
+    oscillator.connect(this.motion).connect(this.pan.pan);
+    oscillator.start();
+    this.analyser.fftSize = 512;
+    this.pan.connect(this.analyser).connect(ctx.destination);
     for (const deck of [this.active, this.spare]) {
       const a = deck.audio;
       const current = () =>
@@ -618,7 +412,7 @@ export class AudioEngine {
           this.quiet = deck.measure(this.sound.normalize, this.sound.skip)
             ? this.quiet + 1
             : 0;
-          const speed = this.sound.skip && this.quiet >= 3 ? 2 : this.speed;
+          const speed = this.sound.skip && this.quiet >= 2 ? 4 : this.speed;
           if (a.playbackRate !== speed) a.playbackRate = speed;
         }
         this.lastPosition = a.currentTime;
@@ -646,7 +440,7 @@ export class AudioEngine {
         if (this.wanted && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(false);
         // Chromium/WebView can leave the element paused or context suspended after seek.
         if (this.wanted) {
-          this.resumeContext();
+          if (this.context.state === "suspended") void this.context.resume();
           if (a.paused && !a.ended && !a.error) {
             const token = this.generation;
             void a.play().catch(() => {
@@ -678,7 +472,7 @@ export class AudioEngine {
         if (!current()) return;
         clearTimeout(this.seekWatchdog);
         this.seekWatchdog = undefined;
-        this.resumeContext();
+        if (this.context.state === "suspended") void this.context.resume();
         this.waiting(false);
       };
       a.onerror = () => {
@@ -752,19 +546,8 @@ export class AudioEngine {
     this.generation++;
     this.endFade();
     const id = deck.id;
-    const position = deck.audio.seeking ? this.lastPosition : (deck.audio.currentTime || this.lastPosition);
-    // Always try already-downloaded RAM blob first before hitting the network!
-    if (this.wanted && deck.swapToReadyBlob(position)) {
-      clearTimeout(this.watchdog);
-      this.watchdog = undefined;
-      this.waiting(true);
-      const token = this.generation;
-      void deck.audio.play().catch(() => {
-        if (token === this.generation && deck.audio.error) this.recover();
-      });
-      return;
-    }
-    const maxSteps = 2;
+    const isSynthetic = /^(?:sv|au|dz|lc|ar)_/.test(id);
+    const maxSteps = isSynthetic ? 1 : 2;
     if (
       this.wanted &&
       !id.startsWith("file:") &&
@@ -772,10 +555,11 @@ export class AudioEngine {
       this.sound.quality !== "flac"
     ) {
       // Step 1: reconnect on a fresh byte range / refreshed URL with the SAME
-      // source so paused/dropped sockets recover cleanly for all tracks including sv_.
-      // Step 2: fall back to the alternate provider (Audius / Piped / ytsearch1).
+      // source so seeks recover cleanly for JioSaavn and synthetic IDs too.
+      // Step 2 (non-synthetic only): fall back to the alternate container/source.
       const step = ++this.recoveryStep;
       this.lastRecoveryAt = Date.now();
+      const position = deck.audio.seeking ? this.lastPosition : (deck.audio.currentTime || this.lastPosition);
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
@@ -815,53 +599,26 @@ export class AudioEngine {
     if (!this.fading) return;
     this.fading = false;
     this.spare.reset();
-    if (this.active.fade) {
-      const now = this.active.fade.context.currentTime;
-      holdParam(this.active.fade.gain, now);
-      this.active.fade.gain.setTargetAtTime(1, now, 0.012);
-    }
+    this.active.fade.gain.cancelScheduledValues(0);
+    this.active.fade.gain.value = 1;
   }
   settings(sound: Sound) {
-    const prevDsp = needsDsp(this.sound);
-    const nextDsp = needsDsp(sound);
-    if (nextDsp && !this.ctx) {
-      this.attachDsp();
-    } else if (this.ctx) {
-      this.applyDspParams(sound);
-    }
-    // Seamless handoff if user enables EQ/effects while NativePlayer is playing.
-    if (this.nativeActive && nextDsp && !prevDsp && this.nativeTrack) {
-      const handoffTrack = this.nativeTrack;
-      const handoffPos = this.lastPosition;
-      const handoffVol = Math.round(this.targetVolume * 100);
-      const handoffPlaying = this.wanted;
-      const handoffSpeed = this.speed;
-      this.nativeActive = false;
-      this.nativeId = "";
-      sendNative({ action: "stop" });
-      this.sound = sound;
-      void this.command(
-        {
-          track: handoffTrack,
-          queue: [handoffTrack],
-          position: handoffPos,
-          playing: handoffPlaying,
-          volume: handoffVol,
-          speed: handoffSpeed,
-          sleep: 0,
-          suggestions: false,
-          shuffle: false,
-          repeat: 0,
-        },
-        { position: handoffPos },
-        this.owner,
-      ).catch(() => {});
-      return;
-    }
+    const boost = sound.headroom ? Math.max(0, ...sound.eq) : 0;
+    this.preamp.gain.setTargetAtTime(
+      10 ** ((sound.preamp - boost) / 20),
+      this.context.currentTime,
+      0.02,
+    );
+    this.filters.forEach((f, i) => (f.gain.value = sound.eq[i] ?? 0));
+    this.motion.gain.value = sound.orbit ? 0.87 : 0;
+    this.wet.gain.value = sound.echo ? 0.25 : 0;
+    this.compressor.threshold.value = -20;
+    this.compressor.ratio.value = sound.compression ? 4 : 1;
+    this.pan.pan.value = sound.balance / 100;
     for (const deck of [this.active, this.spare]) {
       deck.audio.preservesPitch = sound.lock;
-      if (!sound.normalize && deck.level)
-        deck.level.gain.setTargetAtTime(1, deck.level.context.currentTime, 0.05);
+      if (!sound.normalize)
+        deck.level.gain.setTargetAtTime(1, this.context.currentTime, 0.05);
     }
     if (!sound.crossfade) this.endFade();
     if (
@@ -880,11 +637,7 @@ export class AudioEngine {
   // switch once the higher rate is buffered. The original keeps playing if
   // preparing or seeking the replacement fails.
   upgrade(track: Track) {
-    // Skip dual-decoder mid-song bitrate swaps on Android WebView: running two
-    // misaligned audio decoders simultaneously causes phaser/crackling artifacts.
-    const isAndroid = typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/") && navigator.userAgent.includes("Android");
     if (
-      isAndroid ||
       this.upgraded ||
       this.fading ||
       this.sound.quality !== "auto" ||
@@ -930,22 +683,10 @@ export class AudioEngine {
           }
           if (Math.abs(target.currentTime - original.audio.currentTime) > 0.12)
             target.currentTime = original.audio.currentTime;
-          // Smooth 240ms crossfade instead of hard volume snap (eliminates mid-song pop!).
-          const endVol = original.audio.volume;
+          target.volume = original.audio.volume;
           this.active = next;
           this.spare = original;
-          let step = 0;
-          const steps = 8;
-          const fadeTimer = window.setInterval(() => {
-            step++;
-            const t = Math.min(1, step / steps);
-            if (this.active === next) next.audio.volume = endVol * t;
-            original.audio.volume = endVol * (1 - t);
-            if (step >= steps) {
-              window.clearInterval(fadeTimer);
-              original.reset();
-            }
-          }, 30);
+          original.reset();
         };
         if (target.readyState >= 3) void switchOver().catch(() => {});
         else
@@ -989,8 +730,6 @@ export class AudioEngine {
           remaining > Math.max(5, this.sound.crossfade + 7)) return;
       const owner = this.owner;
       const controller = this.lookahead = new AbortController();
-      // Sequential lookahead runs on DeviceAudio's isolated low-priority warmPool so
-      // active playback is never starved while preserving the full four-song cache.
       const queueAhead = [later, third].filter((t): t is Track => !!t && !isLocal(t));
       this.preparing = spare
         .load(next, owner, quality, true, this.cache)
@@ -1043,79 +782,8 @@ export class AudioEngine {
     const task = ++this.generation;
     this.wanted = state.playing;
     this.owner = owner;
+    if (state.playing) void this.context.resume();
     const id = state.track.id;
-    this.targetVolume = Math.max(0, Math.min(1, state.volume / 100));
-    const useNative =
-      hasNativePlayer() &&
-      !needsDsp(this.sound) &&
-      !isLocal(state.track) &&
-      !id.startsWith("lc_") &&
-      this.sound.quality !== "flac" &&
-      navigator.onLine;
-    if (useNative) {
-      const switchingFromDeck = !this.nativeActive;
-      const changed = force || switchingFromDeck || id !== this.nativeId;
-      if (switchingFromDeck) {
-        this.active.reset();
-        this.spare.reset();
-      }
-      this.nativeActive = true;
-      this.nativeTrack = state.track;
-      this.nativeId = id;
-      this.speed = state.speed;
-      if (changed) {
-        this.pausedAt = 0;
-        this.cancelLookahead();
-        this.nativeDur = state.track.duration || 0;
-        this.lastPosition = state.position;
-        clearTimeout(this.watchdog);
-        this.watchdog = undefined;
-        this.waiting(state.playing);
-        const enc = getCanonicalFastPathByTrack(state.track.title, state.track.artist)?.encUrl || "";
-        const format = this.sound.quality === "auto" ? automatic() : this.sound.quality;
-        sendNative({
-          action: "load",
-          id,
-          title: state.track.title.slice(0, 200),
-          artist: state.track.artist.slice(0, 120),
-          duration: state.track.duration || 0,
-          enc,
-          format,
-          position: state.position,
-          playing: state.playing,
-          volume: this.targetVolume,
-          speed: state.speed,
-        });
-      } else {
-        if (change.volume !== undefined) sendNative({ action: "volume", volume: this.targetVolume });
-        if (change.speed !== undefined) sendNative({ action: "speed", speed: state.speed });
-        if (change.position !== undefined) {
-          this.lastPosition = state.position;
-          sendNative({ action: "seek", position: state.position });
-        }
-        if (change.playing !== undefined) {
-          if (state.playing) {
-            this.pausedAt = 0;
-            sendNative({ action: "play" });
-          } else {
-            if (!this.pausedAt) this.pausedAt = Date.now();
-            this.waiting(false);
-            sendNative({ action: "pause" });
-          }
-        }
-      }
-      return;
-    }
-    if (this.nativeActive) {
-      this.nativeActive = false;
-      this.nativeId = "";
-      this.nativeTrack = undefined;
-      sendNative({ action: "stop" });
-      if (change.position === undefined && this.lastPosition > 0) {
-        change = { ...change, position: this.lastPosition };
-      }
-    }
-    if (state.playing) this.resumeContext();
     const changed =
       force || id !== this.active.id || !this.audio.hasAttribute("src");
     if (
@@ -1126,7 +794,6 @@ export class AudioEngine {
     )
       this.endFade();
     if (changed) {
-      this.pausedAt = 0;
       this.cancelLookahead();
       this.upgraded = false;
       this.quiet = 0;
@@ -1161,15 +828,9 @@ export class AudioEngine {
       }
     }
     const audio = this.audio;
-    this.targetVolume = Math.max(0, Math.min(1, state.volume / 100));
-    const appliedVol = this.ctx ? this.targetVolume : this.targetVolume * this.duckFactor;
-    if (this.fading && Math.abs(this.spare.audio.volume - appliedVol) > 0.001)
-      this.spare.audio.volume = appliedVol;
-    if (Math.abs(audio.volume - appliedVol) > 0.001)
-      audio.volume = appliedVol;
-    this.speed = state.speed;
-    if (audio.playbackRate !== state.speed)
-      audio.playbackRate = state.speed;
+    if (this.fading) this.spare.audio.volume = state.volume / 100;
+    audio.volume = state.volume / 100;
+    this.speed = audio.playbackRate = state.speed;
     if (change.position !== undefined || changed) {
       if (!changed) {
         this.recoveryStep = 0;
@@ -1185,34 +846,9 @@ export class AudioEngine {
       }
     }
     if (!state.playing) {
-      if (!this.pausedAt) this.pausedAt = Date.now();
       audio.pause();
       this.waiting(false);
       return;
-    }
-    // Proactively rescue stale/dropped HTTP sockets when resuming after a pause (>12s)
-    // or when the element already errored / reset while paused.
-    const stalePause = !changed && !isLocal(state.track) && (
-      !!audio.error ||
-      audio.readyState === 0 ||
-      (this.pausedAt > 0 && Date.now() - this.pausedAt > 12_000)
-    );
-    this.pausedAt = 0;
-    if (stalePause) {
-      const resumePos = state.position || audio.currentTime || this.lastPosition;
-      if (this.active.swapToReadyBlob(resumePos)) {
-        this.waiting(true);
-      } else if (this.sound.quality !== "flac") {
-        const format = this.active.format === "auto" ? automatic() : this.active.format;
-        this.active.releaseBlob();
-        audio.src = audioURL(state.track.id, format, true, {
-          title: state.track.title,
-          artist: state.track.artist,
-          duration: state.track.duration,
-        });
-        if (resumePos > 0) this.active.seekTo(resumePos);
-        this.waiting(true);
-      }
     }
     if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(true);
     try {
@@ -1225,7 +861,6 @@ export class AudioEngine {
     }
   }
   stop() {
-    this.pausedAt = 0;
     this.cancelLookahead();
     this.blobRecovery?.abort();
     clearTimeout(this.seekWatchdog);
@@ -1233,23 +868,13 @@ export class AudioEngine {
     this.generation++;
     this.wanted = false;
     this.fading = false;
-    if (this.nativeActive) {
-      this.nativeActive = false;
-      this.nativeId = "";
-      this.nativeTrack = undefined;
-      sendNative({ action: "stop" });
-    }
     this.waiting(false);
     this.active.reset();
     this.spare.reset();
   }
   destroy() {
     this.stop();
-    if (this.nativeHandler) {
-      window.removeEventListener("avren-native", this.nativeHandler);
-      this.nativeHandler = undefined;
-    }
-    if (this.ctx) void this.ctx.close();
+    void this.context.close();
   }
 }
 

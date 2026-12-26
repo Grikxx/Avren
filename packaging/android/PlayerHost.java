@@ -19,7 +19,6 @@ import java.util.Collections;
 final class PlayerHost {
   final WebView player;
   private final DeviceAudio audio;
-  private final NativePlayer nativePlayer;
   private final MutableContextWrapper context;
   private MainActivity activity;
   private boolean closed;
@@ -32,7 +31,6 @@ final class PlayerHost {
     activity = owner;
     audio = new DeviceAudio(context);
     player = new WebView(context);
-    nativePlayer = new NativePlayer(context, audio, player);
     player.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
     connect();
   }
@@ -51,7 +49,6 @@ final class PlayerHost {
   void closeIfUnused() {
     if (closed || activity != null || PlaybackService.retained() == this) return;
     closed = true;
-    nativePlayer.destroy();
     player.destroy();
     audio.close();
   }
@@ -111,7 +108,7 @@ final class PlayerHost {
   private void connect(){
     WebSettings s=player.getSettings();
     final String origin=Hosts.API;
-    s.setUserAgentString(s.getUserAgentString()+" AvrenLocal/2 AvrenPlayback/1 AvrenNative/1");
+    s.setUserAgentString(s.getUserAgentString()+" AvrenLocal/2 AvrenPlayback/1");
     player.setBackgroundColor(Color.rgb(13,13,15));
     s.setJavaScriptEnabled(true);
     CookieManager.getInstance().setAcceptThirdPartyCookies(player, false);
@@ -149,19 +146,6 @@ final class PlayerHost {
             for (java.util.Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
               if ("X-Avren-Session".equalsIgnoreCase(header.getKey())) {
                 main.post(() -> sync(header.getValue()));
-                break;
-              }
-            }
-            return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
-          }
-          if ("/__avren/native".equals(path) && !request.isForMainFrame()) {
-            String cookie = CookieManager.getInstance().getCookie(origin + "/");
-            if (cookie == null || !cookie.contains("__Host-avren=")) {
-              return new WebResourceResponse("text/plain", "UTF-8", 401, "Unauthorized", Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
-            }
-            for (java.util.Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
-              if ("X-Avren-Native".equalsIgnoreCase(header.getKey())) {
-                nativePlayer.handle(header.getValue());
                 break;
               }
             }

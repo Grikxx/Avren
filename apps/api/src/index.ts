@@ -921,18 +921,14 @@ const errors: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof HttpError)
     return res.status(error.status).json({ error: error.message });
-  if (error instanceof z.ZodError) {
-    const first = error.issues[0];
-    const where = first?.path?.length ? first.path.join(".") : "body";
-    console.warn("Validation failed", _req.method, _req.path, where, first?.code);
+  if (
+    error instanceof z.ZodError ||
+    error.status === 400 ||
+    error.status === 413
+  )
     return res
       .status(400)
-      .json({ error: `Invalid input (${where}).` });
-  }
-  if (error.status === 413)
-    return res.status(413).json({ error: "Size limit exceeded." });
-  if (error.status === 400)
-    return res.status(400).json({ error: "Invalid input or size limit exceeded." });
+      .json({ error: "Invalid input or size limit exceeded." });
   if (error.code === "SQLITE_CONSTRAINT_UNIQUE")
     return res.status(409).json({ error: "Already exists." });
   console.error(

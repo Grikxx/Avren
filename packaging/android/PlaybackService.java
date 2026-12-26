@@ -12,15 +12,12 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.drawable.Icon;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.*;
 import android.util.Log;
-import android.view.KeyEvent;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -49,11 +46,6 @@ public final class PlaybackService extends Service {
   private static JSONObject latest;
   private final Handler main = new Handler(Looper.getMainLooper());
   private MediaSession session;
-  private AudioManager audioManager;
-  private AudioFocusRequest focusRequest;
-  private volatile boolean hasFocus = false;
-  private volatile boolean resumeOnFocus = false;
-  private long lastToggleMs = 0;
   private PowerManager.WakeLock wake;
   private String displayed = "";
   private String artUrl = "";
@@ -99,50 +91,6 @@ public final class PlaybackService extends Service {
     }
     source.closeIfUnused();
   }
-
-  private void acquireWake(long ms) {
-    if (wake != null) {
-      try { wake.acquire(ms); } catch (Exception ignored) {}
-    }
-  }
-
-  private void requestFocus() {
-    if (audioManager == null || focusRequest == null || hasFocus) return;
-    try {
-      int result = audioManager.requestAudioFocus(focusRequest);
-      hasFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-    } catch (Exception ignored) {}
-  }
-
-  private void abandonFocus() {
-    if (audioManager == null || focusRequest == null) return;
-    hasFocus = false;
-    try { audioManager.abandonAudioFocusRequest(focusRequest); } catch (Exception ignored) {}
-  }
-
-  private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
-    if (change == AudioManager.AUDIOFOCUS_GAIN) {
-      hasFocus = true;
-      control("duck", 1000);
-      if (resumeOnFocus) {
-        resumeOnFocus = false;
-        acquireWake(15000);
-        control("play", 0);
-      }
-    } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-      hasFocus = false;
-      if (latest != null && latest.optBoolean("playing")) {
-        resumeOnFocus = true;
-        control("pause", 0);
-      }
-    } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-      if (latest != null && latest.optBoolean("playing")) control("duck", 350);
-    } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
-      hasFocus = false;
-      resumeOnFocus = false;
-      control("pause", 0);
-    }
-  };
 
   private void control(String action, long positionMs) {
     if (host == null) return;
@@ -261,89 +209,18 @@ public final class PlaybackService extends Service {
         new NotificationChannel(CHANNEL, "Music playback", NotificationManager.IMPORTANCE_LOW));
     wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Avren:Playback");
     wake.setReferenceCounted(false);
-    audioManager = getSystemService(AudioManager.class);
-    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-        .setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build())
-        .setAcceptsDelayedFocusGain(true)
-        .setWillPauseWhenDucked(false)
-        .setOnAudioFocusChangeListener(focusListener, main)
-        .build();
     session = new MediaSession(this, "Avren");
     session.setCallback(new MediaSession.Callback() {
-      @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-        if (mediaButtonIntent == null) return super.onMediaButtonEvent(null);
-        KeyEvent event = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-        if (event == null) return super.onMediaButtonEvent(mediaButtonIntent);
-        int code = event.getKeyCode();
-        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
-          return code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-              || code == KeyEvent.KEYCODE_HEADSETHOOK
-              || code == KeyEvent.KEYCODE_MEDIA_PLAY
-              || code == KeyEvent.KEYCODE_MEDIA_PAUSE
-              || code == KeyEvent.KEYCODE_MEDIA_NEXT
-              || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS
-              || code == KeyEvent.KEYCODE_MEDIA_STOP;
-        }
-        if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
-          long now = SystemClock.elapsedRealtime();
-          if (now - lastToggleMs < 250) return true;
-          lastToggleMs = now;
-          resumeOnFocus = false;
-          acquireWake(15000);
-          requestFocus();
-          control("toggle", 0);
-          return true;
-        }
-        if (code == KeyEvent.KEYCODE_MEDIA_PLAY) {
-          resumeOnFocus = false;
-          acquireWake(15000);
-          requestFocus();
-          control("play", 0);
-          return true;
-        }
-        if (code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
-          resumeOnFocus = false;
-          control("pause", 0);
-          return true;
-        }
-        if (code == KeyEvent.KEYCODE_MEDIA_NEXT) { control("next", 0); return true; }
-        if (code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { control("previous", 0); return true; }
-        if (code == KeyEvent.KEYCODE_MEDIA_STOP) {
-          resumeOnFocus = false;
-          abandonFocus();
-          control("pause", 0);
-          release(host);
-          return true;
-        }
-        return super.onMediaButtonEvent(mediaButtonIntent);
-      }
-      @Override public void onPlay() {
-        resumeOnFocus = false;
-        acquireWake(15000);
-        requestFocus();
-        control("play", 0);
-      }
-      @Override public void onPause() {
-        resumeOnFocus = false;
-        control("pause", 0);
-      }
+      @Override public void onPlay() { control("play", 0); }
+      @Override public void onPause() { control("pause", 0); }
       @Override public void onSkipToNext() { control("next", 0); }
       @Override public void onSkipToPrevious() { control("previous", 0); }
       @Override public void onSeekTo(long pos) { control("seek", pos); }
       @Override public void onFastForward() { seekBy(10000); }
       @Override public void onRewind() { seekBy(-10000); }
-      @Override public void onStop() {
-        resumeOnFocus = false;
-        abandonFocus();
-        control("pause", 0);
-        release(host);
-      }
+      @Override public void onStop() { control("pause", 0); release(host); }
     });
     session.setSessionActivity(open());
-    session.setActive(true);
     IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED);
     else registerReceiver(noisy, filter);
@@ -492,16 +369,12 @@ public final class PlaybackService extends Service {
     session.setPlaybackState(new PlaybackState.Builder().setActions(actions)
         .setState(status, (long)(latest.optDouble("position", 0) * 1000),
           playing && !waiting ? (float)latest.optDouble("speed", 1) : 0).build());
-    // Keep MediaSession active even while paused so earbud single-tap resumes reliably.
-    session.setActive(true);
     // The playback clock renews this lease. A stalled renderer cannot leave
-    // the CPU awake forever, and paused controls get a generous 30-min resume window.
+    // the CPU awake forever, and paused controls get a short resume window.
     main.removeCallbacks(expire);
-    if (playing) {
-      requestFocus();
-      acquireWake(120000);
-    } else if (wake.isHeld()) wake.release();
-    main.postDelayed(expire, playing ? 120000 : 1800000);
+    if (playing) wake.acquire(120000);
+    else if (wake.isHeld()) wake.release();
+    main.postDelayed(expire, playing ? 120000 : 300000);
     String display = title + "\n" + artist + "\n" + album + "\n" + duration + "/" + playing + "/" + (currentArt != null ? artUrl : "");
     if (display.equals(displayed)) return;
     displayed = display;
@@ -546,7 +419,6 @@ public final class PlaybackService extends Service {
     running = null;
     main.removeCallbacks(expire);
     unregisterReceiver(noisy);
-    abandonFocus();
     if (wake.isHeld()) wake.release();
     session.release();
     PlayerHost previous = host;
