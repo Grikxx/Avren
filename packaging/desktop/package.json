@@ -54,6 +54,7 @@
           "device-audio.js",
           "http-error.js",
           "jiosaavn.js",
+          "artist-catalog.js",
           "audius.js",
           "archive.js",
           "mesh-router.js",

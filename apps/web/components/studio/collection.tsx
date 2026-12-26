@@ -261,6 +261,22 @@ function Release() {
               local.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
               local.albums?.forEach((a) => rememberArtistNameHint(a.id, a.title));
               setArtist(local);
+              if (local.albums.length) return;
+              // Playback singers often have only composer-led soundtracks in JioSaavn topAlbums.
+              const remote = await api<Artist>(
+                "artist",
+                { id: source, ...(nameHint ? { name: nameHint } : {}), ...(rawId ? { providerId: rawId } : {}) },
+                request.signal,
+              ).catch(() => undefined);
+              if (remote && !request.signal.aborted && remote.albums.length) {
+                remote.albums.forEach((a) => rememberArtistNameHint(a.id, a.title));
+                remote.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
+                setArtist((prev) => prev ? {
+                  ...prev,
+                  albums: remote.albums,
+                  relatedArtists: prev.relatedArtists?.length ? prev.relatedArtists : remote.relatedArtists,
+                } : remote);
+              }
               return;
             }
           }

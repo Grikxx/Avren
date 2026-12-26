@@ -15,7 +15,8 @@ type ArtistMap = { primary_artists?: Credits };
 export type SaavnAlbum = {
   albumid?: string; id?: string; title?: string; album?: string; name?: string;
   year?: string; image?: string; imageUrl?: string; numSongs?: number | string;
-  primary_artists_id?: string; primary_artists?: Credits; artistMap?: ArtistMap;
+  primary_artists_id?: string; primaryArtistsIds?: string;
+  primary_artists?: Credits; primaryArtists?: Credits; artistMap?: ArtistMap;
   artist?: string | Credit; artists?: Credits; more_info?: ArtistMap & { artistMap?: ArtistMap };
 };
 
@@ -24,10 +25,10 @@ export function saavnReleases(albums: SaavnAlbum[], id: string, name: string) {
   const seen = new Set<string>();
   return albums.filter(a => {
     const credits = a.artistMap?.primary_artists ?? a.more_info?.artistMap?.primary_artists ??
-      a.primary_artists ?? a.more_info?.primary_artists ?? a.artist ?? a.artists;
+      a.primary_artists ?? a.primaryArtists ?? a.more_info?.primary_artists ?? a.artist ?? a.artists;
     const first = Array.isArray(credits) ? credits[0] : credits;
     const owner = typeof first === "string" ? { name:first } : first;
-    const artistId = String(a.primary_artists_id || "").split(",")[0]!.trim() || owner?.id;
+    const artistId = String(a.primary_artists_id || a.primaryArtistsIds || "").split(",")[0]!.trim() || owner?.id;
     const title = key(a.title || a.album || a.name || "");
     if (!title || !(a.albumid || a.id) || seen.has(title) ||
         !ownsRelease(id, name, { id:artistId, name:owner?.name })) return false;

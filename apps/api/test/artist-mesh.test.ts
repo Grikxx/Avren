@@ -12,8 +12,10 @@ test("artist releases use primary album credits, while collaborations stay in So
     { id:"12", title:"Solo EP", primary_artists:"Avery", numSongs:4 },
     { id:"13", title:"Lead album", artistMap:{primary_artists:[{id:"21"},{id:"20"}]} },
     { id:"14", title:"Solo EP", primary_artists:"Avery" },
+    { albumid:"15", album:"CamelCase album", primaryArtists:"Avery, River", primaryArtistsIds:"21, 20", numSongs:10 },
+    { albumid:"16", album:"CamelCase guest", primaryArtists:"River, Avery", primaryArtistsIds:"20, 21", numSongs:10 },
   ], "21", "Avery");
-  assert.deepEqual(releases.map(a => a.id), ["12","13"]);
+  assert.deepEqual(releases.map(a => a.id ?? a.albumid), ["12","13","15"]);
   assert.equal(ownsRelease("21","Avery",{id:"20",name:"Avery"}),false);
   const tracks = artistSongs([
     { id:"1", title:"After Hours (feat. Avery)", artist:"River", duration:183 },
