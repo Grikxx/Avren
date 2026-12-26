@@ -65,7 +65,7 @@ class Deck {
   pending = false;
   private stored = false;
   private loadId = 0;
-  private pendingSeek?: number;
+  pendingSeek?: number;
   readyBlob?: Blob;
   private energy = 0;
   private readings = 0;
@@ -418,7 +418,8 @@ export class AudioEngine {
           !Number.isFinite(a.duration) ||
           a.error ||
           a.ended ||
-          a.seeking
+          a.seeking ||
+          deck.pendingSeek !== undefined
         )
           return;
         if (!a.paused) {

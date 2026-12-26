@@ -186,6 +186,20 @@ export function usePlayer({
   const together = useRef(noJam);
   const remoteClock = useRef<Playhead | undefined>(undefined);
   const hostClock = useRef<Playhead | undefined>(undefined);
+  const seekGuard = useRef<{ track: string; position: number; until: number } | undefined>(undefined);
+  function staleSeek(trackId: string, pos: number) {
+    const guard = seekGuard.current;
+    if (!guard) return false;
+    if (guard.track !== trackId || performance.now() >= guard.until) {
+      seekGuard.current = undefined;
+      return false;
+    }
+    if (Math.abs(pos - guard.position) <= 1.5) {
+      seekGuard.current = undefined;
+      return false;
+    }
+    return true;
+  }
   const [device, setDevice] = useState("");
   const [buffering, setBuffering] = useState(false);
   const [expanded, expand] = useState(false);
@@ -494,6 +508,10 @@ export function usePlayer({
     if (!guest()) return;
     const old = current.current;
     const song = change.track?.id !== old.track.id;
+    const targetTrack = change.track?.id ?? old.track.id;
+    if (change.position !== undefined && !song && staleSeek(targetTrack, change.position)) {
+      change = { ...change, position: seekGuard.current!.position };
+    }
     if (song && old.counted && old.track.duration && old.position >= old.track.duration - 1)
       flushTime("completed");
     const state = {
@@ -539,6 +557,10 @@ export function usePlayer({
       flushTime();
     if (change.position !== undefined || change.playing !== undefined)
       measuredAt.current = performance.now();
+    if (change.position !== undefined && next.track.id)
+      seekGuard.current = { track: next.track.id, position: change.position, until: performance.now() + 3000 };
+    else if (change.track && change.track.id !== before.track.id)
+      seekGuard.current = undefined;
     if (!change.trail && (change.track || change.queue || change.order || change.shuffle !== undefined)) {
       next.trail = playTrail(before, change);
     }
@@ -591,10 +613,24 @@ export function usePlayer({
       if (change.sleep !== undefined)
         return notify("Leave the Jam to set a sleep timer.");
       if (change.station) delete change.station;
+      if (change.position !== undefined && current.current.track.id) {
+        const next = { ...current.current, position: change.position };
+        seekGuard.current = { track: next.track.id, position: change.position, until: performance.now() + 3000 };
+        hostClock.current = reconcile(next, performance.now());
+        commit(next, false);
+      }
       send({ type: "control", change }, "jam");
       return;
     }
-    if (isRemote()) send({ type: "control", change });
+    if (isRemote()) {
+      if (change.position !== undefined && current.current.track.id) {
+        const next = { ...current.current, position: change.position };
+        seekGuard.current = { track: next.track.id, position: change.position, until: performance.now() + 3000 };
+        remoteClock.current = reconcile(next, performance.now());
+        commit(next, false);
+      }
+      send({ type: "control", change });
+    }
     else execute(change);
   }
   function play(
@@ -794,6 +830,7 @@ export function usePlayer({
   function sample(value: number, duration: number) {
     if (isRemote() || !Number.isFinite(duration)) return;
     const old = current.current;
+    if (staleSeek(old.track.id, value)) return;
     if (old.playing && value > 3) autoSkipStreak.current = 0;
     if (
       !guest() &&
@@ -1066,6 +1103,7 @@ export function usePlayer({
     setJam(noJam);
     together.current = noJam;
     remoteClock.current = hostClock.current = undefined;
+    seekGuard.current = undefined;
     updateLive(empty);
     reported.current = null;
     setBuffering(false);
@@ -1127,6 +1165,12 @@ export function usePlayer({
     setDevice(id);
     const url = "/api/live?" + new URLSearchParams({ device: id, label: deviceName(id), patch: "2" });
     const mirror = (value: Playback) => {
+      if (staleSeek(value.track.id, value.position)) {
+        const held = { ...value, position: seekGuard.current!.position };
+        remoteClock.current = reconcile(held, performance.now(), remoteClock.current);
+        callbacks.current.commit(held, false);
+        return;
+      }
       remoteClock.current = reconcile(
         value,
         performance.now(),

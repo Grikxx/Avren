@@ -15,6 +15,7 @@ interface Room {
   active: string;
   sampledAt: number;
   playback: z.infer<typeof playback> | null;
+  seekTarget?: { track: string; position: number; until: number };
 }
 // One live room per account, hosted by one API process. Persistent data lives in SQL.
 const rooms = new Map<string, Room>();
@@ -170,8 +171,16 @@ export function control(user: string, session: string, body: unknown) {
     disconnected(user, input.device);
     room.active = "";
     room.playback = null;
+    room.seekTarget = undefined;
   } else if (input.type === "progress") {
     if (room.active !== input.device || !room.playback) return;
+    const seek = room.seekTarget;
+    if (seek && seek.track === input.state.track.id && Date.now() < seek.until) {
+      if (Math.abs(input.state.position - seek.position) > 1.5) return;
+      room.seekTarget = undefined;
+    } else if (seek) {
+      room.seekTarget = undefined;
+    }
     room.playback = { ...room.playback, ...input.state };
     room.sampledAt = Date.now();
     relay(user, input.state);
@@ -181,6 +190,21 @@ export function control(user: string, session: string, body: unknown) {
     return;
   } else if (input.type === "report") {
     if (room.active && room.active !== input.device) return;
+    const seek = room.seekTarget;
+    if (seek && seek.track === input.state.track.id && Date.now() < seek.until) {
+      if (Math.abs(input.state.position - seek.position) > 1.5) {
+        // Keep the requested seek position while the active player finishes seeking.
+        room.playback = { ...input.state, position: seek.position };
+        room.active = input.device;
+        room.sampledAt = Date.now();
+        relay(user, room.playback);
+        publish(user, room);
+        return;
+      }
+      room.seekTarget = undefined;
+    } else if (seek) {
+      room.seekTarget = undefined;
+    }
     room.active = input.device;
     room.playback = input.state;
     room.sampledAt = Date.now();
@@ -195,12 +219,25 @@ export function control(user: string, session: string, body: unknown) {
     room.playback = room.active === input.device ? input.state : projected(room) ?? input.state;
     room.active = target.id;
     room.sampledAt = Date.now();
+    room.seekTarget = undefined;
     publish(user, room);
     push(target, "command", room.playback);
     return;
   } else {
     const active = room.streams.get(room.active);
     if (!active) throw new HttpError(409, "No player is online.");
+    if ("position" in input.change && typeof input.change.position === "number" && room.playback) {
+      const trackId = "track" in input.change && input.change.track ? input.change.track.id : room.playback.track.id;
+      room.seekTarget = { track: trackId, position: input.change.position, until: Date.now() + 2500 };
+      if (!("track" in input.change && input.change.track) || input.change.track.id === room.playback.track.id) {
+        room.playback = { ...room.playback, position: input.change.position };
+        room.sampledAt = Date.now();
+        for (const stream of room.streams.values()) {
+          if (stream.id !== room.active) push(stream, "progress", { position: input.change.position });
+        }
+        relay(user, { position: input.change.position });
+      }
+    }
     push(active, "command", input.change);
     return;
   }
@@ -398,8 +435,21 @@ export function jam(
   ) {
     if ("station" in change && change.station)
       throw new HttpError(403, "Only the host can start a station.");
-    const host = rooms.get(current.host.id)?.streams.get(current.host.device);
-    if (!host) throw new HttpError(409, "The host is offline.");
+    const hostRoom = rooms.get(current.host.id);
+    const host = hostRoom?.streams.get(current.host.device);
+    if (!host || !hostRoom) throw new HttpError(409, "The host is offline.");
+    if ("position" in change && typeof change.position === "number" && hostRoom.playback) {
+      const trackId = "track" in change && change.track ? change.track.id : hostRoom.playback.track.id;
+      hostRoom.seekTarget = { track: trackId, position: change.position, until: Date.now() + 2500 };
+      if (!("track" in change && change.track) || change.track.id === hostRoom.playback.track.id) {
+        hostRoom.playback = { ...hostRoom.playback, position: change.position };
+        hostRoom.sampledAt = Date.now();
+        for (const stream of hostRoom.streams.values()) {
+          if (stream.id !== hostRoom.active) push(stream, "progress", { position: change.position });
+        }
+        relay(current.host.id, { position: change.position });
+      }
+    }
     push(
       host,
       "command",
