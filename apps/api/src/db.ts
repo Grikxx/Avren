@@ -214,7 +214,7 @@ export const library = z.object({
         id: z.string().regex(/^list-\d{10,16}$/),
         name: z.string().trim().min(1).max(120),
         cover: playlistCover.optional(),
-        kind: z.enum(["ep","podcast","single"]).optional(),
+        kind: z.enum(["album","ep","podcast","single"]).optional(),
         folder: z.string().trim().max(40).optional(),
         pinned: z.boolean().optional(),
         source: z

@@ -427,7 +427,7 @@ export async function deviceAlbumPage(
   });
   if (!tracks.length) return;
   const kind: "single" | "ep" | "album" = tracks.length <= 2 ? "single" : tracks.length <= 6 ? "ep" : "album";
-  return { id, name: title, source: id, kind: kind === "album" ? undefined : kind, tracks };
+  return { id, name: title, source: id, kind, tracks };
 }
 
 export async function devicePlaylistPage(

@@ -800,7 +800,7 @@ api.post("/playlist", limit(12), async (req, res) => {
           };
         });
         const outKind = body.kind === "ep" ? "ep" : tracks.length <= 2 ? "single" : tracks.length <= 6 ? "ep" : "album";
-        return res.json({ id: resolved, name: col.title, source: resolved, ...(outKind === "album" ? {} : { kind: outKind }), tracks });
+        return res.json({ id: resolved, name: col.title, source: resolved, kind: outKind, tracks });
       }
     }
     throw err;

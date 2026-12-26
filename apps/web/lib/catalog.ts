@@ -16,7 +16,7 @@ export type Track = {
   source?: "youtube" | "saavn" | "deezer";
 };
 export type Playlist = {
-  kind?: Exclude<ReleaseKind,"album">;
+  kind?: ReleaseKind;
   cover?: string;
   source?: string;
   pinned?: boolean;

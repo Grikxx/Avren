@@ -344,7 +344,7 @@ function Release() {
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
   const list = release.tracks;
   const isPlaylistPage = page.startsWith("playlist-");
-  const kind: ReleaseKind = album?.kind ?? (page.startsWith("ep-") ? "ep" : page.startsWith("podcast-") ? "podcast" : page.startsWith("single-") ? "single" : "album");
+  const kind: ReleaseKind = page.startsWith("ep-") ? "ep" : page.startsWith("podcast-") ? "podcast" : page.startsWith("single-") ? "single" : album?.kind ?? "album";
   const type = isPlaylistPage ? "Playlist" : releaseLabel[kind];
   const noun = !isPlaylistPage && kind==="ep" ? type : type.toLowerCase();
   const saved = library.playlists.find((p) => p.source === source);
@@ -364,7 +364,7 @@ function Release() {
       await update({
         ...library,
         playlists: [
-          { name: release!.name, source, id, tracks: list, kind: isPlaylistPage || kind==="album" ? undefined : kind },
+          { name: release!.name, source, id, tracks: list, ...(isPlaylistPage ? {} : { kind }) },
           ...library.playlists,
         ],
       })
