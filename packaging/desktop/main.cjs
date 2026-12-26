@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell, Menu, powerMonitor, powerSaveBlocker } = require("electron");
+const { app, BrowserWindow, session, shell, Menu, powerMonitor, powerSaveBlocker, globalShortcut } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 // Chromium only sees the on-device player. Only the API bridge below uses
@@ -42,6 +42,10 @@ const policy =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: " +
   art.map((name) => "https://" + name).join(" ") +
   "; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+// Keep audio and headset resume reliable when minimized or unfocused (parity with Android PlaybackService).
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
 app.whenReady().then(async () => {
   const player = session.defaultSession;
   await player.clearStorageData({
@@ -210,11 +214,30 @@ app.whenReady().then(async () => {
     if (!web.isDestroyed())
       void web.executeJavaScript("window.dispatchEvent(new Event('avren-resume'))").catch(() => {});
   }
+  // Register global headset / keyboard media keys (debounced) so Play/Pause always toggles cleanly.
+  let lastMediaToggle = 0;
+  const dispatchTransport = (action) => {
+    if (web.isDestroyed()) return;
+    if (action === "toggle") {
+      const now = Date.now();
+      if (now - lastMediaToggle < 250) return;
+      lastMediaToggle = now;
+    }
+    void web.executeJavaScript(
+      `window.dispatchEvent(new CustomEvent('avren-transport',{detail:{action:${JSON.stringify(action)}}}))`,
+    ).catch(() => {});
+  };
+  try {
+    globalShortcut.register("MediaPlayPause", () => dispatchTransport("toggle"));
+    globalShortcut.register("MediaNextTrack", () => dispatchTransport("next"));
+    globalShortcut.register("MediaPreviousTrack", () => dispatchTransport("previous"));
+  } catch { /* ignore if OS denies global shortcut */ }
   powerMonitor.on("resume", resume);
   powerMonitor.on("unlock-screen", resume);
   win.on("restore", resume);
   win.on("closed", () => {
     releasePower();
+    try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
     powerMonitor.off("resume", resume);
     powerMonitor.off("unlock-screen", resume);
   });
@@ -244,5 +267,8 @@ app.whenReady().then(async () => {
     ]),
   );
   await win.loadURL(local + "/");
+});
+app.on("will-quit", () => {
+  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
 });
 app.on("window-all-closed", () => app.quit());

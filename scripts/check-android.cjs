@@ -162,6 +162,10 @@ async function run() {
       await page.evaluate(action=>window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action}})), action);
       await button(action==="pause"?"Play":"Pause").waitFor();
     }
+    for (const expected of ["Play","Pause","Play","Pause"]) {
+      await page.evaluate(()=>window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action:"toggle"}})));
+      await button(expected).waitFor();
+    }
     await swipe(120,y,0,-138);
     const full=page.locator(".phone-full");
     await full.waitFor();

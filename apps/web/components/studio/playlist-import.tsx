@@ -306,14 +306,25 @@ export function PlaylistImport() {
   const duplicates = repeated;
   async function save() {
     if (!preview || (!tracks.length && !unmatched.length)) return;
+    const cleanTracks = tracks.map((t) => ({
+      ...t,
+      title: t.title.trim().slice(0, 300),
+      artist: t.artist.trim().slice(0, 300),
+      ...(t.album ? { album: t.album.slice(0, 300) } : {}),
+    }));
+    const cleanUnmatched = unmatched.map((u) => ({
+      ...u,
+      title: u.title.trim().slice(0, 300),
+      artist: u.artist.trim().slice(0, 300),
+    }));
     const p = {
       ...existing,
       id: existing?.id ?? "list-" + Date.now(),
-      name: preview.name.trim(),
+      name: preview.name.trim().slice(0, 120),
       source: preview.source || undefined,
       kind: preview.kind ?? existing?.kind,
-      tracks,
-      unmatched: unmatched.length ? unmatched : undefined,
+      tracks: cleanTracks,
+      unmatched: cleanUnmatched.length ? cleanUnmatched : undefined,
     };
     if (!p.name) return fail("Enter a playlist name.");
     if (

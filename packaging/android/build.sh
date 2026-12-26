@@ -25,7 +25,7 @@ final class Hosts {
   static final String WEB = ${JSON.stringify(web)};
 }`);
 JS
-javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java PlayerHost.java PlaybackService.java DeviceAudio.java SpotifyLocal.java MetaProxy.java "$work/Hosts.java"
+javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java PlayerHost.java PlaybackService.java DeviceAudio.java NativePlayer.java SpotifyLocal.java MetaProxy.java "$work/Hosts.java"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$android" --output "$work/dex" "$work/classes.jar"
 # aapt skips asset directories beginning with an underscore, including _next.

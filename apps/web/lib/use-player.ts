@@ -379,7 +379,7 @@ export function usePlayer({
     type: "start" | "invite" | "join" | "leave" | "decline",
     username?: string,
   ) {
-    if (type === "join") void player().context.resume();
+    if (type === "join") player().resumeContext();
     // A restored queue is local until its first playback command.
     if (type === "start" && !room.current.active && current.current.track.id)
       execute({ playing: true });
@@ -395,7 +395,9 @@ export function usePlayer({
         if (localId.current !== body.device) return;
         if (e instanceof ApiError && e.status === 409 && e.message.startsWith("Reconnect"))
           window.dispatchEvent(new Event("avren-sync"));
-        notify(message(e));
+        const p = payload as { type?: string };
+        const quietBg = path === "control" && (p.type === "progress" || p.type === "report") && !together.current.session && room.current.devices.length < 2;
+        if (!quietBg) notify(message(e));
       }
     });
   }
@@ -617,7 +619,7 @@ export function usePlayer({
     const controller = new AbortController();
     mixing.current = controller;
     setMixPending(request.mode === "station" ? request.artist.name : request.mode);
-    if (!isRemote()) void player().context.resume();
+    if (!isRemote()) player().resumeContext();
     try {
       const songs = await buildMix(request, library, candidates,
         AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
@@ -860,8 +862,11 @@ export function usePlayer({
   }
 
   useEffect(() => {
-    if (!nativeSession()) return;
+    const hasNative = nativeSession();
+    const hasLocal = typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/");
+    if (!hasNative && !hasLocal) return;
     const sendState = () => {
+      if (!hasNative) return;
       lastSession.current = performance.now();
       publishSession(ready && !remote ? current.current : null);
     };
@@ -872,16 +877,23 @@ export function usePlayer({
       const commands = callbacks.current;
       if (action === "next") commands.step(1);
       else if (action === "previous") commands.step(-1);
-      else if (action === "play" || action === "pause")
+      else if (action === "toggle") {
+        setProblem("");
+        commands.apply({ playing: !current.current.playing });
+      } else if (action === "play" || action === "pause") {
+        if (action === "play") setProblem("");
         commands.apply({ playing: action === "play" });
-      else if (action === "seek" && Number.isFinite(position))
+      } else if (action === "duck" && Number.isFinite(position)) {
+        engine.current?.setDuck(position);
+      } else if (action === "seek" && Number.isFinite(position)) {
         commands.apply({ position: Math.min(current.current.track.duration, Math.max(0, position)) });
+      }
     };
     window.addEventListener("avren-transport", control);
-    window.addEventListener("focus", sendState);
+    if (hasNative) window.addEventListener("focus", sendState);
     return () => {
       window.removeEventListener("avren-transport", control);
-      window.removeEventListener("focus", sendState);
+      if (hasNative) window.removeEventListener("focus", sendState);
     };
   }, [ready, remote, state]);
   useEffect(() => {
@@ -1178,9 +1190,8 @@ export function usePlayer({
       },
       () => {
         const active = engine.current;
-        if (!isRemote() && current.current.playing && active &&
-            active.context.state !== "running")
-          void active.context.resume().catch(() => {});
+        if (!isRemote() && current.current.playing && active)
+          active.resumeContext();
       });
     return () => {
       stop();

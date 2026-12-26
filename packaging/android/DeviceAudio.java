@@ -28,6 +28,7 @@ final class DeviceAudio {
   private final Context app;
   private final File bin, runtime;
   private final ExecutorService pool = Executors.newFixedThreadPool(4);
+  private final ExecutorService warmPool = Executors.newFixedThreadPool(2);
   private final LinkedHashMap<String, Lookup> pending = new LinkedHashMap<>();
   private final LinkedHashMap<String, List<Source>> cache = new LinkedHashMap<>();
   private static final String[] PIPED_INSTANCES = {
@@ -58,6 +59,7 @@ final class DeviceAudio {
       for (Lookup job : pending.values()) job.cancel();
       pending.clear();
       pool.shutdownNow();
+      warmPool.shutdownNow();
     }
   }
 
@@ -104,7 +106,7 @@ final class DeviceAudio {
     ready.createNewFile();
   }
 
-  private static class Source {
+  static class Source {
     final URL url;
     final String ext;
     final String provider;
@@ -136,7 +138,11 @@ final class DeviceAudio {
   }
 
   private static String cleanText(String value) {
-    String s = decodeHtml(value).toLowerCase(Locale.ROOT);
+    String s = decodeHtml(value)
+      .replace('\u2019', '\'').replace('\u2018', '\'').replace('\u02BC', '\'')
+      .replace('\u201C', '"').replace('\u201D', '"')
+      .replace('\u2013', '-').replace('\u2014', '-')
+      .toLowerCase(Locale.ROOT);
     s = s.replaceAll("\\s*[\\[(]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|audio|lyrics?|visualizer|hd|4k|hq|mv|full\\s+song|from\\s+[^)\\]]*)\\s*[\\])]", " ");
     s = s.replaceAll("\\s*(?:feat\\.?|ft\\.?|featuring)\\s+.*$", " ");
     s = s.replaceAll("\\s*-\\s*(?:topic|vevo)\\s*$", " ");
@@ -392,9 +398,12 @@ final class DeviceAudio {
 
   private final class Lookup {
     volatile Process process;
+    final boolean warm;
     final Future<List<Source>> result;
-    Lookup(String id, String title, String artist, int duration, boolean allowSaavn, boolean allowAudius, boolean allowPiped) {
-      result = pool.submit(() -> {
+    Lookup(String id, String title, String artist, int duration, boolean allowSaavn, boolean allowAudius, boolean allowPiped, boolean isWarm) {
+      warm = isWarm;
+      ExecutorService targetPool = isWarm ? warmPool : pool;
+      result = targetPool.submit(() -> {
         if (allowSaavn) {
           List<Source> saavn = resolveSaavn(title, artist, duration);
           if (saavn != null && !saavn.isEmpty()) return saavn;
@@ -407,7 +416,7 @@ final class DeviceAudio {
           List<Source> piped = resolvePiped(id);
           if (piped != null && !piped.isEmpty()) return piped;
         }
-        return resolveYtDlp(id, this);
+        return resolveYtDlp(id, title, artist, this);
       });
     }
     void cancel() {
@@ -417,7 +426,16 @@ final class DeviceAudio {
     }
   }
 
-  private List<Source> resolveYtDlp(String id, Lookup job) throws Exception {
+  private List<Source> resolveYtDlp(String id, String title, String artist, Lookup job) throws Exception {
+    boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_") || id.startsWith("lc_") || id.startsWith("ar_");
+    String target;
+    if (synthetic) {
+      String q = (cleanText(title) + " " + leadArtist(artist)).trim();
+      if (q.isEmpty()) throw new IOException("No metadata for synthetic track");
+      target = "ytsearch1:" + q;
+    } else {
+      target = "https://www.youtube.com/watch?v=" + id;
+    }
     prepare();
     if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
     ProcessBuilder command = new ProcessBuilder(
@@ -427,7 +445,7 @@ final class DeviceAudio {
       "--no-remote-components", "--no-warnings", "--no-playlist", "--skip-download",
       "--socket-timeout", "6", "--extractor-retries", "1", "--format", "bestaudio",
       "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j", "--",
-      "https://www.youtube.com/watch?v=" + id);
+      target);
     String home = new File(runtime, "usr").getAbsolutePath();
     Map<String, String> env = command.environment();
     env.put("LD_LIBRARY_PATH", home + "/lib");
@@ -487,12 +505,17 @@ final class DeviceAudio {
       }
       job = pending.get(key);
       if (job == null) {
-        if (warm && pending.size() >= 4) throw new IOException("Busy");
-        if (pending.size() >= 4) {
-          String oldest = pending.keySet().iterator().next();
-          pending.remove(oldest).cancel();
+        if (warm && pending.size() >= 3) throw new IOException("Busy");
+        if (pending.size() >= 6) {
+          // Only evict a background warm preload — never cancel the active song's lookup!
+          String victim = null;
+          for (Map.Entry<String, Lookup> entry : pending.entrySet()) {
+            if (entry.getValue().warm) { victim = entry.getKey(); break; }
+          }
+          if (victim != null) pending.remove(victim).cancel();
+          else throw new IOException("Busy");
         }
-        job = new Lookup(id, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+        job = new Lookup(id, title, artist, duration, allowSaavn, allowAudius, allowPiped, warm);
         pending.put(key, job);
       }
     }
@@ -532,6 +555,53 @@ final class DeviceAudio {
       Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
   }
 
+  List<Source> resolveForNative(String id, String format, String title, String artist, int duration, String encParam, String skip, boolean refresh) throws Exception {
+    boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_") || id.startsWith("lc_") || id.startsWith("ar_");
+    boolean allowSaavn = !"webm".equals(format)
+      && (skip == null || !skip.contains("saavn"))
+      && title != null && !title.isEmpty()
+      && artist != null && !artist.isEmpty();
+    boolean allowAudius = !"webm".equals(format)
+      && (skip == null || !skip.contains("audius"))
+      && title != null && !title.isEmpty();
+    boolean allowPiped = !synthetic && (skip == null || !skip.contains("piped"));
+    List<Source> out = new ArrayList<>();
+    if (!refresh && encParam != null && encParam.matches("[A-Za-z0-9+/=]{16,512}")
+        && !"webm".equals(format) && (skip == null || !skip.contains("saavn"))) {
+      List<Source> direct = buildSaavnFromEnc(encParam);
+      if (direct != null && !direct.isEmpty()) out.addAll(orderedCandidates(direct, format));
+    }
+    if (out.isEmpty()) {
+      List<Source> resolved = sources(id, false, refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+      out.addAll(orderedCandidates(resolved, format));
+    }
+    return out;
+  }
+
+  private static List<Source> orderedCandidates(List<Source> list, String format) throws IOException {
+    Source primary = choose(list, format);
+    if ("webm".equals(format) || "m4a".equals(format)) return Collections.singletonList(primary);
+    List<Source> ordered = new ArrayList<>();
+    ordered.add(primary);
+    for (int i = list.size() - 1; i >= 0; i--) {
+      Source s = list.get(i);
+      if (s != primary) ordered.add(s);
+    }
+    return ordered;
+  }
+
+  private WebResourceResponse streamAny(List<Source> list, String format, String range) throws IOException {
+    IOException last = null;
+    for (Source candidate : orderedCandidates(list, format)) {
+      try {
+        return stream(candidate, range);
+      } catch (IOException e) {
+        last = e;
+      }
+    }
+    throw last != null ? last : new IOException("No playable stream");
+  }
+
   WebResourceResponse serve(WebResourceRequest request) {
     Uri uri = request.getUrl();
     String id = uri.getLastPathSegment();
@@ -563,15 +633,38 @@ final class DeviceAudio {
       // L3 Zero-Lookup Direct Decrypt: if Search/Recs/Import passed encrypted_media_url,
       // decrypt locally in <1ms and hit aac.saavncdn.com with ZERO search API call!
       String encParam = uri.getQueryParameter("enc");
-      List<Source> list = null;
-      if (encParam != null && encParam.matches("[A-Za-z0-9+/=]{16,512}")
+      boolean isQuality = uri.getPath().startsWith("/__avren/quality/");
+      boolean isWarm = "1".equals(uri.getQueryParameter("warm"));
+      String range = null;
+      if (!isQuality) {
+        for (Map.Entry<String, String> h : request.getRequestHeaders().entrySet())
+          if ("range".equalsIgnoreCase(h.getKey())) range = h.getValue();
+        if (range != null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}")) return json(416, "{}");
+      }
+
+      List<Source> directList = null;
+      if (!refresh && encParam != null && encParam.matches("[A-Za-z0-9+/=]{16,512}")
           && !"webm".equals(format) && (skip == null || !skip.contains("saavn"))) {
-        list = buildSaavnFromEnc(encParam);
+        directList = buildSaavnFromEnc(encParam);
       }
-      if (list == null || list.isEmpty()) {
-        list = sources(id, "1".equals(uri.getQueryParameter("warm")), refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+      if (directList != null && !directList.isEmpty()) {
+        if (isQuality) {
+          JSONObject rates = new JSONObject();
+          for (String key : new String[]{"saver", "normal", "high", "best"}) {
+            Source item = choose(directList, key);
+            rates.put(key, new JSONObject().put("ext", item.ext).put("rate", item.rate));
+          }
+          return json(200, new JSONObject().put("flac", false).put("source", directList.get(0).provider).put("rates", rates).toString());
+        }
+        try {
+          return streamAny(directList, format, range);
+        } catch (IOException ignored) {
+          // Fall through cleanly to full multi-provider lookup if direct enc URL failed!
+        }
       }
-      if (uri.getPath().startsWith("/__avren/quality/")) {
+
+      List<Source> list = sources(id, isWarm, refresh, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+      if (isQuality) {
         JSONObject rates = new JSONObject();
         for (String key : new String[]{"saver", "normal", "high", "best"}) {
           Source item = choose(list, key);
@@ -579,15 +672,14 @@ final class DeviceAudio {
         }
         return json(200, new JSONObject().put("flac", false).put("source", list.get(0).provider).put("rates", rates).toString());
       }
-      Source item = choose(list, format);
-      String range = null;
-      for (Map.Entry<String, String> h : request.getRequestHeaders().entrySet())
-        if ("range".equalsIgnoreCase(h.getKey())) range = h.getValue();
-      if (range != null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}")) return json(416, "{}");
       try {
-        return stream(item, range);
+        return streamAny(list, format, range);
       } catch (IOException e) {
         synchronized(cache) { cache.remove(id + "|" + (allowSaavn ? "s" : "") + (allowAudius ? "a" : "") + (allowPiped ? "p" : "y"), list); }
+        if (!refresh && !isWarm) {
+          List<Source> fresh = sources(id, false, true, title, artist, duration, allowSaavn, allowAudius, allowPiped);
+          return streamAny(fresh, format, range);
+        }
         throw e;
       }
     } catch (Exception e) {

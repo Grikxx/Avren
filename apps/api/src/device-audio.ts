@@ -62,7 +62,7 @@ function mediaURL(value: string) {
   return url;
 }
 
-async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): Promise<Source[]> {
+async function resolveYtDlp(binary: string, target: string, signal?: AbortSignal): Promise<Source[]> {
   if (pending >= 4)
     throw new HttpError(503, "Audio is busy. Try again shortly.");
   pending++;
@@ -86,7 +86,7 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         "--print",
         "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
         "--",
-        "https://www.youtube.com/watch?v=" + id,
+        target,
       ],
       {
         encoding: "utf8",
@@ -197,12 +197,19 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
     });
   }
 
-  if (!synthetic && !skip.has("youtube")) {
-    contenders.push({
-      stage: "youtube",
-      delayMs: last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : 550,
-      run: async (sig) => resolveYtDlp(binary, id, sig).catch(() => undefined),
-    });
+  if (!skip.has("youtube")) {
+    const ytTarget = !synthetic
+      ? "https://www.youtube.com/watch?v=" + id
+      : hasMeta
+        ? "ytsearch1:" + `${hint!.title} ${hint!.artist}`.replace(/[\u2018\u2019\u02BC]/g, "'").slice(0, 120)
+        : undefined;
+    if (ytTarget) {
+      contenders.push({
+        stage: "youtube",
+        delayMs: last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : synthetic ? 900 : 550,
+        run: async (sig) => resolveYtDlp(binary, ytTarget, sig).catch(() => undefined),
+      });
+    }
   }
 
   if (!wantStrictExt && query && !skip.has("archive")) {
@@ -354,29 +361,39 @@ export async function deviceAudio(
     throw new HttpError(400, "Unknown streaming quality.");
   return withAudioRetry(async () => {
     const key = cacheKey(id, format, hint);
-    const source = audioSources(binary, id, format, hint, refresh);
-    const chosen = selectSource(await source, format);
+    const sourcePromise = audioSources(binary, id, format, hint, refresh);
+    const list = await sourcePromise;
+    const primary = selectSource(list, format);
+    const candidates =
+      format === "webm" || format === "m4a"
+        ? [primary]
+        : [primary, ...[...list].sort((a, b) => b.rate - a.rate).filter((s) => s !== primary)];
     signal.throwIfAborted();
-    try {
-      const res = await openAudio(chosen.url, method, range, signal);
-      const headers = new Headers({
-        "Cache-Control": "private, no-store",
-        "X-Avren-Kbps": String(chosen.rate),
-        "X-Avren-Source": chosen.source ?? "youtube",
-      });
-      for (const key of [
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-      ]) {
-        const value = res.headers.get(key);
-        if (value) headers.set(key, value);
+    let lastError: unknown;
+    for (const chosen of candidates) {
+      try {
+        const res = await openAudio(chosen.url, method, range, signal);
+        const headers = new Headers({
+          "Cache-Control": "private, no-store",
+          "X-Avren-Kbps": String(chosen.rate),
+          "X-Avren-Source": chosen.source ?? "youtube",
+        });
+        for (const h of [
+          "content-type",
+          "content-length",
+          "content-range",
+          "accept-ranges",
+        ]) {
+          const value = res.headers.get(h);
+          if (value) headers.set(h, value);
+        }
+        return new Response(res.body, { status: res.status, headers });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        lastError = error;
       }
-      return new Response(res.body, { status: res.status, headers });
-    } catch (error) {
-      if (!signal.aborted && urls.get(key)?.sources === source) urls.delete(key);
-      throw error;
     }
+    if (!signal.aborted && urls.get(key)?.sources === sourcePromise) urls.delete(key);
+    throw lastError instanceof Error ? lastError : new HttpError(502, "This stream is no longer available.");
   }, signal);
 }
