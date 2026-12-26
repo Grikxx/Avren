@@ -59,7 +59,7 @@ async function run() {
     viewport:{width:390,height:815},isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile AvrenLocal/2 AvrenPlayback/1",
   });
-  const log = [], problems = [], edits = [];
+  const log = [], problems = [], edits = [], lyricLookups = [];
   const button = (name) => page.getByRole("button",{name,exact:true});
   const mini = page.locator(".phone-mini");
   const shot = async name => {
@@ -81,6 +81,10 @@ async function run() {
   page.setDefaultTimeout(6500);
   page.on("pageerror",e => problems.push(String(e)));
   await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      document.documentElement.style.setProperty("--sat","32px");
+      document.documentElement.style.setProperty("--sab","24px");
+    });
     window.decks = [];
     window.Audio = class extends Audio { constructor(){super();window.decks.push(this);} };
   });
@@ -116,7 +120,14 @@ async function run() {
   await page.route("**/__avren/**", r => {
     const url = new URL(r.request().url());
     log.push(url.pathname);
-    if (url.pathname==="/__avren/session") return r.fulfill({body:""});
+    if (["/__avren/session","/__avren/bars"].includes(url.pathname)) return r.fulfill({body:""});
+    if (url.pathname==="/__avren/meta/lyrics") {
+      const trackName=url.searchParams.get("track_name");
+      lyricLookups.push(trackName);
+      if (trackName !== "Borderline") return r.fulfill({status:503,json:{}});
+      return r.fulfill({json:[{id:1,trackName,artistName:"Tame Impala",duration:180,
+        syncedLyrics:"[00:00.00] Preloaded line\n[00:06.00] Second line"}]});
+    }
     if (url.pathname.includes("/quality/")) return r.fulfill({json:{rates:{},flac:false}});
     const start = Number(r.request().headers().range?.match(/bytes=(\d+)/)?.[1]||0);
     return r.fulfill({status:206,contentType:"audio/wav",
@@ -127,6 +138,9 @@ async function run() {
     await page.goto("http://127.0.0.1:"+server.address().port);
     await button("Play Borderline").first().waitFor();
     assert.equal(await page.locator(".back-forward,.side,.tabs,.phone-mini").count(),0);
+    assert(await page.locator(".phone-tabs").evaluate(el =>
+      el.getBoundingClientRect().bottom === innerHeight &&
+      el.querySelector("button").getBoundingClientRect().bottom <= innerHeight - 24));
     await shot("home");
     // Cross the snap midpoint even when the host delivers a slow swipe.
     await swipe(292,155,-225,3);
@@ -156,6 +170,9 @@ async function run() {
       return keys;
     },owner);
     assert.deepEqual(cached,songs.slice(0,4).map(t=>t.id));
+    await page.waitForFunction(owner=>localStorage.getItem("avren-lyric-cache-"+owner)?.includes("Preloaded line"),owner);
+    assert.deepEqual(lyricLookups,["Borderline"]);
+    assert(!log.includes("lyrics"));
     assert(log.includes("/__avren/session"));
     const loaded = log.filter(s=>s.includes("/audio/")).length;
     assert(log.includes("/__avren/audio/"+songs[1].id) && log.includes("/__avren/audio/"+songs[2].id));
@@ -185,6 +202,8 @@ async function run() {
     await button("Previous").tap();
     await visible("Espresso");
     await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime>1.2));
+    assert(lyricLookups.includes("Espresso"));
+    assert(!log.includes("lyrics"),"A background miss must not fall back to the API");
     // A dropped stream while temporarily offline resumes on reconnect.
     await page.evaluate(()=>Object.defineProperty(navigator,"onLine",{configurable:true,value:false}));
     const beforeDisconnect = await breakStream();
@@ -220,8 +239,9 @@ async function run() {
     await swipe(88,246,177,1);
     await full.getByRole("heading",{name:"Borderline"}).waitFor();
     await button("Lyrics").tap();
-    await page.getByText("First line").waitFor();
-    assert.equal(log.filter(s=>s==="lyrics").length,1);
+    await page.getByText("Preloaded line").waitFor();
+    assert.equal(log.filter(s=>s==="lyrics").length,0);
+    assert.equal(lyricLookups.filter(t=>t==="Borderline").length,1);
     await shot("lyrics");
     async function back() {
       assert(await page.evaluate(()=>!window.dispatchEvent(new Event("avren-back",{cancelable:true}))));
@@ -266,6 +286,11 @@ async function run() {
     await page.locator(".phone-tabs").getByRole("button", {name:"Stats"}).tap();
     await page.getByRole("heading",{name:"Listening stats"}).waitFor();
     await shot("stats");
+    const recap=page.getByRole("dialog",{name:"Listening recap"});
+    await button("Listening recap").tap();
+    await recap.getByText("No plays in this period").waitFor();
+    await back();
+    await recap.waitFor({state:"hidden"});
     assert.equal(await page.locator(".phone-tabs").getByText("Search").count(),0);
     const beforeSearch=page.url();
     await button("Search").tap();
@@ -284,6 +309,22 @@ async function run() {
     for(const [width,height] of [[320,601],[360,738],[780,350]]) {
       await page.setViewportSize({width,height});
       await button("Home").tap();
+      const overlaps = await mini.evaluate(el=>{
+        const app = el.closest(".android"), original = app.className;
+        const bar = el.querySelector(".mini-progress");
+        const bottom = selector => el.querySelector(selector).getBoundingClientRect().bottom;
+        const bad = [];
+        for (const player of ["classic","floating","compact","studio"])
+          for (const seek of ["line","wave","bold","bars","dots"]) {
+            app.className = original.replace(/player-\w+/,"player-"+player).replace(/seek-\w+/,"seek-"+seek);
+            const controls = Math.max(bottom(".mini-open img"),bottom(".mini-toggle"),bottom(".mini-open span"));
+            if (controls > bar.getBoundingClientRect().top ||
+                bottom(".mini-track") > el.getBoundingClientRect().bottom) bad.push([player,seek]);
+          }
+        app.className = original;
+        return bad;
+      });
+      assert.deepEqual(overlaps,[], "Mini-player seek area is separate from controls at "+width+"px");
       await shot("home"+width);
       assert(await page.locator("main").evaluate(e=>e.scrollWidth===e.clientWidth));
       await button("Now playing").tap();
@@ -292,7 +333,7 @@ async function run() {
       await page.waitForFunction(()=>!document.querySelector(".phone-full")?.getAnimations().length);
       assert(await full.evaluate(el=>[".phone-jacket",".phone-actions",".phone-disc"].every(selector=>{
         const r = el.querySelector(selector).getBoundingClientRect();
-        return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+        return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=32 && r.bottom<=innerHeight-24;
       })), "Player within viewport at "+width+"px");
       await back();
       await full.waitFor({state:"hidden"});
@@ -301,8 +342,14 @@ async function run() {
     await button("Settings").tap();
     const dialog = page.locator("dialog[open]:not(.app-dialog)");
     const option = (name) => dialog.getByRole("button",{name,exact:true});
+    const shuffle = dialog.getByRole("group",{name:"Shuffle style"});
+    assert(await shuffle.getByRole("radio",{name:"Fewer repeats"}).isChecked());
+    await shot("shuffle");
+    await shuffle.getByRole("radio",{name:"Standard"}).tap();
+    assert.equal(await page.evaluate(()=>localStorage.getItem("avren-shuffle")),"standard");
     await dialog.locator(".customize-link").tap();
     await shot("appearance");
+    assert(await dialog.locator(".designer>header").evaluate(el=>el.getBoundingClientRect().top>=32));
     await option("Iris").tap();
     await option("Player").tap();
     await option("Floating").tap();
@@ -332,12 +379,18 @@ async function run() {
     assert.equal(await mini.evaluate(el=>getComputedStyle(el).borderRadius),"30px");
     assert.equal(await mini.evaluate(el=>getComputedStyle(el).getPropertyValue("--accent").trim()),"#4be3ba");
     assert.equal(await page.locator(".phone-tabs button").first().evaluate(el=>getComputedStyle(el).fontSize),"0px");
+    await shot("wave-mini");
+    // Tap the settled midpoint, after the arrival animation has finished scaling.
+    await mini.getByRole("slider",{name:"Mini player seek"}).tap();
+    await page.waitForFunction(()=>document.querySelector(".mini-progress").getAttribute("aria-valuenow")==="90");
     await button("Now playing").tap();
     await full.locator(".phone-wave").waitFor();
     await shot("custom-player");
     await back();
     await full.waitFor({state:"hidden"});
     await button("Settings").tap();
+    assert(await shuffle.getByRole("radio",{name:"Standard"}).isChecked());
+    await shuffle.getByRole("radio",{name:"Fewer repeats"}).tap();
     await dialog.locator(".customize-link").tap();
     await option("Reset layout & style").tap();
     await back();
@@ -346,16 +399,26 @@ async function run() {
     assert(edits.length>=2 && edits[0].listenEdit.entry.at===edits[1].listenEdit.entry.at);
     assert(edits.every(data=>!data.history && !data.listens && !data.playlists));
     const origin = { id:"list-1234567890123", name:"Test shelf", kind:"playlist" };
+    library.history=songs.slice(0,2);
     library.playlists=[{...origin,tracks:songs}];
-    library.listens=[0,1,0].map((i,n)=>({...songs[i],at:Date.now()-n*120000,origin}));
+    library.listens=[0,1,0].map((i,n)=>({...songs[i],at:Date.now()-n*120000,seconds:120,origin}));
+    await page.evaluate(()=>localStorage.setItem("avren-appearance",JSON.stringify({likeshelf:"Show"})));
     await page.reload();
     await button("Home").tap();
     const recent=page.locator(".home-recent");
     assert.equal(await recent.getByText("Test shelf").count(),1);
     assert.equal(await recent.getByText("Borderline").count(),0);
+    const gaps = await page.locator(".phone-home").evaluate(home => {
+      const sections = [...home.querySelectorAll(".home-sections > section")];
+      return sections.map((section,i)=>section.getBoundingClientRect().top -
+        (sections[i-1] || home.querySelector(".phone-quick")).getBoundingClientRect().bottom);
+    });
+    assert(gaps.length===3 && gaps[0]>=16 && new Set(gaps).size===1, "Even home section gaps: "+gaps);
+    await page.locator("main").evaluate(el=>el.scrollTo(0,el.querySelector(".phone-quick").offsetTop));
+    await shot("shelves");
     await button("History").tap();
     const group=page.locator(".history-toggle");
-    await group.tap();
+    await group.getByText("2 songs · 3 plays").waitFor();
     await shot("history");
     assert.deepEqual(await page.locator(".play-history .song-hit").allTextContents(),
       ["Borderline","Espresso","Borderline"]);
@@ -364,6 +427,36 @@ async function run() {
     assert.equal(await page.locator(".play-history .played-at").count(),0);
     await button("Timeline").tap();
     assert.equal(await page.locator(".play-history .played-at").count(),3);
+    await page.locator(".phone-tabs").getByRole("button",{name:"Stats"}).tap();
+    await button("Listening recap").tap();
+    await recap.getByText("6m 0s").waitFor();
+    await page.waitForFunction(()=>!document.querySelector("dialog.listening-recap")?.getAnimations().length);
+    await shot("recap");
+    assert(await recap.evaluate(el => el.querySelector("header").getBoundingClientRect().top >= 32 &&
+      el.querySelector("footer").getBoundingClientRect().bottom <= innerHeight - 24));
+    await swipe(280,350,-170,0);
+    await recap.getByRole("heading",{name:"Borderline"}).waitFor();
+    await shot("recap-song");
+    const advance=recap.getByRole("button",{name:"Next",exact:true});
+    await advance.tap();
+    await recap.getByRole("heading",{name:"Tame Impala"}).waitFor();
+    await shot("recap-artist");
+    await advance.tap();
+    await recap.getByText("Your busiest hour").waitFor();
+    assert.equal(await recap.locator(".recap-hours i").count(),24);
+    await shot("recap-hour");
+    await advance.tap();
+    assert.deepEqual(await recap.locator("li b").allTextContents(),["Borderline","Espresso"]);
+    await shot("recap-list");
+    await page.setViewportSize({width:320,height:601});
+    assert(await recap.evaluate(el=> el.scrollWidth===el.clientWidth &&
+      el.querySelector("footer").getBoundingClientRect().bottom <= innerHeight-24 &&
+      el.querySelector(".recap-next").getBoundingClientRect().right <= innerWidth));
+    await button("Play top songs").tap();
+    await recap.waitFor({state:"hidden"});
+    await page.setViewportSize({width:390,height:815});
+    await visible("Borderline");
+    await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime > 0.1));
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.reload();
     await page.locator(".android.still .phone-tabs").waitFor();

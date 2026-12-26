@@ -8,6 +8,7 @@ import { getFastPath, rememberFastPath } from "./mesh-router";
 import { isHealthy, recordFailure, recordSuccess } from "./provider-health";
 import { syntheticId, type SearchRow } from "./search-mesh";
 import { HttpError } from "./http-error";
+import { artistSongs, ownsRelease } from "./artist-catalog";
 
 export type ArtistAlbum = {
   id: string;
@@ -83,20 +84,6 @@ function safeArt(url?: string): string {
   )
     return url;
   return "/art/records.jpg";
-}
-
-function dedupTracks(tracks: SearchRow[], limit = 30): SearchRow[] {
-  const seen = new Set<string>();
-  const out: SearchRow[] = [];
-  for (const t of tracks) {
-    const key = cleanText(t.title) + "|" + cleanText(t.artist);
-    if (!key || seen.has(key) || seen.has(t.id)) continue;
-    seen.add(key);
-    seen.add(t.id);
-    out.push(t);
-    if (out.length >= limit) break;
-  }
-  return out;
 }
 
 function dedupAlbums(albums: ArtistAlbum[], limit = 24): ArtistAlbum[] {
@@ -257,9 +244,14 @@ async function fetchDeezerArtist(
       ];
     });
 
-    const albumData = (albumsRes as { data?: { id?: number; title?: string; cover_big?: string; release_date?: string; record_type?: string }[] } | null)?.data ?? [];
+    type Album = { id?: number; title?: string; cover_big?: string; release_date?: string;
+      record_type?: string; artist?: { id?: number; name?: string }; role?: string;
+      contributors?: { id?: number; name?: string; role?: string }[] };
+    const albumData = (albumsRes as { data?: Album[] } | null)?.data ?? [];
     const albums: ArtistAlbum[] = albumData.flatMap((a) => {
-      if (!a?.id || !a?.title) return [];
+      if (!a?.id || !a?.title || a.record_type === "compile" || (a.role && !/^main$/i.test(a.role))) return [];
+      const owner = a.artist ?? a.contributors?.find(c => !c.role || /^main$/i.test(c.role));
+      if (owner && !ownsRelease(dzId!, resolvedName, owner)) return [];
       const rt = a.record_type === "ep" ? "ep" : a.record_type === "single" ? "single" : "album";
       return [
         {
@@ -455,7 +447,7 @@ export async function artistMesh(
       // Prefer verified JioSaavn portrait over Deezer so empty/colliding Deezer photos never leak.
       coverUrl: yt?.coverUrl || saavn?.coverUrl || deezer?.coverUrl,
       description: yt?.description || saavn?.description,
-      tracks: dedupTracks(mergedTracks, 30),
+      tracks: artistSongs(mergedTracks).slice(0, 30),
       albums,
       relatedArtists: deezer?.relatedArtists ?? [],
       sources,

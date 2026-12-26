@@ -252,6 +252,7 @@ export const playlistEdit = z.discriminatedUnion("type", [
   z.object({ type: z.literal("remove"), id: playlistItem.shape.id }),
 ]);
 export const playback = z.object({
+  origin: library.shape.listens.unwrap().element.shape.origin.nullable(),
   station: z.object({ name: z.string().trim().min(1).max(120), id: channelId.optional() }).nullable().optional(),
   mix: z.enum(["artist", "style"]).nullable().optional(),
   trail: z.object({ past: z.array(videoId), future: z.array(videoId) }).optional(),

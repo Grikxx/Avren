@@ -6,6 +6,10 @@ export function nativeSession() {
   return navigator.userAgent.includes("AvrenPlayback/");
 }
 
+export function setBarIcons(lightBackground: boolean) {
+  void fetch("/__avren/bars?light=" + Number(lightBackground), { cache: "no-store" }).catch(() => {});
+}
+
 // Intercepted in the APK before network dispatch. No native JavaScript object
 // is exposed to the page, and track metadata stays out of URLs and server logs.
 export function publishSession(state: Playback | null) {

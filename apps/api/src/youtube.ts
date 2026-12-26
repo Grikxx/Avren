@@ -2,6 +2,7 @@ import { z } from "zod";
 import { artworkUrl, HttpError, videoId } from "./db";
 import { matchesCandidate, searchSaavn } from "./jiosaavn";
 import { rememberFastPath } from "./mesh-router";
+import { ownsRelease } from "./artist-catalog";
 
 const image = (id: string) => "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
 async function metadata(address: string) {
@@ -192,7 +193,8 @@ export async function artistPage(id: string) {
     year?: string;
     kind: ReturnType<typeof releaseType>;
   }[] = [];
-  for (const section of result.sections)
+  for (const section of result.sections) {
+    const shelf = ("header" in section ? section.header?.title.text : section.title.text) ?? "";
     for (const item of section.contents) {
       if (
         item instanceof YTNodes.MusicResponsiveListItem &&
@@ -208,6 +210,11 @@ export async function artistPage(id: string) {
         item.id?.startsWith("MPRE") &&
         item.title.text
       ) {
+        // Guest shelves also contain album cards, often without any artist credits.
+        const first = item.artists?.[0];
+        if (/appears? on|featured on|features|collaborations|compilations/i.test(shelf)) continue;
+        if (first ? !ownsRelease(id, name, {id:first.channel_id, name:first.name})
+          : !/^(?:albums?|singles?|eps?|releases?|latest release)\b/i.test(shelf)) continue;
         albums.push({
           id: item.id,
           title: item.title.text,
@@ -217,6 +224,7 @@ export async function artistPage(id: string) {
         });
       }
     }
+  }
   return {
     name,
     coverUrl: header && "thumbnail" in header ? artwork((Array.isArray(header.thumbnail)

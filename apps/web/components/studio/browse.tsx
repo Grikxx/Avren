@@ -100,7 +100,7 @@ export function Row({
   const active = music.state.track.id === track.id;
   const playing = active && music.state.playing;
   return (
-    <div className={"track-row " + (playing ? "playing" : "")}>
+    <div className={"track-row" + (playing ? " playing" : "") + (historyItem?.origin ? " from-collection" : "")}>
       {index!=null && <span className="track-no" aria-hidden="true">{playing && design.numbers==="Animated"?<span className="equal-bars"><i/><i/><i/><i/></span>:index+1}</span>}
       <SongInfo
         track={track}
@@ -159,7 +159,7 @@ function Shelf({ items }: { items: Track[] }) {
             >
               <span className="art">
                 <Artwork track={t} size={512}/>
-                <span className={playing ? "show" : ""}>
+                <span className={playing ? "cover-play show" : "cover-play"}>
                   {playing ? (
                     <Pause fill="currentColor" />
                   ) : (

@@ -12,6 +12,7 @@ import {
   playOrder,
   playTrail,
   type PlayTrail,
+  queueOrigin,
   restore,
   shuffled,
   snapshot,
@@ -32,6 +33,7 @@ import { liveEvents } from "./live-events";
 import { nativeSession, publishSession } from "./android-session";
 
 export type Playback = {
+  origin?: PlayOrigin | null;
   station?: ArtistCredit | null;
   mix?: "artist" | "style" | null;
   trail?: PlayTrail;
@@ -57,6 +59,10 @@ export type Live = {
 };
 const noJam: Jam = { session: null, invitations: [] };
 const empty: Live = { devices: [], active: "", playback: null };
+
+function portablePlayback(state: Playback) {
+  return { ...state, track: portableTrack(state.track), queue: state.queue.map(portableTrack) };
+}
 
 // Only clocks, scrubbers and timed lyrics need every audio sample. Updating
 // StudioProvider here used to reconcile the entire library on every tick.
@@ -204,7 +210,6 @@ export function usePlayer({
   const [problem, setProblem] = useState("");
   const [mixPending, setMixPending] = useState("");
   const mixing = useRef<AbortController | null>(null);
-  const activeOrigin = useRef<PlayOrigin | undefined>(undefined);
   const elapsed = useRef(0);
   const measuredAt = useRef(0);
   const lastSave = useRef(0);
@@ -439,12 +444,13 @@ export function usePlayer({
           const state: Partial<Playback> = { ...next, track: portableTrack(next.track) };
           delete state.queue;
           delete state.order;
+          delete state.origin;
           if (reported.current.trail === next.trail) delete state.trail;
           send({ type: "progress", state });
           reported.current = next;
         }
       } else {
-        send({ type: "report", state: { ...next, track: portableTrack(next.track), queue: next.queue.map(portableTrack) } });
+        send({ type: "report", state: portablePlayback(next) });
         reported.current = next;
       }
     }
@@ -495,6 +501,7 @@ export function usePlayer({
       ...change,
       // A Jam follows the host's commands, never their private play trail.
       trail: hostClock.current ? playTrail(old, change) : { past: [], future: [] },
+      origin: null,
       volume: old.volume,
       suggestions: false,
       sleep: 0,
@@ -564,6 +571,7 @@ export function usePlayer({
               : isLocal(next.track)
                 ? "Check this file’s format or add it again."
                 : "Audio unavailable for this song. Try another track.",
+            e.name === "NotAllowedError",
           );
       });
   }
@@ -599,10 +607,10 @@ export function usePlayer({
     order?: string[],
   ) {
     cancelMix();
-    activeOrigin.current = origin ?? (list === state.queue ? activeOrigin.current : undefined);
     let items = uniqueTracks(list);
     if (!items.some((i) => i.id === t.id)) items = [t, ...items];
     apply({
+      origin: queueOrigin(origin ?? (list === state.queue ? state.origin : null)),
       station: context?.mode === "station" ? context.artist : list === state.queue ? state.station : null,
       mix: context && context.mode !== "station" ? context.mode : list === state.queue ? state.mix : null,
       ...(context ? { repeat: 0 as const } : {}),
@@ -748,8 +756,11 @@ export function usePlayer({
   function transfer(target: string) {
     if (isLocal(track)) return notify("Local files stay on this device.");
     if (!track.id) return notify("Play a song before moving playback.");
+    if (target === room.current.active) return;
+    // Resume in the tap handler, before waiting for the server's command.
+    if (target === localId.current && current.current.playing) player().resumeContext();
     flushTime();
-    send({ type: "transfer", target, state: current.current });
+    send({ type: "transfer", target, state: portablePlayback(current.current) });
   }
   // Accumulate playback time locally. A seek changes position immediately,
   // but cannot contribute more than the wall time between audio samples.
@@ -832,7 +843,7 @@ export function usePlayer({
         seconds: 0,
         jam: !!together.current.session,
         source: old.station ? "station" : old.mix ?? (old.suggestions ? "suggestions" : "queue"),
-        ...(activeOrigin.current ? { origin: activeOrigin.current } : {}),
+        origin: old.origin ?? undefined,
       });
     }
     const now = performance.now();
@@ -862,12 +873,12 @@ export function usePlayer({
       engine.current?.prepare(upcoming.current.next, guest(), upcoming.current.later, upcoming.current.third);
   }
   const autoSkipStreak = useRef(0);
-  function failure(msg: string) {
+  function failure(msg: string, needsGesture = false) {
     if (isRemote()) return;
     flushTime();
     const failing = current.current.track;
     const isRecQueue = !!(current.current.suggestions || current.current.station || current.current.mix);
-    if (isRecQueue && !isLocal(failing) && sound.quality !== "flac" && current.current.queue.length > 1) {
+    if (!needsGesture && isRecQueue && !isLocal(failing) && sound.quality !== "flac" && current.current.queue.length > 1) {
       quarantineTrack(failing.id);
       if (autoSkipStreak.current < 3) {
         autoSkipStreak.current += 1;
@@ -880,7 +891,7 @@ export function usePlayer({
     autoSkipStreak.current = 0;
     setBuffering(false);
     setProblem(
-      sound.quality === "flac" && !isLocal(current.current.track)
+      !needsGesture && sound.quality === "flac" && !isLocal(current.current.track)
         ? "Original FLAC unavailable. Choose another quality in Sound settings."
         : msg,
     );
@@ -1151,6 +1162,7 @@ export function usePlayer({
       stream.addEventListener("live", (event) => {
         const value: Live = JSON.parse(event.data);
         const hadRemote = isRemote();
+        const firstPeer = room.current.devices.length < 2 && value.devices.length >= 2;
         room.current = value;
         updateLive(value);
         if (isRemote() && value.playback) {
@@ -1164,7 +1176,7 @@ export function usePlayer({
           mirror(value.playback);
         } else if (!value.active && hadRemote) {
           callbacks.current.commit({ ...current.current, playing: false }, false);
-        } else if (!value.active && current.current.playing)
+        } else if ((!value.active || (firstPeer && value.active === id)) && current.current.playing)
           callbacks.current.commit(current.current);
       });
       stream.addEventListener("progress", (event) => {
@@ -1267,7 +1279,6 @@ export function usePlayer({
   function dismiss() {
     cancelMix();
     flushTime();
-    activeOrigin.current = undefined;
     engine.current?.stop();
     setBuffering(false);
     setProblem("");

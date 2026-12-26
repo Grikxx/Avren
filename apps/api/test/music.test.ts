@@ -285,7 +285,10 @@ test("lookup sends just two terms and discards malformed records", async (t) => 
 });
 
 test("restored queue stays paused with no timer, loop or new listen", () => {
-  const state = restore(snapshot({ ...start, loop: [1, 2] }))!;
+  const origin = { kind: "playlist", id: "list-1234567890123", name: "Late hours" } as const;
+  const state = restore(snapshot({ ...start, origin, loop: [1, 2] }))!;
+  assert.equal(state.origin?.id, origin.id);
+  assert.equal(restore(snapshot({ ...start, origin: { ...origin, name: "" } }))?.origin, null);
   assert.equal(state.playing, false);
   assert.equal(state.counted, true);
   assert.equal(state.position, 23);
@@ -295,10 +298,11 @@ test("restored queue stays paused with no timer, loop or new listen", () => {
   assert.equal(restore("bad json"), undefined);
   assert.equal(restore(snapshot({ ...start, queue: [] })), undefined);
   const track = { ...lead, id: "file:local", coverUrl: "data:large" };
-  const raw = snapshot({ ...start, track, queue: [track] });
+  const raw = snapshot({ ...start, origin, track, queue: [track] });
   assert(!raw.includes("data:large"));
   assert.equal(restore(raw), undefined);
   assert.equal(restore(raw, [track])?.track.title, lead.title);
+  assert.equal(restore(raw, [track])?.origin, null);
 });
 
 test("fresh shuffle scores multiple permutations while standard keeps a single draw", () => {

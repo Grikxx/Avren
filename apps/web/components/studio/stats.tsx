@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Activity, CalendarDays, ChartNoAxesColumn,
-  Clock3, Download, Flame, Headphones, History, LibraryBig, ListPlus, Pause,
+  Clock3, GalleryVerticalEnd, Flame, Headphones, History, LibraryBig, ListPlus, Pause,
   Play, Radio, Sparkles, Users, Waves, Trophy, ArrowLeftRight,
 } from "lucide-react";
 import { useStudio } from "@/lib/studio";
@@ -12,7 +12,7 @@ import {
 } from "@/lib/statistics";
 import { Artwork, CoverImage } from "./artwork";
 import { SongInfo } from "./artists";
-import { exportJSON } from "./extras";
+import { ListeningRecap } from "./listening-recap";
 import { ContinuousList } from "./list-tools";
 import { Challenges, useChallenges } from "./challenges";
 import { ActivityChart, Favorite, Figures, amount, timing, duration, describe, dateLabel, playLabel, percent } from "./stats-overview";
@@ -193,6 +193,7 @@ export function Stats() {
   const contests = useChallenges(tab === "challenges");
   const comparisons = useComparisons(tab === "compare");
   const [period, change] = useState({days: 30, from: "", to: ""});
+  const [recap, setRecap] = useState<Statistics>();
   const today = localDay(Date.now());
   const data = useMemo(() => statistics(library, period, new Date(today + "T23:59:59.999").getTime()), [library, period, today]);
   const saved = useMemo(() => libraryStats(library), [library]);
@@ -204,11 +205,14 @@ export function Stats() {
     <header className="stats-header">
       <h1>Listening stats</h1>
       <div>
-        <button onClick={() => exportJSON("Avren-listening", {...data, library: saved, downloaded})} title="Export stats">
-          <Download/><span>Export stats</span>
+        <button className="recap-launch" onClick={() => setRecap(data)} disabled={!!invalid}
+          aria-label="Listening recap" title="Listening recap" aria-haspopup="dialog">
+          <GalleryVerticalEnd/><span>Recap</span>
         </button>
       </div>
     </header>
+    {recap && <ListeningRecap data={recap} close={() => setRecap(undefined)}
+      allTime={library.listens?.length ? () => setRecap(statistics(library, {days:0, from:"", to:""})) : undefined}/>}
     <div className="stats-switch">
       <button aria-pressed={tab==="overview"} onClick={() => selectTab("overview")}><ChartNoAxesColumn/>Overview</button>
       <button aria-pressed={tab==="compare"} onClick={() => selectTab("compare")}><ArrowLeftRight/>Compare{!!comparisons.invites && <i>{comparisons.invites}</i>}</button>

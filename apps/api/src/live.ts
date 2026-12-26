@@ -190,8 +190,10 @@ export function control(user: string, session: string, body: unknown) {
       throw new HttpError(409, "Leave the Jam before moving playback.");
     const target = room.streams.get(input.target);
     if (!target) throw new HttpError(409, "That device is offline.");
+    // A solo player suppresses periodic reports. Its handoff carries a newer
+    // position than the server clock. A remote control still uses the host clock.
+    room.playback = room.active === input.device ? input.state : projected(room) ?? input.state;
     room.active = target.id;
-    room.playback = projected(room) ?? input.state;
     room.sampledAt = Date.now();
     publish(user, room);
     push(target, "command", room.playback);
@@ -264,6 +266,7 @@ function beat(guest: Participant, state: Partial<Playback>) {
   delete shared.counted;
   delete shared.suggestions;
   delete shared.trail;
+  delete shared.origin;
   push(stream, "beat", shared);
 }
 function relay(user: string, state: Partial<Playback>) {
@@ -321,6 +324,7 @@ const jamInput = z.object({
   change: step.or(playback
     .omit({
       trail: true,
+      origin: true,
       volume: true,
       sleep: true,
       buffering: true,
@@ -400,7 +404,7 @@ export function jam(
       host,
       "command",
       "track" in change && change.track
-        ? { ...change, counted: false, suggestions: false }
+        ? { ...change, counted: false, suggestions: false, origin: null }
         : change,
     );
     return;

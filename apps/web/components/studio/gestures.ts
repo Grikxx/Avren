@@ -136,7 +136,9 @@ export function useAndroidNavigation() {
 
   const back = useEffectEvent((event: Event) => {
     const popup = document.querySelector<HTMLElement>("[popover]:popover-open");
+    const recap = document.querySelector<HTMLDialogElement>("dialog.listening-recap[open]");
     if (popup) popup.hidePopover();
+    else if (recap) recap.close();
     else if (panel) open(panel === "customize" ? "settings" : "");
     else if (music.expanded) minimizePlayer(music.expand);
     else if (phoneSearch) closePhoneSearch();
@@ -175,7 +177,7 @@ export function useAndroidNavigation() {
     function start(event: TouchEvent) {
       reset();
       const element = event.target as HTMLElement;
-      if (event.touches.length !== 1 || element.closest("input,textarea,select,[contenteditable],.grip")) return;
+      if (event.touches.length !== 1 || element.closest("dialog,input,textarea,select,[contenteditable],.grip")) return;
       const point = event.touches[0]!;
       const top = main!.scrollTop <= 0 && !element.closest(".chat");
       // O(1) selector check on touchstart avoids getComputedStyle reflows inside touchmove!

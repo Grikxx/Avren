@@ -278,6 +278,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   const state = {
     track: tracks[0],
     queue: tracks,
+    origin: { kind: "playlist", id: "list-1234567890123", name: "Private list" },
     trail: { past: [tracks[1]!.id], future: [] },
     position: 12,
     playing: true,
@@ -313,7 +314,9 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     target: second,
     state,
   });
-  assert.equal((await there("command")).track.id, state.track?.id);
+  const transferred = await there("command");
+  assert.equal(transferred.track.id, state.track?.id);
+  assert.deepEqual(transferred.origin, state.origin);
   assert.deepEqual((await call("contacts", a)).data, []);
   await call("friends/search?name=chris", "", undefined, 401);
   await call("friends/search?name=ch", a, undefined, 400);
@@ -396,6 +399,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   assert.equal(beat.track.id, state.track?.id);
   assert.equal(beat.volume, undefined);
   assert.equal(beat.trail, undefined);
+  assert.equal(beat.origin, undefined);
   await call("jam", c, {
     device: "device-other",
     type: "control",

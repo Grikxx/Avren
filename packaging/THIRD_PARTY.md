@@ -1,4 +1,4 @@
-# Avren 1.0.0 third-party software
+# Avren 1.0.1 third-party software
 
 The player starts yt-dlp as a separate program. Its unmodified binaries come
 from the [2026.12.12 release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12).

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Check, AudioLines, EyeOff,
+  Check, AudioLines, EyeOff, Shuffle,
   Heart, CircleMinus, Sparkles,
   ListPlus,
   LogOut,
@@ -33,7 +33,7 @@ import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
 
 function AppDownloads() {
   if (!browserBridge()) return null;
-  const root = "https://github.com/Grikxx/Avren/releases/download/v1.0.0/Avren-1.0.0";
+  const root = "https://github.com/Grikxx/Avren/releases/download/v1.0.1/Avren-1.0.1";
   return (
     <div className="app-downloads">
       <strong>Get Avren</strong>
@@ -159,13 +159,24 @@ function Settings() {
         <span />
       </button>
       <h4>Playback</h4>
-      <label className="action">Shuffle style
-        <select aria-label="Shuffle style" value={music.fewerRepeats ? "fresh" : "standard"}
-          onChange={event => music.shuffleSettings(event.target.value === "fresh")}>
-          <option value="fresh">Fewer repeats</option>
-          <option value="standard">Standard</option>
-        </select>
-      </label>
+      <fieldset className="shuffle-style" aria-describedby="shuffle-description">
+        <legend><Shuffle aria-hidden="true"/>Shuffle style</legend>
+        <div>
+          {[true, false].map(fresh => (
+            <label key={String(fresh)}>
+              <input type="radio" name="shuffle-style" checked={music.fewerRepeats === fresh}
+                onChange={() => music.shuffleSettings(fresh)}/>
+              <span>{music.fewerRepeats === fresh && <Check aria-hidden="true"/>}
+                {fresh ? "Fewer repeats" : "Standard"}</span>
+            </label>
+          ))}
+        </div>
+        <small id="shuffle-description">
+          {music.fewerRepeats
+            ? "Songs you played recently are less likely to come up first."
+            : "Every song has the same chance of playing first."}
+        </small>
+      </fieldset>
       <button className="action" onClick={() => open("sound")}>
         <AudioLines /> Sound settings
       </button>

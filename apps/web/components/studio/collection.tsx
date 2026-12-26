@@ -390,7 +390,7 @@ function Release() {
         </div>
       )}
       {!artist && kind==="podcast" && <div className="section-title"><h2>Episodes</h2><span>{list.length}</span></div>}
-      <SongList list={list} />
+      <SongList list={list} origin={origin} />
       {!!artist?.albums.length && <Releases releases={artist.albums}/>}
       {!!artist?.relatedArtists?.length && (
         <section className="discography">
@@ -530,10 +530,13 @@ function TrackCollection({
           </button>
         </div>
       ) : (
-        <>
+        <div>
           <div className="list-controls" onChange={(event) => {
-            const main = event.currentTarget.closest("main");
-            if (main) main.scrollTop = 0;
+            // Show the first result without bringing the cover back over a pinned filter.
+            const group = event.currentTarget.parentElement!;
+            const main = group.closest("main");
+            if (main && group.getBoundingClientRect().top < main.getBoundingClientRect().top)
+              group.scrollIntoView({ block: "start" });
           }}>
             {tools}
             <button
@@ -647,7 +650,7 @@ function TrackCollection({
             <SongList list={list} numbered origin={origin}/>
           )}
           {!list.length && <p>No songs match this filter.</p>}
-        </>
+        </div>
       )}
     </>
   );
@@ -659,20 +662,20 @@ function HistoryView() {
   const songs = useMemo(() => uniqueTracks(items.map(item => item.track)), [items]);
   const total = items.length;
   const [timeline, setTimeline] = useState(false);
-  const [expanded, expand] = useState<Record<string,boolean>>({});
+  const [collapsed, collapse] = useState<Record<string,boolean>>({});
   const groups = useMemo(()=>buildRecentGroups(library, items), [library,items]);
   const rows = useMemo(() => {
     const output: RecentItem[] = [];
     if (timeline) return items.map((entry): RecentItem => ({ type:"track", id:entry.id, track:entry.track, entry }));
     for (const group of groups) {
       output.push(group);
-      if (group.type === "collection" && expanded[group.id]) {
+      if (group.type === "collection" && !collapsed[group.id]) {
         for (const entry of group.plays)
           output.push({ type:"track", id:entry.id, track:entry.track, entry });
       }
     }
     return output;
-  }, [groups, expanded, items, timeline]);
+  }, [groups, collapsed, items, timeline]);
   return (
     <>
       <div className="collection-head playlist-head">
@@ -725,15 +728,15 @@ function HistoryView() {
             <button aria-pressed={!timeline} onClick={()=>setTimeline(false)}>By playlist</button>
             <button aria-pressed={timeline} onClick={()=>setTimeline(true)}>Timeline</button>
           </div>
-          <ContinuousList items={rows} height={rowHeight} className="song-list play-history">
+          <ContinuousList items={rows} height={rowHeight} className={"song-list play-history" + (timeline ? "" : " grouped")}>
             {item => item.type === "track"
               ? <Row key={item.id} historyItem={item.entry} track={item.track} list={songs}/>
               : <button key={item.id} className="recent-collection-row history-toggle"
-                  aria-expanded={!!expanded[item.id]}
-                  onClick={()=>expand(old=>({...old,[item.id]:!old[item.id]}))}>
+                  aria-expanded={!collapsed[item.id]}
+                  onClick={()=>collapse(old=>({...old,[item.id]:!old[item.id]}))}>
                   <span className="recent-collection-art">{item.playlist ? <PlaylistArt entry={item.playlist}/> :
                     <CoverImage url={item.origin.coverUrl || item.tracks[0]?.coverUrl || "/art/records.jpg"}/>}</span>
-                  <span className="labels"><b>{item.origin.name}</b><small>{item.plays.length} {item.plays.length === 1 ? "play" : "plays"} · {item.plays[0]?.track.title}</small></span>
+                  <span className="labels"><b>{item.origin.name}</b><small>{item.tracks.length} {item.tracks.length === 1 ? "song" : "songs"} · {item.plays.length} {item.plays.length === 1 ? "play" : "plays"}</small></span>
                   <ChevronRight size={17}/>
                 </button>}
           </ContinuousList>

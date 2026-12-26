@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment, useCallback, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { type Track } from "@/lib/catalog";
+import { setBarIcons } from "@/lib/android-session";
 import { Navigation, TopBar } from "./nav";
 import { Player, NowPlaying } from "./player";
 import { Collection } from "./collection";
@@ -31,6 +32,10 @@ function Screen() {
   const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate,client,incognito,phoneSearch } =
     useStudio();
   const android = client === "android";
+  const lightBackground = ready && !!owner && theme === "Paper";
+  useEffect(() => {
+    if (android) setBarIcons(lightBackground);
+  }, [android, lightBackground]);
   const listener = owner + incognito;
   const [daily, saveDaily] = useState<{ listener: string; tracks: Track[] }>();
   const setDaily = useCallback((tracks: Track[]) => {

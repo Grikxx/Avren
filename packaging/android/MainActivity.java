@@ -2,7 +2,9 @@ package app.avren.music;
 
 import android.app.Activity;
 import android.os.Build;
+import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.ViewGroup;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -75,41 +77,64 @@ public class MainActivity extends Activity {
     else showShare();
   }
 
-  // Pass bottom/IME/side insets as container padding, while letting the app
-  // gradient flow seamlessly behind the transparent top status bar via --sat.
-  private int topInsetPx = 0;
-  private void applyTopInset() {
+  // The WebView draws both bar backgrounds. Only the keyboard and side
+  // cutouts shrink the viewport, so a visible keyboard needs no extra gap.
+  private int topInsetPx, bottomInsetPx;
+  private void applyInsets() {
     if (player == null || !host.loaded) return;
     float density = getResources().getDisplayMetrics().density;
-    int dp = Math.round(topInsetPx / Math.max(1f, density));
+    int top = Math.round(topInsetPx / density);
+    int bottom = Math.round(bottomInsetPx / density);
     player.evaluateJavascript(
-      "document.documentElement.style.setProperty('--sat','" + dp + "px')", null);
+      "document.documentElement.style.setProperty('--sat','" + top + "px');" +
+      "document.documentElement.style.setProperty('--sab','" + bottom + "px')", null);
   }
   void onPlayerLoaded() {
-    applyTopInset();
+    applyInsets();
     showShare();
+  }
+  void setBarIcons(boolean lightBackground) {
+    if (Build.VERSION.SDK_INT >= 30) {
+      WindowInsetsController controller = getWindow().getInsetsController();
+      int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+          | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+      if (controller != null) controller.setSystemBarsAppearance(lightBackground ? mask : 0, mask);
+    } else {
+      int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+      if (lightBackground) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+      getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
   }
   private void layoutPlayer() {
     FrameLayout frame = new FrameLayout(this);
     frame.setBackgroundColor(Color.rgb(13,13,15));
-    if (Build.VERSION.SDK_INT >= 30) {
-      getWindow().setDecorFitsSystemWindows(false);
-      getWindow().setStatusBarColor(Color.TRANSPARENT);
-      getWindow().setNavigationBarColor(Color.rgb(13,13,15));
-      frame.setOnApplyWindowInsetsListener((v, insets) -> {
+    getWindow().setStatusBarColor(Color.TRANSPARENT);
+    getWindow().setNavigationBarColor(Color.TRANSPARENT);
+    if (Build.VERSION.SDK_INT >= 28) getWindow().setNavigationBarDividerColor(Color.TRANSPARENT);
+    if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+    if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+    frame.setOnApplyWindowInsetsListener((v, insets) -> {
+      if (Build.VERSION.SDK_INT >= 30) {
         android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
-            | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            | WindowInsets.Type.displayCutout());
+        int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
         topInsetPx = safe.top;
-        v.setPadding(safe.left, 0, safe.right, safe.bottom);
-        applyTopInset();
-        return WindowInsets.CONSUMED;
-      });
-    } else {
-      // API 26–29 use the window's normal decor fitting and adjustResize.
-      frame.setFitsSystemWindows(true);
-    }
+        bottomInsetPx = Math.max(0, safe.bottom - keyboard);
+        v.setPadding(safe.left, 0, safe.right, keyboard);
+      } else {
+        int bottom = insets.getSystemWindowInsetBottom();
+        int keyboard = bottom > insets.getStableInsetBottom() ? bottom : 0;
+        topInsetPx = insets.getSystemWindowInsetTop();
+        bottomInsetPx = bottom - keyboard;
+        v.setPadding(insets.getSystemWindowInsetLeft(), 0, insets.getSystemWindowInsetRight(), keyboard);
+      }
+      applyInsets();
+      return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();
+    });
     frame.addView(player, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
     setContentView(frame);
+    setBarIcons(host.lightBackground);
     frame.requestApplyInsets();
   }
 

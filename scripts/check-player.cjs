@@ -792,10 +792,15 @@ async function devices(browser, url) {
   const { page: a } = await client(browser, url, 1280, "block", true);
   const { page: b } = await client(browser, url, 1280, "block", true);
   await signIn(a, true);
+  const playlist = {id:"list-1711025390163",name:"Transfer list",tracks:songs};
+  const seed = await a.request.post(url+"/api/library", {
+    headers: {"X-Avren":"1"}, data:{playlists:[playlist]},
+  });
+  assert.equal(seed.status(),200);
+  await a.reload({waitUntil:"domcontentloaded"});
   await signIn(b, false);
-  await button(a, "Search").click();
-  await a.getByLabel("Search music").fill("Echo");
-  await a.locator("main .song-art").nth(1).click();
+  await a.locator("main").getByText(playlist.name,{exact:true}).click();
+  await a.locator("main .thumbnail").nth(1).click();
   await bar(a).getByText("0:01").waitFor();
   await foot(b).getByText("Second", { exact: true }).waitFor();
   const positions = await foot(b)
@@ -812,6 +817,24 @@ async function devices(browser, url) {
     positions[4] - positions[0] > 0.4 && new Set(positions).size >= 4,
     "Remote position advances between server reports",
   );
+  // Move a running song to a cold player whose decoder cannot open the
+  // streaming resource. A complete read from byte zero still works.
+  const unableToStream = r => r.request().resourceType() === "media"
+    ? r.fulfill({status:502,json:{error:"Stream interrupted"}}) : r.fallback();
+  const stream = "**/api/audio/" + songs[1].id + "**";
+  await b.route(stream, unableToStream);
+  await title(b, "Devices").click();
+  await dialog(b).getByText("This device").click();
+  await b.waitForFunction(at => window.audios.some(el =>
+    !el.paused && !el.seeking && el.currentTime > at + .15), positions[4]);
+  await a.waitForFunction(() => window.audios.every(el => el.paused));
+  assert.equal(await b.locator(".recovery").count(), 0);
+  await b.unroute(stream, unableToStream);
+  await title(b, "Devices").click();
+  await dialog(b).locator(".action").filter({hasNotText:"This device"}).filter({hasText:"·"}).click();
+  await a.waitForFunction(at => window.audios.some(el =>
+    !el.paused && !el.seeking && el.currentTime > at + .3), positions[4]);
+  await b.waitForFunction(() => window.audios.every(el => el.paused));
   await title(foot(b), "Pause").click();
   await title(foot(a), "Play").waitFor();
   await title(b, "Devices").click();
@@ -856,6 +879,8 @@ async function devices(browser, url) {
     null,
     { polling: 200, timeout: 4500 },
   );
+  const {library} = await (await b.request.get(url+"/api/me")).json();
+  assert(library.listens.every(e=>e.origin?.id===playlist.id),"Playlist retained across player transfers and skips");
   await title(foot(b), "Pause").click();
 }
 
@@ -1247,6 +1272,14 @@ async function studio(browser, url) {
     await main.locator(".artwork-grid").getByText(item.title).waitFor();
   }
   await button(page,"Home").click();
+  const recentCover = main.locator(".home-recent [title='Late hours'] .playlist-art");
+  await recentCover.waitFor();
+  await recentCover.locator("img").first().evaluate(img => img.decode());
+  assert(await recentCover.evaluate(el => {
+    const img = el.querySelector("img");
+    return img.complete && img.naturalWidth > 0 && getComputedStyle(el).opacity === "1" &&
+      img.clientWidth === el.parentElement.clientWidth && img.clientHeight === el.parentElement.clientHeight;
+  }), "A recent playlist cover fills its tile before hover");
   assert.equal(await page.locator(".tabs .lucide-house").evaluate(el=>getComputedStyle(el).fill),"none");
   await title(page,"Settings").click();
   await dialog(page).locator(".customize-link").click();
@@ -1262,11 +1295,26 @@ async function studio(browser, url) {
   await button(page,"Library").click();
   await button(main,"Stats").click();
   await main.getByText("Recorded plays").waitFor();
+  const recap = page.getByRole("dialog",{name:"Listening recap"});
+  await button(main,"Listening recap").click();
+  await recap.locator(".recap-stack").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await recap.getByText("Your top song").waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await recap.locator(".recap-stack").waitFor();
+  await page.keyboard.press("Escape");
+  await recap.waitFor({state:"hidden"});
   await button(main,"Hours").click();
   await main.locator(".stat-line").first().waitFor();
   await button(main,"Custom").click();
   await main.getByLabel("End date").fill("2000-01-01");
   await main.getByText("No plays in this period").waitFor();
+  await button(main,"Listening recap").click();
+  await button(recap,"See all time").click();
+  await recap.locator(".recap-stack").waitFor();
+  await button(recap,"Close recap").click();
+  await recap.waitFor({state:"hidden"});
+  assert.equal(await main.getByLabel("End date").inputValue(),"2000-01-01");
   await button(main,"All time").click();
   await main.getByText("Listening patterns").waitFor();
   await button(main,"Songs").click();
@@ -1315,6 +1363,12 @@ async function run() {
       headless: true,
       executablePath: process.env.CHROME_BIN,
     });
+    if (process.argv.includes("--devices")) {
+      await devices(browser, url);
+      assert.deepEqual(failures, []);
+      console.log("Playing and paused device transfers passed.");
+      return;
+    }
     if (process.argv.includes("--imports")) {
       await youtubeImport(browser,url);
       console.log("On-device YouTube pagination, studio replacement and cross-session sync passed.");

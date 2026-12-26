@@ -850,6 +850,15 @@ function useStudioState(start: string) {
     findMusic: () => navigate("search"),
     receive,
   });
+  const currentTrack = music.state.track;
+  useEffect(() => {
+    if (!unlocked || incognito || music.remote || !music.state.playing || music.buffering ||
+        !music.sound.preload || music.sound.quality === "saver" || !currentTrack.id) return;
+    // Wait for playback to settle so rapid skips do not start lookups.
+    const timer = setTimeout(() => preloads.warmSheet(currentTrack, owner), 900);
+    return () => clearTimeout(timer);
+  }, [currentTrack, owner, unlocked, incognito, music.remote, music.state.playing,
+    music.buffering, music.sound.preload, music.sound.quality, preloads]);
   // Search and release rows normally include Music play totals. Look up a
   // missing public video count only for the active song or an opened menu.
   const [views, setViews] = useState<Map<string, string>>(new Map());

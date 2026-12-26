@@ -23,6 +23,8 @@ final class MetaProxy {
       target = "https://www.jiosaavn.com/api.php" + (q.isEmpty() ? "" : "?" + q);
     } else if ("/__avren/meta/itunes".equals(path)) {
       target = "https://itunes.apple.com/search" + (q.isEmpty() ? "" : "?" + q);
+    } else if ("/__avren/meta/lyrics".equals(path)) {
+      target = "https://lrclib.net/api/search?" + q;
     } else if ("/__avren/meta/audius".equals(path)) {
       target = "https://api.audius.co/v1/tracks/search?" + q;
     } else if (path.matches("/__avren/meta/track/[a-zA-Z0-9]{22}")) {
@@ -46,7 +48,8 @@ final class MetaProxy {
       conn.setConnectTimeout(4000);
       conn.setReadTimeout(body == null ? 5000 : 12000);
       conn.setInstanceFollowRedirects(false);
-      conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+      conn.setRequestProperty("User-Agent", "/__avren/meta/lyrics".equals(path)
+          ? "Avren (https://github.com/Grikxx/Avren)" : "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
       if (body != null) {
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");

@@ -1,12 +1,13 @@
 import { api } from "./api";
 import type { Track, SearchCategory } from "./catalog";
-import { loadLyrics, type LyricSheet } from "./lyric-lookup";
+import { loadLyrics, preloadLyrics, type LyricSheet } from "./lyric-lookup";
 
 // One instance per signed-in listener. Foreground requests can join a warm
 // request without either consumer cancelling the other one's response.
 export class Preloads {
   private searches = new Map<string, { until: number; rows: Promise<Track[]> }>();
   private lyrics = new Map<string, Promise<LyricSheet>>();
+  private warming?: { key: string; sheet: Promise<LyricSheet | undefined> };
   private lifetime = new AbortController();
 
   dispose() {
@@ -14,6 +15,7 @@ export class Preloads {
     this.lifetime = new AbortController();
     this.searches.clear();
     this.lyrics.clear();
+    this.warming = undefined;
   }
 
   search(query: string, kind: SearchCategory, id?: string) {
@@ -32,13 +34,25 @@ export class Preloads {
     return rows;
   }
 
+  warmSheet(track: Track, owner: string) {
+    const key = owner + "/" + track.id + "/" + track.duration;
+    if (this.warming?.key === key || this.lyrics.has(key)) return;
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(4500)]);
+    const sheet = preloadLyrics(track, owner, signal).catch(() => undefined);
+    this.warming = { key, sheet };
+  }
+
   sheet(track: Track, owner: string) {
-    const key = track.id + "/" + track.duration;
+    const key = owner + "/" + track.id + "/" + track.duration;
     const prior = this.lyrics.get(key);
     if (prior) return prior;
-    const sheet = loadLyrics(track, owner, false,
-      AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(12000)]))
-      .finally(() => this.lyrics.delete(key));
+    const signal = this.lifetime.signal;
+    const warm = this.warming?.key === key ? this.warming.sheet : undefined;
+    const sheet = Promise.resolve(warm)
+      .then(hit => hit ?? loadLyrics(track, owner, false, AbortSignal.any([signal, AbortSignal.timeout(12000)])))
+      .finally(() => {
+        if (this.lyrics.get(key) === sheet) this.lyrics.delete(key);
+      });
     this.lyrics.set(key, sheet);
     return sheet;
   }

@@ -3,6 +3,27 @@ import assert from "node:assert/strict";
 import { artistMesh, clearArtistMeshCache, getArtistHint, rememberArtistHint } from "../src/artist-mesh";
 import { getFastPath, clearFastPaths } from "../src/mesh-router";
 import { syntheticId } from "../src/search-mesh";
+import { artistSongs, ownsRelease, saavnReleases } from "../src/artist-catalog";
+
+test("artist releases use primary album credits, while collaborations stay in Songs once", () => {
+  const releases = saavnReleases([
+    { id:"10", title:"Guest album", primary_artists:"Another artist, Avery", numSongs:12 },
+    { id:"11", title:"Guest EP", primary_artists_id:"20, 21", numSongs:4 },
+    { id:"12", title:"Solo EP", primary_artists:"Avery", numSongs:4 },
+    { id:"13", title:"Lead album", artistMap:{primary_artists:[{id:"21"},{id:"20"}]} },
+    { id:"14", title:"Solo EP", primary_artists:"Avery" },
+  ], "21", "Avery");
+  assert.deepEqual(releases.map(a => a.id), ["12","13"]);
+  assert.equal(ownsRelease("21","Avery",{id:"20",name:"Avery"}),false);
+  const tracks = artistSongs([
+    { id:"1", title:"After Hours (feat. Avery)", artist:"River", duration:183 },
+    { id:"2", title:"After Hours (Official Audio)", artist:"River, Avery", duration:182 },
+    { id:"3", title:"After Hours", artist:"Avery & River", duration:181 },
+    { id:"4", title:"After Hours (Live)", artist:"River, Avery", duration:183 },
+    { id:"5", title:"After Hours (Remix)", artist:"River, Avery", duration:184 },
+  ]);
+  assert.deepEqual(tracks.map(t => t.id),["1","4","5"]);
+});
 
 test("rememberArtistHint stores synthetic provider hints for fast artist lookup", () => {
   clearArtistMeshCache();

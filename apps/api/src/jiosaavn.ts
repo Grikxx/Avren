@@ -1,6 +1,7 @@
 // Pure TypeScript DES-ECB + JioSaavn L1 resolver (zero native/OpenSSL legacy deps).
 // Works identically on Node 20/22/24/26+, Electron, and Render.
 import { HttpError } from "./http-error";
+import { saavnReleases, type SaavnAlbum } from "./artist-catalog";
 import { isHealthy, recordFailure, recordSuccess } from "./provider-health";
 
 export type AudioSource = { ext: "m4a" | "webm"; rate: number; url: URL; source: "saavn" | "piped" | "youtube" };
@@ -474,7 +475,7 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
       follower_count?: string | number;
       bio?: string;
       topSongs?: RawSaavnItem[] | { songs?: RawSaavnItem[] };
-      topAlbums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string; songs?: unknown[] }[] | { albums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[] };
+      topAlbums?: SaavnAlbum[] | { albums?: SaavnAlbum[] };
       similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
     };
     const rawSongs = Array.isArray(data.topSongs) ? data.topSongs : data.topSongs?.songs ?? [];
@@ -498,7 +499,7 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
         const p = parseItem(s);
         return p ? [p] : [];
       }),
-      topAlbums: rawAlbums.flatMap((a) => {
+      topAlbums: saavnReleases(rawAlbums, artistId, decodeHtml(data.name || "")).flatMap((a) => {
         const id = a.albumid || a.id;
         const title = a.title || a.album || a.name;
         if (!id || !title) return [];

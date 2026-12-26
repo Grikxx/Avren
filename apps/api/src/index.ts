@@ -80,7 +80,7 @@ if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.head("/hi", (_req, res) => res.status(204).end());
 app.get("/hi", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Avren-Version", "1.0.0");
+  res.setHeader("X-Avren-Version", "1.0.1");
   res.json({ ok: true });
 });
 app.use(

@@ -8,6 +8,7 @@ import {
   registerCanonicalCover,
   registerArtistPortrait,
 } from "./canonical";
+import { artistSongs, saavnReleases, type SaavnAlbum } from "../../api/src/artist-catalog";
 
 export function hasLocalMetaBridge(): boolean {
   return typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/");
@@ -334,9 +335,7 @@ export async function deviceArtistPage(
     image?: string;
     bio?: string;
     topSongs?: RawSaavn[] | { songs?: RawSaavn[] };
-    topAlbums?:
-      | { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[]
-      | { albums?: { albumid?: string; id?: string; title?: string; album?: string; name?: string; year?: string; image?: string; imageUrl?: string; numSongs?: number | string }[] };
+    topAlbums?: SaavnAlbum[] | { albums?: SaavnAlbum[] };
     similarArtists?: { id?: string; name?: string; image_url?: string; image?: string }[];
   }>({
     __call: "artist.getArtistPageDetails",
@@ -356,7 +355,7 @@ export async function deviceArtistPage(
     const p = parseSaavnItem(r);
     return p ? [toClientTrack(p)] : [];
   });
-  const albums = rawAlbums.flatMap((a) => {
+  const albums = saavnReleases(rawAlbums, rawId, name).flatMap((a) => {
     const aid = a.albumid || a.id;
     const rawTitle = a.title || a.album || a.name;
     if (!aid || !rawTitle) return [];
@@ -400,7 +399,7 @@ export async function deviceArtistPage(
     }
   }
   if (!tracks.length && !albums.length && !name) return;
-  return { name: name || "Artist", coverUrl, description, tracks, albums, relatedArtists };
+  return { name: name || "Artist", coverUrl, description, tracks: artistSongs(tracks), albums, relatedArtists };
 }
 
 export async function deviceAlbumPage(

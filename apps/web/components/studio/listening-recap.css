@@ -1,0 +1,99 @@
+.stats-header .recap-launch {
+  width:auto; min-height:40px; padding-inline:13px; gap:7px; border-radius:22px;
+  background:var(--tint); color:var(--accent); font-weight:670;
+}
+.stats-header .recap-launch svg { width:18px; }
+.stats-header .recap-launch span { display:inline; }
+@container stats (max-width:305px) {
+  .stats-header .recap-launch { width:40px; padding:0; }
+  .stats-header .recap-launch span { display:none; }
+}
+
+/* The recap opens above the player and keeps its own palette across themes. */
+.listening-recap { --glow:#843acc; --ink:#e8ff82; }
+.listening-recap[data-chapter=song] { --glow:#ce4052; --ink:#ffdf90; }
+.listening-recap[data-chapter=artist] { --glow:#1858c6; --ink:#8cf7e3; }
+.listening-recap[data-chapter=hour] { --glow:#006960; --ink:#dcff76; }
+.listening-recap[data-chapter=favorites] { --glow:#ae3069; --ink:#ffcfb9; }
+.avren .listening-stats dialog.listening-recap[open]:modal {
+  display:block; position:fixed; inset:0; width:min(450px,94vw); height:min(780px,92dvh);
+  max-height:none; max-width:none; padding:0; margin:auto; overflow:hidden;
+  border:0; border-radius:28px; color:#fff; color-scheme:dark;
+  background:radial-gradient(ellipse 105% 68% at 10% 0%,var(--glow),transparent),
+    radial-gradient(ellipse 82% 55% at 110% 74%,color-mix(in srgb,var(--glow) 72%,transparent),transparent),#130f21;
+}
+.listening-recap::backdrop { background:#090611c9; backdrop-filter:blur(12px); }
+.recap-frame {
+  display:flex; flex-direction:column; height:100%; gap:16px; padding:21px clamp(20px,6vw,30px) 24px;
+}
+.recap-steps,.recap-frame header,.recap-frame header b,.recap-frame footer,.recap-body li { display:flex; align-items:center; }
+.recap-steps { gap:5px; }
+.recap-steps i { height:4px; border-radius:4px; background:#ffffff3b; flex:1; }
+.recap-steps .filled { background:var(--ink); }
+.recap-frame header { justify-content:space-between; gap:8px; }
+.recap-frame header b { gap:7px; font-size:19px; font-weight:800; letter-spacing:-.05em; }
+.recap-frame header b svg { color:var(--ink); }
+.recap-frame small { display:block; color:#f2edf6db; font-size:13px; }
+.recap-frame header small { margin-top:4px; }
+.recap-frame button { flex:none; width:44px; height:44px; border-radius:50%; background:#ffffff21; color:white; }
+.recap-frame button svg { width:20px; height:20px; }
+.recap-frame button:disabled { opacity:.33; }
+.recap-frame button:hover:not(:disabled) { filter:brightness(1.15); color:white; }
+.recap-frame footer { gap:14px; }
+.recap-frame footer .recap-next { width:auto; padding:0 22px; margin-left:auto; border-radius:24px; background:var(--ink); color:#161324; font-weight:730; }
+.recap-frame footer .recap-next:hover:not(:disabled) { color:#161324; }
+.recap-body { flex:1; min-height:0; display:flex; overflow:auto; overscroll-behavior:contain; touch-action:pan-y; scrollbar-width:none; }
+.recap-body section { margin:auto; padding-block:18px; width:100%; min-width:0; text-align:center; }
+.recap-body strong { display:block; color:var(--ink); letter-spacing:.13em; text-transform:uppercase; font-size:13px; }
+.avren .listening-stats .listening-recap .recap-body h2 {
+  display:block; text-align:center;
+  font-size:clamp(30px,min(10vw,6dvh),48px); font-weight:850; line-height:1.03; letter-spacing:-.055em;
+  overflow-wrap:anywhere; margin:13px 0; text-wrap:balance;
+}
+.recap-body p { margin:10px auto 0; font-size:16px; line-height:1.45; color:#faf6ff; text-wrap:balance; overflow-wrap:anywhere; }
+.recap-body img { display:block; width:100%; height:100%; object-fit:cover; border-radius:8%; }
+.recap-stack,.recap-record,.recap-portrait {
+  position:relative; isolation:isolate; margin:0 auto clamp(35px,7dvh,64px); aspect-ratio:1;
+  width:min(55%,28dvh); filter:drop-shadow(0 16px 20px #09051965);
+}
+.recap-stack img { position:absolute; inset:0; box-shadow:0 0 0 1px #ffffff36,0 12px 28px #0c041958; }
+.recap-stack img:first-child { transform:rotate(-5deg); }
+.recap-stack img:nth-child(2) { transform:translate(31%,4%) rotate(14deg) scale(.92); z-index:-1; }
+.recap-stack img:nth-child(3) { transform:translate(-31%,6%) rotate(-18deg) scale(.92); z-index:-2; }
+.recap-record { transform:translateX(-12%) rotate(-7deg); }
+.recap-record:before {
+  content:""; position:absolute; inset:2%; transform:translateX(32%); border-radius:50%; z-index:-1;
+  background:radial-gradient(circle,#191321 3%,var(--ink) 3.5% 30%,transparent 31%),
+    repeating-radial-gradient(circle,#ffffff18 0 1px,transparent 1px 4px),
+    conic-gradient(#141017,#514759,#121019,#131017,#514759,#141017);
+}
+.recap-portrait { width:min(60%,30dvh); }
+.recap-portrait img { border-radius:50%; box-shadow:0 0 0 6px var(--ink),0 0 0 15px #ffffff29,0 0 0 27px #ffffff17; }
+.recap-hours { display:flex; align-items:end; height:min(24dvh,190px); gap:4px; margin:0 8px 48px; }
+.recap-hours i { position:relative; flex:1; min-height:5px; background:#ffffff91; border-radius:20px; }
+.recap-hours small { position:absolute; left:50%; top:calc(100% + 6px); transform:translateX(-50%); font-style:normal; }
+.recap-hours .peak { background:var(--ink); }
+.recap-body .recap-empty { width:84px; height:84px; color:var(--ink); margin-bottom:16px; }
+.recap-body ol { padding:0; margin:24px 0 0; display:grid; gap:12px; }
+.recap-body li { gap:12px; text-align:left; min-width:0; }
+.recap-body li em { width:18px; font-size:19px; font-weight:800; color:var(--ink); }
+.recap-body li img { width:clamp(40px,7dvh,60px); height:auto; aspect-ratio:1; border-radius:12px; }
+.recap-body li div { min-width:0; flex:1; }
+.recap-body li :is(b,small) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.recap-body li b { font-size:16px; margin-bottom:4px; }
+.recap-body li span { font-size:12px; font-weight:640; }
+@media(max-width:350px) {
+  .recap-frame footer { gap:10px; }
+  .recap-frame footer .recap-next { padding-inline:15px; }
+}
+.motion .recap-body section { animation:recap-in .3s ease-out; }
+@keyframes recap-in { from { opacity:0; transform:translateY(12px); } }
+@media(max-width:560px), (max-height:500px) {
+  .avren .listening-stats dialog.listening-recap[open]:modal { width:100%; height:100dvh; border-radius:0; }
+  .recap-frame { padding-top:calc(14px + var(--sat,env(safe-area-inset-top))); padding-bottom:calc(16px + var(--sab,env(safe-area-inset-bottom))); }
+}
+@media(max-height:500px) {
+  .recap-frame { gap:7px; }
+  .recap-body :is(.recap-stack,.recap-record,.recap-portrait,.recap-hours,.recap-empty) { display:none; }
+  .recap-body section { max-width:450px; padding-block:5px; }
+}

@@ -713,7 +713,7 @@ p {
   height: 100%;
   transition: transform 0.35s;
 }
-.art span {
+.cover-play {
   display: grid;
   place-items: center;
   position: absolute;
@@ -727,10 +727,10 @@ p {
   opacity: 0;
   transition: opacity 0.15s;
 }
-.art .show {
+.cover-play.show {
   opacity: 1;
 }
-.art svg {
+.cover-play svg {
   width: 17px;
 }
 .cover-more {
@@ -1177,7 +1177,7 @@ dialog::backdrop {
   .cover:hover .art img {
     transform: scale(1.045);
   }
-  .cover:hover .art span,
+  .cover:hover .cover-play,
   .track-info:hover .thumbnail svg,
   .cover:hover .cover-more {
     opacity: 1;

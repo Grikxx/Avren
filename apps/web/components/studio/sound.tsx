@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, Play, Pause, Trash2, Plus } from "lucide-react";
 import { bands, files, isLocal, presets } from "@/lib/local-audio";
+import { canPreloadLyrics } from "@/lib/lyric-lookup";
 import { time, type Track } from "@/lib/catalog";
 import { describeFile, curves, type Curve } from "@/lib/media-library";
 import { ArtistLinks, SongInfo } from "./artists";
@@ -330,7 +331,7 @@ export function SoundPanel() {
       </label>
       {(
         [
-          ["preload", "Preload current and next two songs"],
+          ["preload", canPreloadLyrics() ? "Preload songs and current lyrics" : "Preload current and next two songs"],
           ["normalize", "Level song volume"],
           ["cache", "Cache streamed songs"],
           ["headroom", "Reduce gain for boosted EQ bands"],

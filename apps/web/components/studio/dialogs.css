@@ -66,6 +66,29 @@ dialog:not(.lyrics-dialog,.app-dialog) .panel h2 {
 .panel .cover-edit { padding: 14px; border-radius: 15px; background: var(--soft); }
 .panel .cover-edit .secondary { padding-inline: 14px; }
 .panel .stack .motion-toggle { padding-inline: 14px; }
+.shuffle-style {
+  min-width: 0; margin: 0; padding: 0 12px 13px;
+  border: 0; border-radius: 13px; background: var(--soft);
+}
+.shuffle-style legend {
+  float: left; display: flex; align-items: center; gap: 12px;
+  padding: 14px 2px 12px; font-weight: 550;
+}
+.shuffle-style legend svg { width: 20px; height: 20px; color: var(--accent); }
+.shuffle-style > div {
+  clear: both; display: grid; grid-template-columns: 1.15fr 1fr; gap: 4px;
+  background: var(--bg); border-radius: 12px; padding: 4px;
+}
+.shuffle-style label { position: relative; cursor: pointer; }
+.shuffle-style input[type=radio] { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
+.shuffle-style span {
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  min-height: 42px; gap: 5px; padding: 5px; border-radius: 9px; color: var(--sub);
+}
+.shuffle-style span svg { width: 15px; height: 15px; flex: none; stroke-width: 2.6; }
+.shuffle-style input:checked + span { background: var(--tint); color: var(--accent); font-weight: 680; }
+.shuffle-style input:focus-visible + span { outline: 2px solid var(--accent); }
+.shuffle-style small { display: block; margin: 9px 2px 0; font-size: 12px; line-height: 1.45; color: var(--sub); }
 @media(min-width:741px) {
   dialog:not(.lyrics-dialog,.app-dialog) { width: min(452px, 92vw); border-radius: 24px; }
   dialog:is([data-panel="queue"],[data-panel="import"],[data-panel="sound"]) { width: min(500px, 92vw); }

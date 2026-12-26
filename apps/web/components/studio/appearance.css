@@ -57,10 +57,10 @@
   box-shadow:0 5px 18px #0005,inset 0 0 0 1px var(--lift);
 }
 .android.player-floating .mini-progress { left:25px; right:25px; }
-.android.player-compact .phone-mini { height:51px; border-radius:12px; }
+.android.player-compact .phone-mini { padding-top:3px; border-radius:12px; }
 .android.player-compact .mini-open img { width:36px; height:36px; }
 .android.player-compact .mini-track { height:2px; }
-.android.player-studio .phone-mini { height:76px; border-radius:14px; background:linear-gradient(110deg,var(--tint),var(--bar)); }
+.android.player-studio .phone-mini { padding-top:8px; border-radius:14px; background:linear-gradient(110deg,var(--tint),var(--bar)); }
 .android.player-studio .mini-open img { width:55px; height:55px; }
 .avren.miniart-circle :is(.mini-open img,.now-art) { border-radius:50%; }
 .avren.miniart-square :is(.mini-open img,.now-art) { border-radius:0; }
@@ -87,7 +87,7 @@
 .avren:not(.progress-accent) :is(.timeline input[type=range],.mini-track i,.phone-wave,.look-progress i) { background-image:var(--progress); }
 .avren.seek-dots :is(.timeline input[type=range],.mini-track,.look-progress) { mask:radial-gradient(circle,#000 2px,transparent 2.5px) center/8px 100%; }
 .avren.seek-bars :is(.mini-track,.look-progress) { mask:repeating-linear-gradient(90deg,black 0 3px,transparent 3px 5px); }
-.avren:is(.seek-bold,.seek-bars) .look-progress { height:7px; }
+.avren:is(.seek-bold,.seek-bars) :is(.look-progress,.mini-track) { height:7px; }
 .avren.seek-wave :is(.look-progress,.mini-track),.avren.seek-wave:not(.android) .timeline input[type=range] {
   height:10px; mask:radial-gradient(ellipse 2px 5px,#000 75%,transparent 100%) 0 0/12px 100%,radial-gradient(ellipse 2px 3px,#000 75%,transparent 100%) 6px 0/12px 100%;
 }
@@ -270,4 +270,10 @@
 .avren.still *,.avren.still *:before,.avren.still *:after { animation:none!important; transition:none!important; }
 .avren .history-mode { margin-block:12px; }
 .avren .play-history .history-toggle { height:var(--row); min-height:0; background:var(--soft); padding-block:0; }
-.history-toggle[aria-expanded=true] svg { transform:rotate(90deg); }
+.play-history { grid-template-columns:minmax(0,1fr); }
+.play-history .history-toggle[aria-expanded=true] { color:var(--accent); }
+.history-toggle[aria-expanded=true] > svg { transform:rotate(90deg); }
+.avren .play-history.grouped .from-collection {
+  border-inline-start:3px solid color-mix(in srgb,var(--accent) 55%,transparent);
+  padding-inline-start:12px; border-start-start-radius:0; border-end-start-radius:0;
+}

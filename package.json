@@ -1,6 +1,6 @@
 {
   "name": "Avren",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "scripts": {
     "setup": "npx --yes pnpm@9.0.0 install --frozen-lockfile && node scripts/setup-audio.mjs && npm run setup:spotify",

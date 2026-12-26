@@ -25,6 +25,7 @@ final class PlayerHost {
   private long revision;
   private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
   boolean loaded;
+  boolean lightBackground;
 
   PlayerHost(MainActivity owner) {
     context = new MutableContextWrapper(owner);
@@ -142,6 +143,13 @@ final class PlayerHost {
         Uri uri=request.getUrl();
         if(origin.equals(uri.getScheme()+"://"+uri.getEncodedAuthority())){
           String path=uri.getPath();
+          if ("/__avren/bars".equals(path) && !request.isForMainFrame()) {
+            main.post(() -> {
+              lightBackground = "1".equals(uri.getQueryParameter("light"));
+              if (activity != null) activity.setBarIcons(lightBackground);
+            });
+            return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+          }
           if ("/__avren/session".equals(path) && !request.isForMainFrame()) {
             for (java.util.Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
               if ("X-Avren-Session".equalsIgnoreCase(header.getKey())) {

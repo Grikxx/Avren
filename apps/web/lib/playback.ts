@@ -1,10 +1,22 @@
 import { validCover } from "./library-sync";
 import type { Playback } from "./use-player";
-import type { Track } from "./catalog";
+import type { PlayOrigin, Track } from "./catalog";
 import { isLocal } from "./local-audio";
 
 export function uniqueTracks(list: Track[]) {
   return Array.from(new Map(list.map((t) => [t.id, t])).values());
+}
+
+// A queue's collection travels with it across restores and device transfers.
+export function queueOrigin(origin?: PlayOrigin | null): PlayOrigin | null {
+  if (!origin || typeof origin.id !== "string" || !origin.id.trim() || origin.id.length > 120 ||
+      typeof origin.name !== "string" || !origin.name.trim() ||
+      !["playlist", "album", "single", "ep", "podcast"].includes(origin.kind)) return null;
+  return {
+    id: origin.id, name: origin.name.trim().slice(0, 120), kind: origin.kind,
+    coverUrl: validCover(origin.coverUrl) ? origin.coverUrl : undefined,
+    source: typeof origin.source === "string" ? origin.source.slice(0, 120) : undefined,
+  };
 }
 
 // Standard uses one unbiased Fisher-Yates permutation. Fewer repeats
@@ -177,6 +189,7 @@ export function restore(
     return {
       track,
       queue,
+      origin: onDevice ? null : queueOrigin(value.origin),
       station: !onDevice && typeof value.station?.name === "string" &&
         value.station.name.trim() && value.station.name.length <= 120 &&
         (value.station.id === undefined || /^UC[\w-]{22}$/.test(value.station.id))

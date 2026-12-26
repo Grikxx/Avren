@@ -132,7 +132,7 @@
   .player-floating .player .timeline { inset:auto 13px 2px; }
   .player .now .public-plays { display:none; }
 }
-.avren.controls-square :is(.transport .play,.sample-play,.art span) { border-radius:27%; }
+.avren.controls-square :is(.transport .play,.sample-play,.cover-play) { border-radius:27%; }
 .avren.controls-outline :is(.transport .play,.sample-play) { background:transparent; color:var(--accent); box-shadow:inset 0 0 0 2px currentColor; }
 .avren:is(.seek-bold,.seek-bars) :is(.timeline input[type=range],.sample-progress) { height:7px; background-image:linear-gradient(90deg,var(--cta),var(--accent)); }
 .avren.seek-bars :is(.timeline input[type=range],.sample-progress) { height:10px; mask-image:repeating-linear-gradient(90deg,black 0 3px,transparent 3px 5px); }

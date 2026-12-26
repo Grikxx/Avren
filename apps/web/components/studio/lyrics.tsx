@@ -5,7 +5,7 @@ import { useState, useEffect, useRef } from "react";
 import { ListMusic, Music2, SlidersHorizontal, Search, X } from "lucide-react";
 import { api, message } from "@/lib/api";
 import { lyricQuery, rankLyrics, stamp, type Match } from "@/lib/lyrics";
-import { loadLyrics, type LyricSheet } from "@/lib/lyric-lookup";
+import { cachedLyrics, loadLyrics, type LyricSheet } from "@/lib/lyric-lookup";
 import { isLocal } from "@/lib/local-audio";
 import { usePosition } from "@/lib/use-player";
 import { useStudio } from "@/lib/studio";
@@ -24,7 +24,7 @@ function LyricsScreen({ id }: { id: string }) {
   const { music, open, owner, incognito, preloads } = useStudio();
   const { track } = music.state;
   const [saved, store] = useState(() => localStorage.getItem(id) || "");
-  const [sheet, show] = useState<LyricSheet>();
+  const [sheet, show] = useState<LyricSheet | undefined>(() => saved ? undefined : cachedLyrics(track, owner));
   const [editing, edit] = useState(false);
   const [offset, adjust] = useState(
     () => Number(localStorage.getItem(id + "-offset")) || 0,

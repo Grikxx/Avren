@@ -19,6 +19,10 @@ async function metadata(url, signal, authorized) {
   let target, body;
   if (route === "saavn") target = "https://www.jiosaavn.com/api.php" + url.search;
   else if (route === "itunes") target = "https://itunes.apple.com/search" + url.search;
+  else if (route === "lyrics") {
+    target = "https://lrclib.net/api/search" + url.search;
+    headers["User-Agent"] = "Avren (https://github.com/Grikxx/Avren)";
+  }
   else if (route === "archive") target = "https://archive.org/advancedsearch.php" + url.search;
   else if (route === "audius") target = "https://api.audius.co/v1/tracks/search" + url.search;
   else if (/^deezer\/(?:search|search\/artist|search\/album|artist\/\d+(?:\/top|\/albums|\/related)?)$/.test(route))

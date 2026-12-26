@@ -555,7 +555,7 @@ export class AudioEngine {
     }
     this.buffering(value);
   }
-  private async rescueSeek() {
+  private async rescueSeek(fallback = () => this.recover()) {
     const deck = this.active;
     if (!deck.id || !this.wanted) return;
     const position = this.lastPosition;
@@ -591,7 +591,7 @@ export class AudioEngine {
         if (ctrl.signal.aborted || token !== this.generation) return;
       }
     }
-    this.recover();
+    fallback();
   }
   private recover() {
     const deck = this.active;
@@ -649,6 +649,13 @@ export class AudioEngine {
         return;
       }
       const reconnect = () => this.reconnect(deck, id, position, step, isSynthetic);
+      // A receiving device can fail a mid-song range request immediately,
+      // before the seek watchdog fires. After one fresh stream, try a single
+      // complete read and seek locally, keeping the requested timestamp.
+      if (inSong && step === 2 && !deck.cached && navigator.onLine && !dataSaver()) {
+        void this.rescueSeek(reconnect);
+        return;
+      }
       if (inSong && step > 1) {
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = undefined;
