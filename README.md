@@ -1,167 +1,86 @@
 # Avren
 
-[Download for Android, Windows or Linux](https://github.com/Grikxx/Avren/releases/tag/v1.0.0) · [Open the web player](https://playavren.vercel.app)
+A cross-platform music player for Android, Windows, Linux, and the web.
 
-Create an account or sign in on each device. The apps fetch music directly and sync your library with the Avren server. For browser streaming, keep the signed-in desktop app open on the same computer and allow local network access.
+[Download v1.0.0](https://github.com/Grikxx/Avren/releases/tag/v1.0.0) · [Open the web player](https://playavren.vercel.app)
 
-See [Music in Avren](MUSIC.md) for setup, playback, full playlist imports and testing.
+Create an account or sign in on each device. The native apps fetch music directly and sync your library with the Avren server. For browser streaming, keep the signed-in desktop app open on the same computer and allow local network access.
 
-## Turborepo starter
+## Downloads
 
-This Turborepo starter is maintained by the Turborepo core team.
+Get the latest release artifacts from [GitHub Releases](https://github.com/Grikxx/Avren/releases/tag/v1.0.0):
 
-## Using this example
+| Platform | File | Notes |
+| --- | --- | --- |
+| Android (API 26+) | `Avren-1.0.0.apk` | Signed with Avren's release signing key |
+| Windows (x64) | `Avren-1.0.0-x64.exe` | Portable executable |
+| Linux (x86-64) | `Avren-1.0.0-x86_64.AppImage` | Make executable (`chmod +x`) and run |
+| Web | [playavren.vercel.app](https://playavren.vercel.app) | Streams via the local signed-in desktop app |
 
-Run the following command:
+Verify downloads against the `SHA256SUMS` file attached to the release.
 
-```sh
-npx create-turbo@latest
-```
+> **Android signing note:** `Avren-1.0.0.apk` uses Avren's release signing key. Earlier local test builds signed with a different key require a matching tester update to keep local data. Back up local files before changing signing channels.
 
-## What's inside?
+## Features
 
-This Turborepo includes the following packages/apps:
+- **Resilient playback** — Android uses the platform media renderer by default (with audio effects available in Sound settings), supports headset resume after pause, recovers from interrupted streams at the last playback position, and reuses completed local copies.
+- **Discovery & library** — Browse Home and Suggestions, search songs/artists/albums/links (`Ctrl+K`), manage Liked Songs, followed artists, albums, EPs, podcasts, downloads, and playlists (with import and pinning).
+- **Smarter shuffle & history** — Shuffle offers **Fewer repeats** and **Standard**. Recently Played groups playlists, and History shows the songs played from each playlist alongside a separate **Timeline**.
+- **Social & multi-device** — Real-time Chat, Jam listening sessions, Stats, device handoff, and compact incremental library sync across devices (without echoing the active device's own queue back).
+- **Appearance** — Settings → Appearance combines six themes (`Midnight`, `Ember`, `Iris`, `Ocean`, `Forest`, `Paper`), eight presets, 24 accent choices, saved looks, live previews, and fine-grained player, artwork, typography, lyrics, layout, and motion controls.
 
-### Apps and Packages
+## Repository Layout
 
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `eslint-config-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
+- `apps/web` — Next.js web/static client shared by the browser, desktop, and Android apps
+- `apps/api` — Express + TypeScript backend API (deployed to Render)
+- `packaging/desktop` — Electron packaging for Windows portable `.exe` and Linux `.AppImage`
+- `packaging/android` — Native Android wrapper, playback service, and APK build script
+- `packages/` — Shared UI, ESLint, and TypeScript workspace packages
+- `scripts/` — Setup, dev, build, verification, and native-tool scripts
 
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
+## Development
 
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
+Requirements: Node.js `>=20.12`, pnpm `9`.
 
 ```sh
-cd my-turborepo
-turbo build
+# Install dependencies, audio tooling, and Playwright Chromium shell
+npm run setup
+
+# Start local development
+npm run dev
+
+# Build API, static web output, and offline service worker
+npm run build
+
+# Start production API server locally
+npm start
 ```
 
-Without global `turbo`, use your package manager:
+### Verification
 
 ```sh
-cd my-turborepo
-npx turbo build
-pnpm dlx turbo build
-pnpm exec turbo build
+npm test              # API unit tests
+npm run check-types   # Type-check API and web
+npm run lint          # Lint web app
+npm run test:desktop  # Desktop checks
+npm run test:browser  # Browser player checks
+npm run test:android  # Android checks
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+### Packaging
 
 ```sh
-turbo build --filter=docs
+npm run package:desktop   # Build Linux AppImage and Windows portable exe into release/desktop/
+npm run package:android   # Build Android APK (requires Android SDK build-tools 35.0.0 & platform 35)
 ```
 
-Without global `turbo`:
+Release binaries and signing keys stay outside Git (ignored via `.gitignore`).
 
-```sh
-npx turbo build --filter=docs
-pnpm exec turbo build --filter=docs
-pnpm exec turbo build --filter=docs
-```
+## Deployment
 
-### Develop
+- **Web player** — Deployed to Vercel using root [`vercel.json`](vercel.json), which builds `apps/web/out` and rewrites `/api/*` to the API server.
+- **API server** — Deployed to Render using [`render.yaml`](render.yaml) on branch `deploy/avren` (`autoDeployTrigger: off`). Health check endpoint: `/hi`.
 
-To develop all apps and packages, run the following command:
+## Third-Party Software
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo dev
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo dev
-pnpm exec turbo dev
-pnpm exec turbo dev
-```
-
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo dev --filter=web
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo dev --filter=web
-pnpm exec turbo dev --filter=web
-pnpm exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-pnpm exec turbo login
-pnpm exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-pnpm exec turbo link
-pnpm exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+See [`packaging/THIRD_PARTY.md`](packaging/THIRD_PARTY.md) for licensing notes covering yt-dlp, youtubedl-android / CPython, Electron, Next.js, React, and other bundled dependencies.
