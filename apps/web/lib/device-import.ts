@@ -55,7 +55,11 @@ function track(id: string, title: string, artist: string, duration?: number): Tr
 
 function musicTrack(item: MusicItem, artist = "") {
   const first = item.flex_columns[0]?.title.runs?.[0];
-  const id = item.id || (first && "endpoint" in first && first.endpoint?.payload?.videoId);
+  const overlay = item.overlay && "content" in item.overlay ? (item.overlay.content as { endpoint?: { payload?: { videoId?: string } } }) : undefined;
+  const id = item.id ||
+    (first && "endpoint" in first ? first.endpoint?.payload?.videoId : undefined) ||
+    item.endpoint?.payload?.videoId ||
+    overlay?.endpoint?.payload?.videoId;
   const names = (item.artists?.length ? item.artists : item.authors)?.map(a => a.name).join(", ");
   const song = track(typeof id === "string" ? id : "", item.title || item.flex_columns[0]?.title.text || "",
     names || item.author?.name || artist || item.flex_columns[1]?.title.text || "", item.duration?.seconds);
@@ -128,7 +132,18 @@ export function deviceImporter(signal: AbortSignal) {
       const label = header?.subtitle?.text || "";
       if (/^EP\b/i.test(label)) list.kind = "ep";
       if (/^Single\b/i.test(label)) list.kind = "single";
-      append(album.contents.map(item => ({ song: musicTrack(item, artist), video: item.item_type === "video" })));
+      const rows = album.contents.map(item => ({ song: musicTrack(item, artist), video: item.item_type === "video" }));
+      if (rows.some(r => /^[\w-]{11}$/.test(r.song.id) && r.song.title)) {
+        append(rows);
+      } else {
+        const listId = typeof album.url === "string" ? album.url.match(/[?&]list=([\w-]{10,90})/)?.[1] : undefined;
+        if (listId) {
+          const musicList = await yt.music.getPlaylist(listId).catch(() => undefined);
+          const listRows = (musicList?.items ?? []).flatMap(item =>
+            item instanceof YTNodes.MusicResponsiveListItem ? [{ song: musicTrack(item, artist), video: item.item_type === "video" }] : []);
+          if (listRows.some(r => /^[\w-]{11}$/.test(r.song.id) && r.song.title)) append(listRows);
+        }
+      }
     } else {
       const id = source.replace(/^MPSP(?=PL)|^VL/, "");
       if (source.startsWith("MPSPPL")) list.kind = "podcast";

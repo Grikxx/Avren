@@ -21,6 +21,7 @@ import { listeningHistory, buildRecentGroups, type RecentItem } from "@/lib/hist
 import { api, message } from "@/lib/api";
 import { getArtistNameHint, getEntityRawId, rememberArtistNameHint } from "@/lib/search-client";
 import { deviceAlbumPage, deviceArtistPage, devicePlaylistPage, hasLocalMetaBridge } from "@/lib/device-meta";
+import { deviceImporter } from "@/lib/device-import";
 import { useStudio } from "@/lib/studio";
 import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
@@ -290,37 +291,49 @@ function Release() {
           setArtist(data);
         })()
       : (async () => {
-          if (source.startsWith("sv_") && hasLocalMetaBridge()) {
-            const local = isPlaylistPage
-              ? await devicePlaylistPage(source, nameHint, rawId, request.signal).catch(() => undefined)
-              : await deviceAlbumPage(source, nameHint, rawId, request.signal).catch(() => undefined);
-            if (local) {
-              setAlbum(local);
-              return;
-            }
-          }
-          try {
-            const data = await api<Playlist>(
-              "playlist",
-              {
-                source,
-                ...(nameHint ? { name: nameHint } : {}),
-                ...(rawId ? { providerId: rawId } : {}),
-                ...(source.startsWith("sv_") || source.startsWith("MPRE") ? { kind: pageKind } : {}),
-              },
-              request.signal,
-            );
-            setAlbum(data);
-          } catch (err) {
-            if (!isPlaylistPage && source.startsWith("MPRE") && nameHint && hasLocalMetaBridge()) {
-              const local = await deviceAlbumPage(source, nameHint, undefined, request.signal).catch(() => undefined);
+          if (hasLocalMetaBridge()) {
+            if (source.startsWith("sv_")) {
+              const local = isPlaylistPage
+                ? await devicePlaylistPage(source, nameHint, rawId, request.signal).catch(() => undefined)
+                : await deviceAlbumPage(source, nameHint, rawId, request.signal).catch(() => undefined);
               if (local) {
                 setAlbum(local);
                 return;
               }
+            } else {
+              // Read MPRE/PL/OLAK/Spotify releases directly on-device ($0 Render bandwidth, avoids datacenter blocks).
+              const direct = await deviceImporter(request.signal).read(source).catch(() => undefined);
+              const tracks = direct?.credits.flatMap((c) => (c.song ? [c.song] : [])) ?? [];
+              if (direct && tracks.length) {
+                setAlbum({
+                  id: source,
+                  name: direct.name,
+                  source,
+                  ...(direct.kind ? { kind: direct.kind } : {}),
+                  tracks,
+                });
+                return;
+              }
+              if (!isPlaylistPage && source.startsWith("MPRE") && nameHint) {
+                const local = await deviceAlbumPage(source, nameHint, undefined, request.signal).catch(() => undefined);
+                if (local) {
+                  setAlbum(local);
+                  return;
+                }
+              }
             }
-            throw err;
           }
+          const data = await api<Playlist>(
+            "playlist",
+            {
+              source,
+              ...(nameHint ? { name: nameHint } : {}),
+              ...(rawId ? { providerId: rawId } : {}),
+              ...(source.startsWith("sv_") || source.startsWith("MPRE") ? { kind: pageKind } : {}),
+            },
+            request.signal,
+          );
+          setAlbum(data);
         })();
     pending.catch((e) => {
       if (!request.signal.aborted) fail(message(e));
