@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Check, Palette, Play, SkipBack, SkipForward, AudioLines, EyeOff,
+  Check, AudioLines, EyeOff,
   Heart, CircleMinus, Sparkles,
   ListPlus,
   LogOut,
@@ -11,7 +11,7 @@ import {
   X,
   SquarePlay,
 } from "lucide-react";
-import { useStudio, themes } from "@/lib/studio";
+import { useStudio } from "@/lib/studio";
 import { useSwipe } from "./gestures";
 import { api, message, type Account } from "@/lib/api";
 import { browserBridge } from "@/lib/audio-cache";
@@ -133,31 +133,11 @@ export function Auth() {
     </form>
   );
 }
-function ThemePicker() {
-  const { theme, appearance } = useStudio();
-  return (
-    <div className="swatches" role="group" aria-label="Color theme">
-      {themes.map((t) => (
-        <button key={t} aria-pressed={theme === t} onClick={() => appearance(t)}>
-          <span className={"theme-preview " + t} aria-hidden="true">
-            <span className="theme-scene"><i /><i /></span>
-            <span className="theme-player">
-              <SkipBack /><Play fill="currentColor" /><SkipForward />
-            </span>
-          </span>
-          <span className="theme-name">{t}{theme === t && <Check />}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function Settings() {
   const {
     incognito,
     setIncognito,
-    motion,
-    animate,
+    music,
     user,
     open,
     navigate,
@@ -167,18 +147,8 @@ function Settings() {
     <div className="stack">
       <h2>Settings</h2>
       <AppDownloads />
-      <h4>Appearance</h4>
-      <ThemePicker />
       <CustomizeButton/>
-      <button
-        className="action suggest-toggle motion-toggle"
-        role="switch"
-        aria-checked={motion}
-        onClick={() => animate(!motion)}
-      >
-        Animations
-        <span />
-      </button>
+      <h4>Privacy</h4>
       <button
         className="action suggest-toggle motion-toggle"
         role="switch"
@@ -188,6 +158,14 @@ function Settings() {
         Pause history
         <span />
       </button>
+      <h4>Playback</h4>
+      <label className="action">Shuffle style
+        <select aria-label="Shuffle style" value={music.fewerRepeats ? "fresh" : "standard"}
+          onChange={event => music.shuffleSettings(event.target.value === "fresh")}>
+          <option value="fresh">Fewer repeats</option>
+          <option value="standard">Standard</option>
+        </select>
+      </label>
       <button className="action" onClick={() => open("sound")}>
         <AudioLines /> Sound settings
       </button>
@@ -524,23 +502,23 @@ export function Panels() {
     <dialog
       ref={ref}
       className={panel === "lyrics" ? "lyrics-dialog" : undefined}
-      onCancel={() => open("")}
+      onCancel={e => { e.preventDefault(); open(panel === "customize" ? "settings" : ""); }}
       data-panel={panel}
       aria-label={panel === "mix" ? "Song mixes" : panel}
       onClick={(e) => {
         if (e.target === ref.current) open("");
       }}
     >
-      {client === "android" && panel && panel !== "lyrics" && (
+      {client === "android" && panel && panel !== "lyrics" && panel !== "customize" && (
         <button className="phone-grip" aria-label="Dismiss sheet" {...drag} onClick={() => open("")}><span/></button>
       )}
-      {panel && panel !== "lyrics" && (
+      {panel && panel !== "lyrics" && panel !== "customize" && (
         <button className="dismiss" title="Close" onClick={() => open("")}>
           <X size={19} />
         </button>
       )}
       <div className="panel" key={owner}>
-        {panel && panel !== "lyrics" && (
+        {panel && panel !== "lyrics" && panel !== "customize" && (
           <>
             <Recovery />
             {toast && panel!=="jam" && <small className="panel-message" role="status">{toast}</small>}
@@ -581,12 +559,6 @@ export function Panels() {
           <Auth />
         ) : panel === "customize" ? (
           <Customize/>
-        ) : panel === "themes" ? (
-          <div className="stack">
-            <h2><Palette />Choose theme</h2>
-            <ThemePicker />
-            <CustomizeButton/>
-          </div>
         ) : panel === "settings" ? (
           <Settings />
         ) : panel === "devices" ? (

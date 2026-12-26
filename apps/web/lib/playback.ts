@@ -1,3 +1,4 @@
+import { validCover } from "./library-sync";
 import type { Playback } from "./use-player";
 import type { Track } from "./catalog";
 import { isLocal } from "./local-audio";
@@ -6,13 +7,30 @@ export function uniqueTracks(list: Track[]) {
   return Array.from(new Map(list.map((t) => [t.id, t])).values());
 }
 
-export function shuffled(queue: Track[], first?: string) {
-  const ids = queue.filter((t) => t.id !== first).map((t) => t.id);
-  for (let i = ids.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+// Standard uses one unbiased Fisher-Yates permutation. Fewer repeats
+// compares random orders on device, weighting recent songs near the front.
+export function shuffled(queue: Track[], first?: string, recent: readonly Track[] = [], random = Math.random) {
+  const ids = [...new Set(queue.map(t => t.id))];
+  const fixed = first && ids.includes(first) ? [first] : [];
+  const pool = fixed.length ? ids.filter(id => id !== first) : ids;
+  const weights = new Map(recent.slice(0, 100).map((t, i) => [t.id, 1 / (1 + i / 8)]));
+  let best = pool, penalty = Infinity;
+  for (let pass = 0; pass < (weights.size ? 8 : 1); pass++) {
+    const order = pool.slice();
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [order[i], order[j]] = [order[j]!, order[i]!];
+    }
+    let score = 0;
+    for (let i = 0; i < Math.min(40, order.length); i++)
+      score += (weights.get(order[i]!) ?? 0) / (i + 1);
+    if (score < penalty) {
+      best = order;
+      penalty = score;
+      if (!score) break;
+    }
   }
-  return first ? [first, ...ids] : ids;
+  return [...fixed, ...best];
 }
 export function playOrder(s: Playback) {
   if (!s.shuffle || !s.order) return s.queue;
@@ -58,7 +76,7 @@ export function playTrail(
     past = retained;
   }
   // A new play request, shuffle or explicit queue edit supersedes redo.
-  if (change.queue || change.shuffle !== undefined) future = [];
+  if (change.queue || change.order || change.shuffle !== undefined) future = [];
   return { past, future };
 }
 
@@ -139,9 +157,7 @@ export function restore(
           typeof song.artist !== "string" ||
           !Number.isFinite(song.duration) ||
           song.duration < 0 ||
-          !/^(?:\/art\/[\w-]+\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\/[A-Za-z0-9_.~%=&?+/-]+)$/.test(
-            song.coverUrl,
-          )
+          !validCover(song.coverUrl)
         )
           return [];
         return [song];

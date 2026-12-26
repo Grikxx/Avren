@@ -17,7 +17,7 @@ import {
   Users,
 } from "lucide-react";
 import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type PlayOrigin, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
-import { buildRecentGroups } from "@/lib/history-groups";
+import { listeningHistory, buildRecentGroups, type RecentItem } from "@/lib/history-groups";
 import { api, message } from "@/lib/api";
 import { getArtistNameHint, getEntityRawId, rememberArtistNameHint } from "@/lib/search-client";
 import { deviceAlbumPage, deviceArtistPage, devicePlaylistPage, hasLocalMetaBridge } from "@/lib/device-meta";
@@ -484,16 +484,7 @@ function TrackCollection({
                 </button>
                 <button
                   title="Shuffle play"
-                  onClick={() =>
-                    music.play(
-                      list[Math.floor(Math.random() * list.length)]!,
-                      list,
-                      false,
-                      true,
-                      undefined,
-                      origin,
-                    )
-                  }
+                  onClick={() => music.shufflePlay(list, origin)}
                 >
                   <Shuffle />
                 </button>
@@ -663,44 +654,52 @@ function TrackCollection({
 }
 
 function HistoryView() {
-  const { music, library, update, navigate } = useStudio();
-  const items = useMemo(() => buildRecentGroups(library), [library]);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const total = library.history.length;
+  const { music, library, update, navigate, rowHeight } = useStudio();
+  const items = useMemo(() => listeningHistory(library), [library]);
+  const songs = useMemo(() => uniqueTracks(items.map(item => item.track)), [items]);
+  const total = items.length;
+  const [timeline, setTimeline] = useState(false);
+  const [expanded, expand] = useState<Record<string,boolean>>({});
+  const groups = useMemo(()=>buildRecentGroups(library, items), [library,items]);
+  const rows = useMemo(() => {
+    const output: RecentItem[] = [];
+    if (timeline) return items.map((entry): RecentItem => ({ type:"track", id:entry.id, track:entry.track, entry }));
+    for (const group of groups) {
+      output.push(group);
+      if (group.type === "collection" && expanded[group.id]) {
+        for (const entry of group.plays)
+          output.push({ type:"track", id:entry.id, track:entry.track, entry });
+      }
+    }
+    return output;
+  }, [groups, expanded, items, timeline]);
   return (
     <>
       <div className="collection-head playlist-head">
-        <PlaylistArt entry={{ id: "history", name: "History", tracks: library.history }} size={1080} />
+        <PlaylistArt entry={{ id: "history", name: "History", tracks: songs }} size={1080} />
         <div>
-          <small>{total} {total === 1 ? "song" : "songs"}</small>
+          <small>{total} {total === 1 ? "play" : "plays"}</small>
           <h1>History</h1>
           <div className="collection-actions">
-            {library.history[0] && (
+            {songs[0] && (
               <>
                 <button
                   className="primary"
-                  onClick={() => music.play(library.history[0]!, library.history, false, false)}
+                  onClick={() => music.play(songs[0]!, songs, false, false)}
                 >
                   <Play fill="currentColor" />
                   Play all
                 </button>
                 <button
                   title="Shuffle play"
-                  onClick={() =>
-                    music.play(
-                      library.history[Math.floor(Math.random() * library.history.length)]!,
-                      library.history,
-                      false,
-                      true,
-                    )
-                  }
+                  onClick={() => music.shufflePlay(songs)}
                 >
                   <Shuffle />
                 </button>
               </>
             )}
-            <DownloadButton tracks={library.history} />
-            <ShareButton item={{ kind: "playlist", title: "History", tracks: library.history }} />
+            <DownloadButton tracks={songs} />
+            <ShareButton item={{ kind: "playlist", title: "History", tracks: songs }} />
             <button className="text-btn" onClick={() => navigate("stats")}>Stats</button>
             <button
               className="text-btn"
@@ -717,68 +716,28 @@ function HistoryView() {
       {!items.length ? (
         <div className="empty">
           <ListMusic />
-          <p>Songs and playlists you play will appear here.</p>
+          <p>Songs you play will appear here.</p>
           <button className="primary" onClick={() => navigate("search")}>Find music</button>
         </div>
       ) : (
-        <div className="history-groups">
-          {items.map((item, idx) => {
-            if (item.type === "track") {
-              return <Row key={item.track.id} track={item.track} list={library.history} />;
-            }
-            const { origin, tracks: played, playlist } = item;
-            const label = origin.kind === "playlist" ? "Playlist" : releaseLabel[origin.kind];
-            const isOpen = expanded[origin.id] ?? idx < 3;
-            return (
-              <section key={origin.id} className="history-group">
-                <div className="history-group-head">
-                  <button className="history-group-open" onClick={() => navigate(origin.id)}>
-                    {playlist ? (
-                      <PlaylistArt entry={playlist} />
-                    ) : (
-                      <CoverImage url={origin.coverUrl || played[0]?.coverUrl || "/art/records.jpg"} />
-                    )}
-                    <span className="labels">
-                      <b>{origin.name}</b>
-                      <small>{label} · {played.length} {played.length === 1 ? "song" : "songs"} played</small>
-                    </span>
-                  </button>
-                  <button
-                    title={"Play " + origin.name}
-                    aria-label={"Play " + origin.name}
-                    onClick={() =>
-                      music.play(
-                        played[0]!,
-                        playlist?.tracks.length ? playlist.tracks : played,
-                        false,
-                        false,
-                        undefined,
-                        origin,
-                      )
-                    }
-                  >
-                    <Play size={16} fill="currentColor" />
-                  </button>
-                  <button
-                    className="history-toggle"
-                    aria-expanded={isOpen}
-                    aria-label={(isOpen ? "Collapse " : "Expand ") + origin.name}
-                    onClick={() => setExpanded((old) => ({ ...old, [origin.id]: !isOpen }))}
-                  >
-                    <ChevronRight size={17} />
-                  </button>
-                </div>
-                {isOpen && (
-                  <div className="history-group-songs">
-                    {played.map((t) => (
-                      <Row key={t.id} track={t} list={playlist?.tracks.length ? playlist.tracks : played} origin={origin} />
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
+        <>
+          <div className="mix-filters history-mode" role="group" aria-label="History view">
+            <button aria-pressed={!timeline} onClick={()=>setTimeline(false)}>By playlist</button>
+            <button aria-pressed={timeline} onClick={()=>setTimeline(true)}>Timeline</button>
+          </div>
+          <ContinuousList items={rows} height={rowHeight} className="song-list play-history">
+            {item => item.type === "track"
+              ? <Row key={item.id} historyItem={item.entry} track={item.track} list={songs}/>
+              : <button key={item.id} className="recent-collection-row history-toggle"
+                  aria-expanded={!!expanded[item.id]}
+                  onClick={()=>expand(old=>({...old,[item.id]:!old[item.id]}))}>
+                  <span className="recent-collection-art">{item.playlist ? <PlaylistArt entry={item.playlist}/> :
+                    <CoverImage url={item.origin.coverUrl || item.tracks[0]?.coverUrl || "/art/records.jpg"}/>}</span>
+                  <span className="labels"><b>{item.origin.name}</b><small>{item.plays.length} {item.plays.length === 1 ? "play" : "plays"} · {item.plays[0]?.track.title}</small></span>
+                  <ChevronRight size={17}/>
+                </button>}
+          </ContinuousList>
+        </>
       )}
     </>
   );

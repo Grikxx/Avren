@@ -53,6 +53,12 @@ export class ApiError extends Error {
   }
 }
 
+export function transientError(error: unknown) {
+  return error instanceof ApiError
+    ? error.status >= 500 || error.status === 408 || error.status === 429
+    : error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+}
+
 export async function api<T>(
   path: string,
   body?: unknown,

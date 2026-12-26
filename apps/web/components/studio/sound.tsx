@@ -231,7 +231,7 @@ export function SoundPanel() {
   const { sound, settings, engine } = music;
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const analyser = engine.current?.analyser;
+    const analyser = engine.current?.usingEffects ? engine.current.analyser : undefined;
     const ctx = canvas.current?.getContext("2d");
     if (!ctx || !analyser || !motion) return;
     const data = new Uint8Array(analyser.frequencyBinCount);
@@ -249,12 +249,12 @@ export function SoundPanel() {
     }
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [engine, motion, music.state.track.id]);
+  }, [engine, motion, music.state.track.id, sound]);
   return (
     <>
       <h2>Sound settings</h2>
       <QualityControls />
-      {motion && music.state.track.id && !music.remote && (
+      {motion && music.state.track.id && !music.remote && engine.current?.usingEffects && (
         <canvas className="scope" width={400} height={80} ref={canvas} />
       )}
       <div className="compact">

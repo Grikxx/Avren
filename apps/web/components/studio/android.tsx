@@ -6,8 +6,8 @@ import {
   Search, SkipBack, SkipForward, Users, X,
 } from "lucide-react";
 import { useStudio } from "@/lib/studio";
-import { isPlaylist, releaseLabel, tracks, type Track } from "@/lib/catalog";
 import { buildRecentGroups } from "@/lib/history-groups";
+import { isPlaylist, releaseLabel, tracks, type Track } from "@/lib/catalog";
 import { isLocal } from "@/lib/local-audio";
 import { usePosition } from "@/lib/use-player";
 import { Artwork, CoverImage, PlaylistArt, RecordDisc } from "./artwork";
@@ -38,7 +38,7 @@ export function AndroidTabs() {
         transform: "translateX(" + Math.max(0, selected) * 100 + "%)", opacity: selected < 0 ? 0 : 1,
       }}/>
       {tabs.map((tab, i) => {
-        return <button key={tab} aria-current={selected === i ? "page" : undefined} onClick={() => {
+        return <button key={tab} aria-label={labels[i]} aria-current={selected === i ? "page" : undefined} onClick={() => {
           if (phoneSearch && page === tab) return closePhoneSearch();
           navigate(tab);
         }}>
@@ -93,29 +93,6 @@ export function RefreshIndicator() {
   return <span aria-hidden={!refreshing} role="status" aria-label="Refreshing library"
     className={"phone-refresh" + (refreshing ? " busy" : "")}>
     <RefreshCw className={refreshing ? "buffering" : ""}/>
-  </span>;
-}
-
-function MixRecord({ playing }: { playing: boolean }) {
-  return <span className="phone-disc" data-playing={playing} aria-hidden="true">
-    <svg className="press-label" viewBox="0 0 120 120">
-      <defs>
-        <linearGradient id="sunset" x1="0" x2="0" y1="0" y2="1">
-          <stop stopColor="#ffe5a2"/><stop offset=".64" stopColor="#ff805d"/><stop offset="1" stopColor="#fc5084"/>
-        </linearGradient>
-        <path id="press-type" d="M60 60m-44 0a44 44 0 1 1 88 0a44 44 0 1 1-88 0"/>
-      </defs>
-      <circle cx="60" cy="60" r="60" fill="url(#sunset)"/>
-      <circle cx="60" cy="60" r="56" stroke="currentColor" fill="none"/>
-      <text fill="currentColor" fontSize="10" fontWeight="850" letterSpacing="2.4">
-        <textPath href="#press-type" textLength="276">✦ AVREN ✦ DAILY MIX ✦ AVREN ✦ DAILY MIX </textPath>
-      </text>
-      <circle cx="60" cy="60" r="40" fill="#291520"/>
-      <circle cx="60" cy="56" r="26" fill="url(#sunset)"/>
-      <path fill="#291520" d="M22 60h76v7H22zm0 10h76v5H22zm0 9h76v5H22z"/>
-      <path fill="#ffbd83" d="M26 67h68v2H26zm4 7h60v2H30zm5 7h50v2H35zm8 7h34v2H43z"/>
-    </svg>
-    <i/><i/>
   </span>;
 }
 
@@ -192,8 +169,8 @@ function SectionLink({ title, to }: { title: string; to: string }) {
 export function AndroidHome({ daily }: { daily: Track[] }) {
   const { music, library, design, account, navigate } = useStudio();
   const recent = library.history.length > 0 && design.recent !== "Hidden";
-  const recentItems = useMemo(() => buildRecentGroups(library), [library]);
   const songs = daily.length ? daily : tracks;
+  const recentItems = useMemo(() => buildRecentGroups(library), [library]);
   const shelf = recent ? library.history : songs;
   const lists = library.playlists.filter(isPlaylist).sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
   const quick = [
@@ -208,6 +185,8 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
         <span><Icon fill={id === "liked" ? "currentColor" : "none"}/></span>{label}
       </button>)}
     </div>}
+    <div className="home-sections">
+    <section className="home-recent">
     <SectionLink title={recent ? "Recently played" : "Picked for you"} to={recent ? "history" : "suggestions"}/>
     {recent && design.recent === "Rows" ? recentItems.slice(0, 4).map(item =>
       item.type === "collection" ? (
@@ -263,14 +242,27 @@ export function AndroidHome({ daily }: { daily: Track[] }) {
         })}
       </div>
     )}
-    {!!lists.length && <>
+    </section>
+    {!!lists.length && design.listshelf === "Show" && <section className="home-lists">
       <SectionLink title="Your playlists" to="library"/>
       <div className="phone-shelf">
         {lists.slice(0, 10).map(p => <button key={p.id} onClick={() => navigate(p.id)}>
           <PlaylistArt entry={p}/><b>{p.name}</b><small>{p.tracks.length} songs</small>
         </button>)}
       </div>
-    </>}
+    </section>}
+    {!!library.likes.length && (design.likeshelf === "Show" || (design.likeshelf === "Auto" && design.first === "Likes")) &&
+      <section className="home-likes">
+        <SectionLink title="Liked songs" to="liked"/>
+        <div className="phone-shelf">
+          {library.likes.slice(0, 12).map(track => <button key={track.id} onClick={() =>
+            music.state.track.id === track.id ? music.toggle() : music.play(track, library.likes)}>
+            <span className="phone-cover"><Artwork track={track} size={512}/></span>
+            <b>{track.title}</b><small>{track.artist}</small>
+          </button>)}
+        </div>
+      </section>}
+    </div>
     <SectionLink title={recent ? "Picked for you" : "More to explore"} to="suggestions"/>
     {(recent ? songs : songs.slice(5)).slice(0, 6).map(track =>
       <Row key={track.id} track={track} list={songs}/>)}
@@ -384,7 +376,7 @@ function MiniPlayer() {
   return <footer className="phone-mini" {...swipe} inert={music.expanded}>
     <Artwork className="phone-ambient" track={track}/>
     <button className="mini-open" aria-label="Now playing" onClick={() => music.expand(true)}>
-      <Artwork track={track}/>
+      <Artwork key={"art-"+track.id} track={track}/>
       <span key={track.id}><b>{track.title}</b><small>{music.remote ? "Playing remotely" : track.artist}</small></span>
     </button>
     <button aria-label="Previous" onClick={() => music.step(-1)}><SkipBack fill="currentColor"/></button>
@@ -422,7 +414,7 @@ function FullPlayer() {
       </header>
       <div className="phone-art">
         <div className="phone-deck" key={track.id}>
-          {design.artwork === "Vinyl" && <span className="phone-disc" aria-hidden="true"/>}
+          {["Vinyl", "Sleeve"].includes(design.artwork) && <span className="phone-disc" aria-hidden="true"/>}
           <Artwork className="phone-jacket" track={track} size={1080}/>
         </div>
       </div>
@@ -438,7 +430,7 @@ function FullPlayer() {
       </div>
     </div>
     <div className="phone-controls">
-      <Timeline key={track.id} wave={design.seek === "Line"}/><Transport/>
+      <Timeline key={track.id} wave={design.seek === "Wave"}/><Transport/>
       <div className="phone-actions">
         <button onClick={() => open("lyrics")}><MicVocal/>Lyrics</button>
         <button onClick={() => open("queue")}><ListMusic/>Queue</button>

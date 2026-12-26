@@ -179,6 +179,34 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   assert.equal(restored.source, fullList.source);
   assert.equal(restored.folder, "Night");
   assert.deepEqual(restored.unmatched, fullList.unmatched);
+  const item = {
+    id: "list-1234567890124",
+    name: "Imported playlist with a long name from a music service",
+    tracks: [{ ...tracks[1], id: "sv_abcdefgh", artistId: "sv_12345678", albumId: "dz_12345678",
+      coverUrl: "https://c.saavncdn.com/123/Title-(Deluxe)!-500x500.jpg" }],
+  };
+  await call("library", a, { playlistEdit: { type: "add", item } });
+  await call("library", a, { playlistEdit: { type: "add", item } }, 409);
+  await call("library", c, { playlistEdit: { type: "replace", item } }, 409);
+  await call("library", a, { playlistEdit: { type: "replace", item: { ...item, name: "Renamed" } } });
+  const edited = (await call("me", b)).data.library.playlists;
+  assert.equal(edited[0].name, "Renamed");
+  assert.equal(edited[0].tracks[0].artistId, "sv_12345678");
+  assert.deepEqual(edited[1], restored);
+  await call("library", a, { playlistEdit: { type: "remove", id: item.id } });
+  assert.deepEqual((await call("me", b)).data.library.playlists, [restored]);
+  const listenEdit = { track: item.tracks[0], entry: { ...listen, id: item.tracks[0]!.id, seconds: 0 } };
+  for (const seconds of [0, 1, 1, 40]) {
+    listenEdit.entry.seconds = seconds;
+    const ack = await call("library", a, { listenEdit });
+    assert.deepEqual(ack.data, { ok: true });
+  }
+  const fresh = (await call("me", b)).data.library;
+  assert.equal(fresh.history.length, 1);
+  assert.equal(fresh.listens.length, 3);
+  assert.equal(fresh.listens[0].seconds, 40);
+  assert.equal(fresh.playlists[0].tracks.length, 5200);
+  await call("library", a, { history: [], listens: [{ ...listen, feedback: "completed" }, listen] });
   await call(
     "library",
     b,
@@ -215,9 +243,9 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     false,
   );
 
-  async function live(cookie: string, device: string) {
+  async function live(cookie: string, device: string, edits = false) {
     const response = await fetch(
-      base + "live?device=" + device + "&label=Test",
+      base + "live?device=" + device + "&label=Test" + (edits ? "&patch=2" : ""),
       { headers: { cookie }, signal: abort.signal },
     );
     const stream = response
@@ -242,7 +270,7 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   }
   const device = "device-one-001",
     second = "device-two-002";
-  const here = await live(a, device),
+  const here = await live(a, device, true),
     there = await live(b, second),
     other = await live(c, "device-other");
   assert.equal((await there("live")).devices.length, 2);
@@ -262,6 +290,11 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
   };
   await call("control", a, { type: "report", device, state });
   assert.equal((await there("live")).playback.position, 12);
+  let mirror = await here("live");
+  while (!mirror.active) mirror = await here("live");
+  assert.equal(mirror.active, device);
+  assert.equal(mirror.playback, null);
+  assert(Buffer.byteLength(JSON.stringify(mirror)) < 256, "Queue must never echo to its sender");
   await call("control", b, {
     type: "control",
     device: second,

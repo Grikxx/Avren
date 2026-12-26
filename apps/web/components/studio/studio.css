@@ -545,7 +545,17 @@ img[src*="i.ytimg.com/vi/"][src$="/hqdefault.jpg"] {object-view-box:inset(12.5% 
   .release-grid small {font-size:12px}
 }
 
-/* Grouped History & Recently Played collection rows */
+.avren .play-history .track-row time.played-at {
+  display:block; flex:none; width:auto; white-space:nowrap; text-align:right; font-size:12px; color:var(--sub);
+}
+.played-at small { display:block; color:var(--muted); font-size:10px; margin-top:3px; }
+.avren .play-history .song-info small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.avren .play-history .song-info .artist-links { display:inline; }
+@media(max-width:480px) {
+  .avren .play-history .track-row time.played-at { font-size:11px; }
+  .avren .play-history .song-info { gap:7px; }
+  .avren .play-history .track-row button[title="Like"],.avren .play-history .track-row button[title="Unlike"] { display:none; }
+}
 .recent-collection-row {
   display:flex;align-items:center;gap:12px;width:100%;text-align:left;
   padding:8px 10px;border-radius:12px;min-height:60px
@@ -556,23 +566,3 @@ img[src*="i.ytimg.com/vi/"][src$="/hqdefault.jpg"] {object-view-box:inset(12.5% 
 .recent-collection-row .labels {flex:1;min-width:0}
 .recent-collection-row .labels b,.recent-collection-row .labels small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .recent-collection-row .labels small {color:var(--muted);font-size:12.5px}
-.history-groups {display:grid;gap:10px;margin-top:16px}
-.history-group {
-  border-radius:16px;background:var(--soft);border:1px solid var(--line);overflow:hidden
-}
-.history-group-head {
-  display:flex;align-items:center;gap:6px;padding:10px 10px 10px 12px
-}
-.history-group-open {
-  display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;padding:0
-}
-.history-group-open img,.history-group-open .playlist-art {width:50px;height:50px;flex:none;border-radius:10px;object-fit:cover}
-.history-group-open .labels {min-width:0}
-.history-group-open b,.history-group-open small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.history-group-open b {font-size:15px}
-.history-group-open small {font-size:12.5px;color:var(--muted)}
-.history-group-head>button:not(.history-group-open) {
-  width:38px;height:38px;flex:none;border-radius:50%;background:var(--surface)
-}
-.history-toggle[aria-expanded=true] svg {transform:rotate(90deg)}
-.history-group-songs {border-top:1px solid var(--line);padding:4px 8px 6px}

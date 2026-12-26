@@ -30,7 +30,7 @@ export function matchesArtist(track: Track, artist: ArtistCredit) {
     ? artist.id === a.id : canonical(a.name) === canonical(artist.name));
 }
 
-function recording(t: Track) {
+export function recording(t: Track) {
   return canonical(mainArtist(t.artist)) + "/" + normalized(cleanCredits(t).title);
 }
 

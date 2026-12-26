@@ -19,6 +19,8 @@ import {
   HttpError,
   name,
   library,
+  playlistEdit,
+  listenEdit,
   videoId,
 } from "./db";
 import { spotify, matchSongs } from "./spotify";
@@ -31,7 +33,7 @@ import { getFastPath, rememberFastPath } from "./mesh-router";
 import { enrichTrack, saveTrackMeta } from "./metadata-graph";
 import { healthSnapshot } from "./provider-health";
 import { computeReward, contextBucket, loadBrainState, recordTransitionEdge, resetBanditArms, updateBanditArm } from "./bandit";
-import { broadcast, broadcastLibraryChange, connect, control, revoke, jam } from "./live";
+import { broadcast, broadcastLibraryChange, broadcastEdit, connect, control, revoke, jam } from "./live";
 import { challenges, comparisons, compare, changeMatch, invalidateStatsCache } from "./challenges";
 import {
   changeFriend,
@@ -78,6 +80,7 @@ if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.head("/hi", (_req, res) => res.status(204).end());
 app.get("/hi", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Avren-Version", "1.0.0");
   res.json({ ok: true });
 });
 app.use(
@@ -216,11 +219,18 @@ async function session(req: Request) {
       expires: cached.expires,
     };
   }
-  const row = await one(
+  const lookup = () => one(
     "SELECT u.id,u.name,u.admin,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>? AND u.disabled=0",
     token,
-    now,
+    Date.now(),
   );
+  // A closed libSQL connection can fail the first read after a quiet period.
+  // Retry only this read, never a mutation or an invalid session.
+  const row = await lookup().catch(async (error) => {
+    if (!(error instanceof TypeError && error.message === "fetch failed")) throw error;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    return lookup();
+  });
   if (row) {
     const entry: CachedSession = {
       id: String(row.id),
@@ -289,7 +299,7 @@ async function account(
     };
   }
   const dayBucket = Math.floor((expires ?? 0) / day);
-  const metaTag = `${baseRow ? baseRow.id : "anon"}:${baseRow?.invited ? 1 : 0}:${settings.registration ? 1 : 0}:${digest(settings.notice).slice(0, 6)}:${dayBucket}`;
+  const metaTag = `${baseRow ? baseRow.id : "anon"}:${baseRow?.invited ? 1 : 0}:${settings.registration ? 1 : 0}:${digest(settings.notice).slice(0, 6)}:${dayBucket}:${baseRow?.admin ? 1 : 0}:${digest(String(baseRow?.name ?? "")).slice(0, 6)}`;
   if (baseRow && options.ifNoneMatch) {
     const knownVer = libVersions.get(String(baseRow.id));
     if (knownVer && options.ifNoneMatch === `W/"${metaTag}:${knownVer}"`) {
@@ -788,9 +798,66 @@ api.post("/logout", async (req, res) => {
 });
 api.post("/library", async (req, res) => {
   const { id } = member(res);
+  const sender = z.string().regex(/^[a-z0-9-]{12,64}$/i).optional();
+  const snapshot = async () => JSON.parse(String((await one("SELECT library FROM users WHERE id=?", id)).library));
+  if (req.body?.listenEdit !== undefined) {
+    const { listenEdit: edit, device } = z.object({ listenEdit, device: sender }).strict().parse(req.body);
+    const { entry, track } = edit;
+    // Absolute totals keyed by track and start time make retransmissions
+    // idempotent. A pause changes one entry, including when it is no longer first.
+    await query(
+      `WITH existing AS (
+        SELECT key AS idx FROM json_each((SELECT library FROM users WHERE id=?),'$.listens')
+        WHERE json_extract(value,'$.id')=? AND json_extract(value,'$.at')=? LIMIT 1
+      )
+      UPDATE users SET library=CASE WHEN EXISTS (SELECT 1 FROM existing)
+        THEN json_set(library,'$.listens['||(SELECT idx FROM existing)||']',json(?))
+        ELSE json_set(library,'$.listens',(
+          SELECT json_group_array(json(value)) FROM (
+            SELECT ? AS value UNION ALL SELECT value FROM json_each(users.library,'$.listens')
+          )
+        ),'$.history',(
+          SELECT json_group_array(json(value)) FROM (
+            SELECT ? AS value UNION ALL SELECT value FROM json_each(users.library,'$.history')
+            WHERE json_extract(value,'$.id')<>?
+          )
+        )) END WHERE id=?`,
+      id, entry.id, entry.at, JSON.stringify(entry), JSON.stringify(entry), JSON.stringify(track), track.id, id);
+    invalidateStatsCache();
+    bumpLibraryVersion(id);
+    await broadcastEdit(id, device, "listen-edit", edit, snapshot);
+    res.json({ ok: true });
+    return;
+  }
+  if (req.body?.playlistEdit !== undefined) {
+    const { playlistEdit: edit, device } = z.object({ playlistEdit, device: sender }).strict().parse(req.body);
+    const key = edit.type === "remove" ? edit.id : edit.item.id;
+    // Resolve the array offset in the same statement as the edit. A concurrent
+    // insert or delete on another device must never shift the target.
+    const locate = "(SELECT key FROM json_each(users.library,'$.playlists') WHERE json_extract(value,'$.id')=? LIMIT 1)";
+    const result = edit.type === "add"
+      ? await query(
+        `UPDATE users SET library=json_set(library,'$.playlists',(
+          SELECT json_group_array(json(value)) FROM (
+            SELECT ? AS value UNION ALL SELECT value FROM json_each(users.library,'$.playlists')
+          )
+        )) WHERE id=? AND ${locate} IS NULL`, JSON.stringify(edit.item), id, key)
+      : edit.type === "remove"
+        ? await query(
+          `UPDATE users SET library=json_remove(library,'$.playlists['||${locate}||']')
+           WHERE id=? AND ${locate} IS NOT NULL`, key, id, key)
+        : await query(
+          `UPDATE users SET library=json_set(library,'$.playlists['||${locate}||']',json(?))
+           WHERE id=? AND ${locate} IS NOT NULL`, key, JSON.stringify(edit.item), id, key);
+    if (!result.rowsAffected && edit.type !== "remove")
+      throw new HttpError(409, "This playlist changed on another device. Refresh your library and try again.");
+    bumpLibraryVersion(id);
+    await broadcastEdit(id, device, "playlist-edit", edit, snapshot);
+    res.json({ ok: true });
+    return;
+  }
   const change = library.partial().strict().parse(req.body);
   if (change.listens) invalidateStatsCache();
-  bumpLibraryVersion(id);
   const patchMode = req.get("X-Avren-Patch") === "1";
   if (patchMode) {
     await query(
@@ -798,6 +865,7 @@ api.post("/library", async (req, res) => {
       JSON.stringify(change),
       id,
     );
+    bumpLibraryVersion(id);
     await broadcastLibraryChange(id, change, async () => {
       const row = await one("SELECT library FROM users WHERE id=?", id);
       return row ? JSON.parse(String(row.library)) : { likes: [], history: [], playlists: [] };
@@ -810,6 +878,7 @@ api.post("/library", async (req, res) => {
     JSON.stringify(change),
     id,
   );
+  bumpLibraryVersion(id);
   const saved = JSON.parse(String(result.library));
   await broadcastLibraryChange(id, change, async () => saved);
   res.json(saved);
@@ -921,14 +990,13 @@ const errors: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof HttpError)
     return res.status(error.status).json({ error: error.message });
-  if (
-    error instanceof z.ZodError ||
-    error.status === 400 ||
-    error.status === 413
-  )
-    return res
-      .status(400)
-      .json({ error: "Invalid input or size limit exceeded." });
+  if (error.status === 413)
+    return res.status(413).json({ error: "This upload is too large. Split it into smaller playlists and retry." });
+  if (error instanceof z.ZodError) {
+    const path = error.issues[0]?.path.join(".");
+    return res.status(400).json({ error: path ? "Check the value of " + path + "." : "Check your input and try again." });
+  }
+  if (error.status === 400) return res.status(400).json({ error: "Invalid request data." });
   if (error.code === "SQLITE_CONSTRAINT_UNIQUE")
     return res.status(409).json({ error: "Already exists." });
   console.error(

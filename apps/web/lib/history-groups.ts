@@ -1,77 +1,56 @@
-import type { Library, PlayOrigin, Playlist, Track } from "./catalog";
+import type { Library, Track, PlayOrigin, Playlist } from "./catalog";
 
-export type RecentGroup = {
-  type: "collection";
-  origin: PlayOrigin;
-  tracks: Track[];
-  at: number;
-  playlist?: Playlist;
-};
+export type HistoryItem = { id: string; track: Track; at?: number; from?: string; origin?: PlayOrigin };
 
-export type RecentSingle = {
-  type: "track";
-  track: Track;
-  at: number;
-};
-
-export type RecentItem = RecentGroup | RecentSingle;
-
-// Group listens from playlists, albums, EPs, singles and podcasts into one
-// entry with the played songs nested underneath. Standalone songs remain loose.
-export function buildRecentGroups(library: Library): RecentItem[] {
-  const trackById = new Map<string, Track>();
-  for (const t of library.history) trackById.set(t.id, t);
-  for (const t of library.likes) if (!trackById.has(t.id)) trackById.set(t.id, t);
-  for (const p of library.playlists) {
-    for (const t of p.tracks) if (!trackById.has(t.id)) trackById.set(t.id, t);
+// The history index has one Track per song. The listening log has one entry
+// per play, including repeated tracks and the collection name at that time.
+export function listeningHistory(library: Library): HistoryItem[] {
+  const tracks = new Map(library.history.map(t => [t.id, t]));
+  const plays = [...(library.listens ?? [])].sort((a, b) => b.at - a.at);
+  const seen = new Set<string>();
+  const result: HistoryItem[] = [];
+  for (const play of plays) {
+    const track = tracks.get(play.id) ?? {
+      id: play.id, title: play.title, artist: play.artist, duration: 0, coverUrl: "/art/records.jpg",
+    };
+    const id = play.id + "/" + play.at;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    seen.add(track.id);
+    result.push({ id, track, at: play.at, from: play.origin?.name, origin: play.origin });
   }
-  const playlistById = new Map(library.playlists.map((p) => [p.id, p]));
+  for (const track of library.history) {
+    if (!seen.has(track.id)) result.push({ id:track.id, track });
+  }
+  return result;
+}
+type Group = { type:"collection"; id:string; origin:PlayOrigin; playlist?:Playlist; tracks:Track[]; plays:HistoryItem[] };
+export type RecentItem = Group | { type:"track"; id:string; track:Track; entry:HistoryItem };
 
-  const items: RecentItem[] = [];
-  const groups = new Map<string, RecentGroup>();
-  const groupedTracks = new Set<string>();
-  const seenSingles = new Set<string>();
-  const seenAny = new Set<string>();
-
-  const listens = [...(library.listens ?? [])].sort((a, b) => b.at - a.at);
-  for (const l of listens) {
-    const track = trackById.get(l.id);
-    if (!track) continue;
-    if (l.origin?.id && l.origin.name) {
-      const key = l.origin.id;
-      let group = groups.get(key);
+export function buildRecentGroups(library: Library, timeline?: HistoryItem[]): RecentItem[] {
+  const lists = new Map(library.playlists.map(p=>[p.id,p]));
+  const result: RecentItem[] = [];
+  const groups = new Map<string, Group>();
+  const seen = new Set<string>();
+  for (const entry of timeline ?? listeningHistory(library)) {
+    const { origin, track } = entry;
+    if (!origin) {
+      if (timeline || !seen.has(track.id)) result.push({type:"track", id:entry.id, track, entry});
+    } else {
+      let group = groups.get(origin.id);
       if (!group) {
-        const playlist = playlistById.get(key);
-        group = {
-          type: "collection",
-          origin: playlist
-            ? { ...l.origin, name: playlist.name, source: playlist.source ?? l.origin.source }
-            : l.origin,
-          tracks: [],
-          at: l.at,
-          playlist,
-        };
-        groups.set(key, group);
-        items.push(group);
+        const playlist = lists.get(origin.id);
+        group = {type:"collection", id:"group/"+origin.id, playlist, tracks:[], plays:[],
+          origin:playlist ? { ...origin, name:playlist.name } : origin};
+        groups.set(origin.id, group);
+        result.push(group);
       }
-      if (!group.tracks.some((t) => t.id === track.id)) {
-        group.tracks.push(track);
-      }
-      groupedTracks.add(track.id);
-      seenAny.add(track.id);
-    } else if (!seenAny.has(track.id) && !seenSingles.has(track.id)) {
-      seenSingles.add(track.id);
-      seenAny.add(track.id);
-      items.push({ type: "track", track, at: l.at });
+      group.plays.push(entry);
+      const key = group.id + "/" + track.id;
+      if (!seen.has(key)) group.tracks.push(track);
+      seen.add(key);
     }
+    seen.add(track.id);
   }
-
-  // Keep legacy history tracks that have no Listen entry yet.
-  for (const t of library.history) {
-    if (seenAny.has(t.id) || groupedTracks.has(t.id)) continue;
-    seenAny.add(t.id);
-    items.push({ type: "track", track: t, at: 0 });
-  }
-
-  return items;
+  return result;
 }

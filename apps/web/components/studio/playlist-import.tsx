@@ -309,7 +309,7 @@ export function PlaylistImport() {
     const p = {
       ...existing,
       id: existing?.id ?? "list-" + Date.now(),
-      name: preview.name.trim(),
+      name: preview.name.trim().slice(0, 120),
       source: preview.source || undefined,
       kind: preview.kind ?? existing?.kind,
       tracks,
@@ -339,8 +339,7 @@ export function PlaylistImport() {
       ? library.playlists.map((i) => (i === existing ? p : i))
       : [p, ...library.playlists];
     try {
-      if (!(await update({ ...library, playlists })))
-        return fail("Couldn’t save. Check library space and try again.");
+      if (!(await update({ ...library, playlists }, undefined, fail))) return;
       show(undefined);
       change("");
       fail("");

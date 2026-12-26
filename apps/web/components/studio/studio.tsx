@@ -22,9 +22,10 @@ import "./signin.css";
 import { LocalFiles } from "./sound";
 import { AndroidBar, AndroidHome, AndroidPlayer, AndroidTabs, RefreshIndicator } from "./android";
 import { useAndroidNavigation } from "./gestures";
-import { BackgroundLookups } from "./preload";
 import { AppDialogHost } from "./app-dialog";
 import "./android.css";
+import "./appearance.css";
+import "./customize.css";
 
 function Screen() {
   const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate,client,incognito,phoneSearch } =
@@ -58,7 +59,6 @@ function Screen() {
         (android ? " android" : "")
       }
     >
-      <BackgroundLookups/>
       {android ? <AndroidTabs/> : <Navigation />}
       <div className="workspace" inert={android && music.expanded}>
         {android ? <><AndroidBar/><RefreshIndicator/></> : <><TopBar /><NowPlaying /></>}

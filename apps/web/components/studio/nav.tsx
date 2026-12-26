@@ -94,7 +94,7 @@ export function TopBar() {
       <button className={"top-jam"+(music.jam.session?" active":"")} title="Open Jam" onClick={()=>open(user?"jam":"account")}>
         <AudioLines/><span>{music.jam.session?"In a Jam":music.jam.invitations.length?"Jam invites":"Jam"}</span>
       </button>
-      <button className="theme-switch" onClick={()=>open("themes")} title="Choose theme">
+      <button className="theme-switch" onClick={()=>open("customize")} title="Appearance">
         <Palette />
       </button>
       <button className={"devices "+(music.remote||music.jam.session?"accent":"")} title="Devices" onClick={()=>open("devices")}><MonitorSpeaker/></button>

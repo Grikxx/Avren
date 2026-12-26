@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { playOrder } from "@/lib/playback";
 import {
   AudioLines,
   GripVertical,
@@ -71,7 +72,14 @@ function LoopControls() {
 
 export function Queue() {
   const { music, library, update, notify, open, menu } = useStudio();
-  const { queue, track, speed, sleep, playing } = music.state;
+  const { track, speed, sleep, playing, shuffle } = music.state;
+  const queue = useMemo(() => playOrder(music.state), [music.state]);
+  function removeSongs(removed: Set<string>) {
+    music.apply({
+      queue: music.state.queue.filter(t => !removed.has(t.id)),
+      order: shuffle ? queue.filter(t => !removed.has(t.id)).map(t => t.id) : [],
+    });
+  }
 
   const [minutes, set] = useState(30);
   const [selection, choose] = useState<string[] | null>(null);
@@ -83,7 +91,7 @@ export function Queue() {
     if (!dir || index + dir < 0 || index + dir >= queue.length) return;
     const next = [...queue];
     next.splice(index + dir, 0, ...next.splice(index, 1));
-    music.apply({ queue: next, shuffle: false });
+    music.apply(shuffle ? { order: next.map(t => t.id) } : { queue: next });
   }
   async function save() {
     const name = (await askPrompt("Playlist name", "My queue"))?.trim();
@@ -202,9 +210,7 @@ export function Queue() {
             <button
               disabled={!movable.length}
               onClick={() => {
-                music.apply({
-                  queue: queue.filter((t) => !movable.includes(t)),
-                });
+                removeSongs(new Set(movable.map(t => t.id)));
                 choose(null);
               }}
             >
@@ -295,7 +301,7 @@ export function Queue() {
               onClick={() =>
                 track.id === song.id
                   ? music.toggle()
-                  : music.play(song, queue, music.state.suggestions)
+                  : music.apply({ track: song, playing: true, position: 0, counted: false, loop: null })
               }
             >
               {track.id === song.id && playing ? <Pause /> : <Play />}
@@ -320,7 +326,7 @@ export function Queue() {
                   title="Remove from queue"
                   disabled={track.id === song.id}
                   onClick={() =>
-                    music.apply({ queue: queue.filter((t) => t !== song) })
+                    removeSongs(new Set([song.id]))
                   }
                 >
                   <X />

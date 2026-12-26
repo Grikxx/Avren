@@ -7,6 +7,7 @@ interface Stream {
   label: string;
   session: string;
   patch: boolean;
+  edits: boolean;
   response: Response;
 }
 interface Room {
@@ -46,15 +47,29 @@ export async function broadcastLibraryChange(
     }
   }
 }
+// Newer clients can merge one changed playlist without receiving the entire
+// collection over both HTTP and SSE. Older builds still receive their snapshot.
+export async function broadcastEdit(
+  user: string, sender: string | undefined, event: "playlist-edit" | "listen-edit",
+  edit: unknown, loadFull: () => Promise<unknown>,
+) {
+  const room = rooms.get(user);
+  if (!room) return;
+  let full: unknown;
+  for (const stream of room.streams.values()) {
+    if (stream.id === sender) continue;
+    if (stream.edits) push(stream, event, edit);
+    else push(stream, "library", full ??= await loadFull());
+  }
+}
 function publish(user: string, room: Room) {
-  broadcast(user, "live", {
-    devices: Array.from(room.streams.values(), (s) => ({
-      id: s.id,
-      label: s.label,
-    })),
-    active: room.active,
-    playback: projected(room),
-  });
+  const devices = Array.from(room.streams.values(), ({ id, label }) => ({ id, label }));
+  const state = projected(room);
+  for (const stream of room.streams.values()) {
+    // The owner already has the queue. Only mirrors need a full snapshot.
+    const playback = stream.edits && stream.id === room.active ? null : state;
+    push(stream, "live", { devices, active: room.active, playback });
+  }
 }
 export function revoke(user: string, session?: string) {
   rooms.get(user)?.streams.forEach((client) => {
@@ -68,7 +83,7 @@ const device = z.string().regex(/^[a-z0-9-]{12,64}$/i);
 const subscribe = z.object({
   device,
   label: z.string().trim().min(1).max(45),
-  patch: z.enum(["1", "0"]).optional(),
+  patch: z.enum(["1", "0", "2"]).optional(),
 });
 export function connect(
   user: string,
@@ -97,7 +112,7 @@ export function connect(
     "X-Accel-Buffering": "no",
   });
   response.write("retry: 1600\n\n");
-  const client = { id, label, session, patch: patch === "1", response };
+  const client = { id, label, session, patch: patch === "1" || patch === "2", edits: patch === "2", response };
   room.streams.set(id, client);
   previous?.response.end();
   statusFor(user);

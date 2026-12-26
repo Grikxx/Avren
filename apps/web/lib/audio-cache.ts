@@ -47,7 +47,7 @@ export const audioURL = (id: string, format: string, refresh = false, hint?: Aud
   // L3 Zero-Lookup Play: pass cached JioSaavn encrypted_media_url so the player
   // decrypts locally (~15ms) and hits the 320k CDN with ZERO search API call!
   const enc = hint?.encUrl ?? (hint?.title && hint?.artist ? getCanonicalFastPathByTrack(hint.title, hint.artist)?.encUrl : undefined);
-  if (enc) params.set("enc", enc);
+  if (enc && !refresh) params.set("enc", enc);
   const query = params.toString();
   return mediaPath("audio/") + encodeURIComponent(id) + (query ? "?" + query : "");
 };

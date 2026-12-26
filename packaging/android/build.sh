@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tools="${BUILD_TOOLS:-${ANDROID_HOME:-}/build-tools/35.0.0}"
 android="${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}"
-out=../../release/android
+out="${AVREN_ANDROID_OUT:-../../release/android}"
 version=$(node -p "require('../desktop/package.json').version")
 grep -q "android:versionName=\"$version\"" AndroidManifest.xml || { echo 'Check Android versionName.'; exit 1; }
 work=$(mktemp -d)
@@ -25,7 +25,7 @@ final class Hosts {
   static final String WEB = ${JSON.stringify(web)};
 }`);
 JS
-javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java PlayerHost.java PlaybackService.java DeviceAudio.java SpotifyLocal.java MetaProxy.java "$work/Hosts.java"
+javac --release 11 -classpath "$android" -d "$work/classes" MainActivity.java PlayerHost.java PlaybackService.java AudioBody.java DeviceAudio.java SpotifyLocal.java MetaProxy.java "$work/Hosts.java"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$android" --output "$work/dex" "$work/classes.jar"
 # aapt skips asset directories beginning with an underscore, including _next.

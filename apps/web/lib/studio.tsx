@@ -12,6 +12,7 @@ import {
 import {
   api,
   apiMe,
+  transientError,
   type Account,
   type Message,
   type SharedMusic,
@@ -27,6 +28,9 @@ import {
   type Listen,
   type Track,
 } from "./catalog";
+import {
+  playlistEdit, applyPlaylistEdit, applyListenEdit, type ListenEdit, portablePlaylist, portableTrack, validCover, type PlaylistEdit,
+} from "./library-sync";
 import { readRecord, writeRecord } from "./storage";
 import { defaults, rowHeights, readAppearance, type Preferences } from "./appearance";
 import { songArtists } from "./credits";
@@ -47,7 +51,6 @@ export type Panel =
   | "hidden"
   | "account"
   | "settings"
-  | "themes"
   | "customize"
   | "new"
   | "add"
@@ -522,7 +525,7 @@ function useStudioState(start: string) {
       window.removeEventListener("avren-resume", wake);
     };
   }, [disconnected, offlineOwner]);
-  async function update(next: Library) {
+  async function update(next: Library, listenEdit?: ListenEdit, onError?: (message: string) => void) {
     if (!user) {
       notify("Reconnect to edit your synced library.");
       return false;
@@ -532,19 +535,39 @@ function useStudioState(start: string) {
         ([key, value]) => value !== library[key as keyof Library],
       ),
     );
+    const edit = Object.keys(changes).length === 1 && changes.playlists
+      ? playlistEdit(library.playlists, next.playlists) : undefined;
+    if (!edit && changes.playlists) changes.playlists = next.playlists.map(portablePlaylist);
+    if (changes.likes) changes.likes = next.likes.map(portableTrack);
+    if (!listenEdit && changes.history) changes.history = next.history.map(portableTrack);
+    if (changes.hidden && next.hidden) changes.hidden = next.hidden.map(portableTrack);
+    const generation = loadId.current;
+    type Saved = Library | { ok: true; patch?: Partial<Library> };
+    const body = edit || listenEdit
+      ? { playlistEdit: edit, listenEdit, device: music.device || undefined } : changes;
+    const submit = () => api<Saved>("library", body, AbortSignal.timeout(listenEdit ? 10000 : 45000));
     try {
-      const saved = await api<Library | { ok: true; patch: Partial<Library> }>("library", changes);
+      const saved = await submit().catch(async (error) => {
+        // Only the serialized history writer may retry its idempotent patch.
+        if (!listenEdit || !transientError(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (generation !== loadId.current) throw error;
+        return submit();
+      });
+      if (generation !== loadId.current) return false;
       meEtag.current = undefined;
       setAccount((old) => {
         if (old.user?.id !== user.id) return old;
-        const merged =
-          "ok" in saved && saved.ok && saved.patch
-            ? { ...old.library, ...saved.patch }
-            : (saved as Library);
+        const merged = edit ? applyPlaylistEdit(old.library, edit)
+          : listenEdit ? applyListenEdit(old.library, listenEdit)
+          : "ok" in saved ? { ...old.library, ...saved.patch } : saved;
         return { ...old, library: merged };
       });
     } catch (err) {
-      notify(message(err));
+      if (generation !== loadId.current) return false;
+      if (listenEdit && transientError(err)) {
+        console.warn("History sync is offline");
+      } else (onError ?? notify)(message(err));
       return false;
     }
     return true;
@@ -684,18 +707,23 @@ function useStudioState(start: string) {
       const seconds = Math.round(((last.seconds ?? 0) + (data.seconds ?? 0)) * 10) / 10;
       listens = [{ ...last, seconds, feedback: data.feedback }, ...listens.slice(1)];
     } else {
+      const song = portableTrack(t);
       const listen = {
         ...data,
-        id: t.id,
-        title: t.title,
-        artist: t.artist,
+        origin: data.origin && {
+          ...data.origin, name: data.origin.name.slice(0, 120),
+          coverUrl: validCover(data.origin.coverUrl) ? data.origin.coverUrl : undefined,
+        },
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
         at: Date.now(),
       };
       listens = [listen, ...listens];
       history = [t, ...history.filter((i) => i.id !== t.id)];
     }
     const save = () =>
-      generation === loadId.current && update({ ...library, listens, history });
+      generation === loadId.current && update({ ...library, listens, history }, { entry: listens[0]!, track: portableTrack(t) });
     const saved = (previous?.saved ?? Promise.resolve(true)).then(save);
     pending.current = { generation, history, listens, saved };
     void saved.then(() => {
@@ -743,6 +771,14 @@ function useStudioState(start: string) {
       meEtag.current = undefined;
       setAccount((old) => ({ ...old, library: data as Library }));
     }
+    if (event === "listen-edit") {
+      meEtag.current = undefined;
+      setAccount(old => ({ ...old, library: applyListenEdit(old.library, data as ListenEdit) }));
+    }
+    if (event === "playlist-edit") {
+      meEtag.current = undefined;
+      setAccount(old => ({ ...old, library: applyPlaylistEdit(old.library, data as PlaylistEdit) }));
+    }
     if (event === "library-patch") {
       meEtag.current = undefined;
       setAccount((old) => ({
@@ -755,7 +791,7 @@ function useStudioState(start: string) {
         .then((data) => {
           if (!data.user) window.dispatchEvent(new Event("avren-session-ended"));
         })
-        .catch(() => notify("Connection lost"));
+        .catch(() => { /* EventSource will retry without interrupting local playback. */ });
   }
   const downloads = useDownloads(owner, unlocked, notify);
   async function refresh() {
@@ -819,7 +855,7 @@ function useStudioState(start: string) {
   const [views, setViews] = useState<Map<string, string>>(new Map());
   const subject = panel === "options" ? selected : music.state.track;
   const viewId = subject && design.plays === "Visible" && !subject.playCount &&
-    !incognito && /^[\w-]{11}$/.test(subject.id) &&
+    !incognito && !/^(sv|au|dz|ar|lc)_/.test(subject.id) && /^[\w-]{11}$/.test(subject.id) &&
     (panel === "options" || music.state.playing || music.expanded) ? subject.id : "";
   useEffect(() => {
     if (!viewId || views.has(viewId) || !navigator.onLine) return;

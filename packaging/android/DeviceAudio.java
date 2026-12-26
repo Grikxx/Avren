@@ -614,7 +614,19 @@ final class DeviceAudio {
           continue;
         }
         String mime = http.getContentType();
-        if ((status != 200 && status != 206) || mime == null || !mime.matches("audio/(webm|mp4|mpeg)(;.*)?")) throw new IOException();
+        if (status != 200 && status != 206) throw new IOException();
+        if (mime == null) throw new IOException();
+        mime = mime.split(";")[0].trim().toLowerCase(Locale.ROOT);
+        if ("audio/x-m4a".equals(mime) || "audio/m4a".equals(mime)) mime = "audio/mp4";
+        if (!mime.matches("audio/(webm|mp4|mpeg)")) throw new IOException();
+        // Never feed bytes from a different offset into a live decoder.
+        if (range != null) {
+          String start = range.substring(6, range.indexOf('-'));
+          String returnedRange = http.getHeaderField("Content-Range");
+          if (status == 206 && (returnedRange == null || !returnedRange.startsWith("bytes " + start + "-")))
+            throw new IOException("Mismatched byte range");
+          if (status == 200 && !"0".equals(start)) throw new IOException("Range unsupported");
+        }
         Map<String, String> headers = new HashMap<>();
         for (String key : new String[]{"Content-Length", "Content-Range", "Accept-Ranges"}) {
           String val = http.getHeaderField(key);
@@ -623,14 +635,8 @@ final class DeviceAudio {
         headers.put("Cache-Control", "no-store");
         headers.put("X-Avren-Kbps", String.valueOf(source.rate));
         headers.put("X-Avren-Source", source.provider);
-        InputStream body = new BufferedInputStream(http.getInputStream(), 131072) {
-          @Override public void close() throws IOException {
-            // Disconnect first so cancelling a seek stops blocking the old socket read.
-            http.disconnect();
-            try { super.close(); } catch (IOException ignored) {}
-          }
-        };
-        WebResourceResponse response = new WebResourceResponse(mime.split(";")[0], null, status,
+        InputStream body = new AudioBody(http);
+        WebResourceResponse response = new WebResourceResponse(mime, null, status,
           status == 206 ? "Partial Content" : "OK", headers, body);
         returned = true;
         return response;

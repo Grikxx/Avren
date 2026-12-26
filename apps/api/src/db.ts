@@ -158,17 +158,17 @@ export const name = z
   .regex(/^[a-zA-Z0-9_]{3,24}$/);
 export const videoId = z.string().regex(/^[A-Za-z0-9_-]{11}$/);
 export const artworkUrl = z.string().max(2048).regex(
- /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is1-ssl\.mzstatic\.com)\/[A-Za-z0-9_.~%=&?+/-]+)$/,
+ /^(?:\/art\/[a-z0-9-]{1,40}\.jpg|https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/(?:hq|mq|sd|maxres)default\.jpg|https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|c\.saavncdn\.com|c\.sop\.saavncdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is1-ssl\.mzstatic\.com)\/[A-Za-z0-9_.~%=&?+/(),!:@-]+)$/,
 );
 export const playlistCover = z.string().max(240000).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/);
-const channelId = z.string().regex(/^UC[\w-]{22}$/);
+const channelId = z.string().regex(/^(?:UC[\w-]{22}|(?:sv|dz|au)_[\w-]{8})$/);
 export const track = z.object({
   id: videoId,
   playCount: z.string().regex(/^[\d.,]+[KMBT]? (?:plays?|views?)$/i).max(32).optional(),
   album: z.string().max(200).optional(),
   albumId: z
     .string()
-    .regex(/^MPRE[\w-]{6,86}$/)
+    .regex(/^(?:MPRE[\w-]{6,86}|(?:sv|dz|au)_[\w-]{8})$/)
     .optional(),
   artistId: channelId.optional(),
   artists: z.array(z.object({
@@ -212,7 +212,7 @@ export const library = z.object({
     .array(
       z.object({
         id: z.string().regex(/^list-\d{10,16}$/),
-        name: z.string().trim().min(1).max(50),
+        name: z.string().trim().min(1).max(120),
         cover: playlistCover.optional(),
         kind: z.enum(["ep","podcast","single"]).optional(),
         folder: z.string().trim().max(40).optional(),
@@ -241,6 +241,16 @@ export const library = z.object({
       }),
     ),
 });
+export const listenEdit = z.object({
+  track,
+  entry: library.shape.listens.unwrap().element,
+}).refine(edit => edit.track.id === edit.entry.id, "Listening entry must match its track");
+const playlistItem = library.shape.playlists.element;
+export const playlistEdit = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("add"), item: playlistItem }),
+  z.object({ type: z.literal("replace"), item: playlistItem }),
+  z.object({ type: z.literal("remove"), id: playlistItem.shape.id }),
+]);
 export const playback = z.object({
   station: z.object({ name: z.string().trim().min(1).max(120), id: channelId.optional() }).nullable().optional(),
   mix: z.enum(["artist", "style"]).nullable().optional(),

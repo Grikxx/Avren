@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tracks, lead, emptyLibrary, playlistId } from "../../web/lib/catalog";
 import { songArtists } from "../../web/lib/credits";
+import { listeningHistory, buildRecentGroups } from "../../web/lib/history-groups";
 import { playlistArtwork } from "../../web/lib/playlist-art";
 import { curves, filterTracks } from "../../web/lib/media-library";
 import {
@@ -300,6 +301,17 @@ test("restored queue stays paused with no timer, loop or new listen", () => {
   assert.equal(restore(raw, [track])?.track.title, lead.title);
 });
 
+test("fresh shuffle scores multiple permutations while standard keeps a single draw", () => {
+  const songs = tracks.slice(0, 3);
+  let draw = 0;
+  const random = () => draw++ < 2 ? .99 : 0;
+  assert.equal(shuffled(songs, undefined, [], random)[0], lead.id);
+  draw = 0;
+  const order = shuffled([...songs, lead], undefined, [lead], random);
+  assert.equal(order.at(-1), lead.id);
+  assert.equal(new Set(order).size, 3);
+  assert.equal(shuffled(songs, lead.id, [lead])[0], lead.id);
+});
 test("shuffle visits each track once, follows edits and respects repeat and sleep", () => {
   const s = { ...start, shuffle: true, order: shuffled(tracks, lead.id) };
   assert.equal(playOrder(s)[0]?.id, lead.id);
@@ -987,4 +999,18 @@ test("quality selects real audio variants and preserves the cache budget", async
     tracks[2]!.id,
     tracks[1]!.id,
   ]);
+});
+test("song history retains each play, timestamp and source even after playlist deletion", () => {
+  const a = tracks[0]!, b = tracks[1]!, legacy = tracks[2]!;
+  const origin = { id: "list-1234567890123", kind: "playlist" as const, name: "Drive" };
+  const library = { ...emptyLibrary, history: [a, b, legacy],
+    listens: [{ ...a, at: 1, origin }, { ...a, at: 3, origin }, { ...b, at: 2, origin }] };
+  const groups = buildRecentGroups(library);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0]?.type === "collection" && groups[0].plays.length, 3);
+  const rows = listeningHistory(library);
+  assert.deepEqual(rows.map(row => row.track.id), [a.id, b.id, a.id, legacy.id]);
+  assert.deepEqual(rows.map(row => row.at), [3, 2, 1, undefined]);
+  assert.equal(rows[1]!.from, "Drive");
+  assert.equal(new Set(rows.map(row => row.id)).size, 4);
 });

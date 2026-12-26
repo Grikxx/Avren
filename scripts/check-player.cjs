@@ -80,6 +80,10 @@ const foot = (page) => page.locator("footer");
 const dialog = (page) => page.locator("dialog:not(.app-dialog)");
 const bar = (page) => foot(page).locator(".timeline time").first();
 
+function unifiedSearch(r, results=songs, extra={}) {
+  return r.fulfill({json:{query:r.request().postDataJSON()?.query,songs:results,topResult:results[0],
+    artists:[],eps:[],albums:[],playlists:[],podcasts:[],sources:[],suggestions:[],degraded:false,...extra}});
+}
 let profile = 0;
 async function client(browser, url, width = 1280, serviceWorkers = "block", signedOut = false) {
   const page = await browser.newPage({
@@ -149,6 +153,10 @@ async function client(browser, url, width = 1280, serviceWorkers = "block", sign
     }),
   );
   await page.route("**/api/search", (r) => r.fulfill({ json: songs }));
+  await page.route("**/api/search/all", (r) => unifiedSearch(r));
+  await page.route("**/api/search/suggest**", r=>r.fulfill({json:{suggestions:[]}}));
+  await page.route("**/api/segments/**", r=>r.fulfill({json:{segments:[]}}));
+  await page.route("**/api/recommend/**", r=>r.fulfill({json:{tracks:[]}}));
   await page.route("**/api/views/**", (r) => r.fulfill({ json: { views: 78123 } }));
   await page.route("**/api/quality/**", (r) =>
     r.fulfill({
@@ -228,7 +236,7 @@ async function playlist(page) {
 async function playback(page, log) {
   await button(page, "Play all").click();
   await bar(page).getByText("0:01").waitFor({ state: "attached" });
-  assert(log.some((url) => url.includes("?format=")));
+  assert(log.some(url => url.includes("/api/audio/") && new URL(url).searchParams.get("refresh")==="1"));
   await title(foot(page), "Pause").click();
   await page.reload({ waitUntil: "domcontentloaded" });
   await foot(page).getByText("First", { exact: true }).waitFor();
@@ -558,9 +566,8 @@ async function suggestions(page, log) {
   await title(page.locator("main .song-list").first(), "Unlike").waitFor();
   await button(page, "Home").click();
   assert.equal(await page.locator(".mix-filters").count(), 0);
-  await page.waitForFunction(() => performance.getEntriesByType("resource").some(r => r.name.endsWith("/related")));
   const lookups = () => log.filter(url => url.endsWith("/related")).length;
-  const primed = lookups();
+  assert.equal(lookups(), 0, "No background related calls on Home");
   await button(page, "Suggestions").click();
   await page.getByText("Inspired by The Echoes").waitFor();
   assert.equal(
@@ -568,9 +575,10 @@ async function suggestions(page, log) {
     "Fourth",
   );
   assert.equal(await page.getByText("Fourth (Official Audio)").count(), 0);
-  assert.equal(lookups(), primed, "Use the mix warmed before opening Suggestions");
+  assert.equal(lookups(),1,"Load a single seed after opening Suggestions");
   await button(page, "The Echoes mix").click();
   await page.getByRole("heading", { name: "The Echoes mix" }).waitFor();
+  await page.getByText("Inspired by The Echoes").waitFor();
   assert.equal(
     await page.locator("main .track-row b").first().innerText(),
     "Fourth",
@@ -580,8 +588,9 @@ async function suggestions(page, log) {
   await button(page, "Suggestions").click();
   await page.getByRole("heading", { name: "The Echoes mix" }).waitFor();
   assert.equal(lookups(), count, "Revisiting Suggestions must keep the selected mix");
-  await button(page, "Discover").click();
-  await page.getByRole("heading", { name: "Discover weekly" }).waitFor();
+  await button(page, "Discovery").click();
+  await page.getByRole("heading", { name: "Discovery" }).waitFor();
+  await page.getByText("Fresh picks · Inspired by The Echoes").waitFor();
   assert.equal(
     await page.locator("main").getByText("Second", { exact: true }).count(),
     0,
@@ -610,40 +619,33 @@ async function suggestions(page, log) {
     ),
     "skipped",
   );
-  const expanded = [];
-  await page.route("**/api/related", (r) => {
-    const { id } = r.request().postDataJSON();
-    const next = [
-      { ...songs[0], id: "00000000091", artist: "Shore", title: "Bay" },
-      { ...songs[0], id: "00000000092", artist: "Lake", title: "Dawn" },
-    ];
-    if (next.some((t) => t.id === id)) {
-      expanded.push(id);
-      return r.fulfill({
-        json: [
-          { ...songs[0], id: "00000000093", artist: "Rain", title: "Current" },
-        ],
-      });
-    }
-    return r.fulfill({ json: next });
+  // The recommendation endpoint supplies the ranked mix in one request.
+  // Do not fan out into more related-song lookups for every candidate.
+  const discoveries = [
+    { ...songs[0], id:"00000000091", artist:"Shore", title:"Bay" },
+    { ...songs[0], id:"00000000092", artist:"Lake", title:"Dawn" },
+    { ...songs[0], id:"00000000093", artist:"Rain", title:"Current" },
+  ];
+  let requests = 0;
+  await page.route("**/api/recommend/feed",r=>{
+    requests++;
+    return r.fulfill({json:{tracks:[...discoveries,discoveries[0],songs[1]]}});
   });
-  await button(page, "Discover").click();
-  await page.getByText("New picks every Monday", { exact: false }).waitFor();
-  expanded.length = 0;
+  await button(page, "Discovery").click();
   await button(page, "Refresh").click();
-  await page.getByText("New picks every Monday", { exact: false }).waitFor();
   await page.locator("main").getByText("Current", { exact: true }).waitFor();
-  assert.deepEqual(expanded.sort(), ["00000000091", "00000000092"]);
-  const discoveries = await page.locator("main .track-row b").allInnerTexts();
-  for (const name of ["Bay", "Dawn", "Current"])
-    assert.equal(discoveries.filter((t) => t === name).length, 1);
-  assert(!discoveries.includes("Second") && !discoveries.includes("Fourth"));
+  assert.equal(requests,1);
+  const titles = await page.locator("main .track-row b").allInnerTexts();
+  for (const name of ["Bay","Dawn","Current"])
+    assert.equal(titles.filter(t=>t===name).length,1);
+  assert(!titles.includes("Second") && !titles.includes("Fourth"));
+  await page.route("**/api/recommend/feed",r=>r.abort());
   await page.route("**/api/related", (r) => r.abort());
   await page.route("**/api/search", (r) => r.abort());
   await button(page, "For you").click();
   await button(page, "Refresh").click();
   await page
-    .getByText("Related songs are unavailable.", { exact: false })
+    .getByText("Showing picks from this device.", { exact: false })
     .waitFor();
   await page.locator("main .track-row").first().waitFor();
   assert.equal(await play.getAttribute("aria-checked"), "false");
@@ -744,7 +746,7 @@ async function lyricsFallback(page, log) {
   await close(page);
   await button(page, "Search").click();
   await page.getByLabel("Search music").fill("Echo");
-  await page.locator("main .track-info").nth(1).click();
+  await page.locator("main .song-art").nth(1).click();
   await title(foot(page), "Queue").click();
   await button(dialog(page), "Lyrics").click();
   await dialog(page).getByText("Plain line", { exact: true }).waitFor();
@@ -793,7 +795,7 @@ async function devices(browser, url) {
   await signIn(b, false);
   await button(a, "Search").click();
   await a.getByLabel("Search music").fill("Echo");
-  await a.locator("main .track-info").nth(1).click();
+  await a.locator("main .song-art").nth(1).click();
   await bar(a).getByText("0:01").waitFor();
   await foot(b).getByText("Second", { exact: true }).waitFor();
   const positions = await foot(b)
@@ -919,11 +921,13 @@ async function sharedStatsAndStations(host, guest) {
 
 async function newMixes(browser,url) {
   const {page} = await client(browser,url,390);
+  await page.route(bridge+"meta/saavn?*",r=>localReply(r,{results:[]}));
   const second = {...songs[1],artist:"The Echoes, Lake",artists:[{name:"The Echoes"},{name:"Lake"}]};
   const lake = {...songs[0],artist:"Lake",title:"Tides",id:"01234567897"};
   const ep={id:"MPREb_123456",kind:"ep",title:"Fresh EP",artist:"Lake",coverUrl:songs[1].coverUrl};
   const show={id:"MPSPPL12345678901234567890",kind:"podcast",title:"Fresh podcast",artist:"Echo",coverUrl:songs[0].coverUrl};
   await page.route("**/api/discover",r=>r.fulfill({json:[]}));
+  await page.route("**/api/search/all",r=>unifiedSearch(r,[songs[0],second,songs[2]]));
   await page.route("**/api/search",r=>{
     const {kind,query} = r.request().postDataJSON();
     return r.fulfill({json:kind==="ep"?[ep]:kind==="podcast"?[show]:query==="Lake"?[lake]:[songs[0],second,songs[2]]});
@@ -982,7 +986,7 @@ async function friendsAndJam(browser, url) {
   await guest.getByText("Hi!", { exact: true }).waitFor();
   await button(host, "Search").click();
   await host.getByLabel("Search music").fill("Echo");
-  await host.locator("main .track-info").nth(1).click();
+  await host.locator("main .song-art").nth(1).click();
   await bar(host).getByText("0:01").waitFor();
   await title(foot(host), "Queue").click();
   await button(host, "Jam with friends").click();
@@ -1062,7 +1066,7 @@ async function automaticQuality(browser, url) {
   );
   await button(page, "Search").click();
   await page.getByLabel("Search music").fill("Echo");
-  await page.locator("main .track-info").nth(1).click();
+  await page.locator("main .song-art").nth(1).click();
   await page.waitForFunction(() =>
     window.audios.some(
       (a) => !a.paused && a.src.startsWith("blob:") && a.currentTime > 1.1,
@@ -1073,8 +1077,8 @@ async function automaticQuality(browser, url) {
     1,
   );
   const paths = log.filter((path) => path.includes("/api/audio/"));
-  assert(paths[0].endsWith("?format=normal"));
-  assert(paths[1].endsWith(songs[1].id));
+  assert.equal(new URL(paths[0]).searchParams.get("format"), "normal");
+  assert(paths.slice(1).some(p=>new URL(p).pathname.endsWith(songs[1].id) && !new URL(p).searchParams.has("format")));
   await page.close();
 }
 
@@ -1098,18 +1102,18 @@ async function downloads(browser, url) {
   await close(page);
   await button(page, "Search").click();
   await page.getByLabel("Search music").fill("Echo");
-  await page.locator("main .track-info").nth(1).click();
+  await page.locator("main .song-art").nth(1).click();
   await bar(page).getByText("0:01").waitFor();
-  assert(log.some((path) => path.endsWith(songs[1].id + "?format=normal")));
+  assert(log.some((path) => path.includes(songs[1].id + "?format=normal")));
   assert(
-    log.some((path) => path.endsWith(songs[2].id + "?format=normal")),
+    log.some((path) => path.includes(songs[2].id + "?format=normal")),
     "Preloaded next track",
   );
   await title(foot(page), "Pause").click();
   await title(page, "Options for Second").first().click();
   await title(page, "Download song").click();
   await page.getByText("Saved to Downloads").waitFor();
-  assert(log.some((path) => path.endsWith(songs[1].id + "?format=best")));
+  assert(log.some((path) => path.includes(songs[1].id + "?format=best")));
   await button(page, "Library").click();
   await button(page.locator("main"), "Downloads").click();
   await page.locator(".download-row").getByText("Second").waitFor();
@@ -1160,6 +1164,8 @@ async function studio(browser, url) {
   ];
   const ep = { title:"Short set", kind:"ep", id:"MPREb_123456", coverUrl:songs[1].coverUrl, year:"2025" };
   const podcast = { title:"Radio hour", kind:"podcast", id:"MPSPPL12345678901234567890", coverUrl:songs[1].coverUrl };
+  await page.route("**/api/search/all",r=>unifiedSearch(r,songs,{eps:[ep],podcasts:[podcast],
+    artists:[{id:lead,title:"The Echoes"},{id:other,title:"Lake"}]}));
   await page.route("**/api/artist",r=>{
     const {id}=r.request().postDataJSON();
     return r.fulfill({json:{
@@ -1243,8 +1249,9 @@ async function studio(browser, url) {
   await button(page,"Home").click();
   assert.equal(await page.locator(".tabs .lucide-house").evaluate(el=>getComputedStyle(el).fill),"none");
   await title(page,"Settings").click();
+  await dialog(page).locator(".customize-link").click();
   await button(dialog(page),"Iris").click();
-  await button(dialog(page),"Customize interface").click();
+  await button(dialog(page),"Player").click();
   await button(dialog(page),"Floating").click();
   await button(dialog(page),"Sleeve").click();
   await button(dialog(page),"Library").click();
@@ -1267,7 +1274,7 @@ async function studio(browser, url) {
   await main.locator(".stat-line").first().waitFor();
   assert.equal(await main.evaluate(el => el.scrollWidth - el.clientWidth), 0);
   await title(page,"Settings").click();
-  await button(dialog(page),"Customize interface").click();
+  await dialog(page).locator(".customize-link").click();
   await button(dialog(page),"Reset layout & style").click();
   await button(dialog(page),"Done").click();
   await page.locator(".avren.Iris.player-classic.artwork-vinyl.density-standard").waitFor();

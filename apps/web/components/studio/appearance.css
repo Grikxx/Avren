@@ -1,0 +1,273 @@
+/* --dark-ink and --light-ink are for text on the two background families.
+   --button needs enough contrast for white transport glyphs. */
+.accent-peach { --light-ink:#a43e1d; --dark-ink:#ffa985; --button:#ad4625; }
+.accent-lime { --light-ink:#496809; --dark-ink:#bdf575; --button:#57770a; }
+.accent-gold { --light-ink:#795500; --dark-ink:#fbd36f; --button:#936400; }
+.accent-plum { --light-ink:#872363; --dark-ink:#e7a0d5; --button:#9a3276; }
+.accent-ice { --light-ink:#13678d; --dark-ink:#a8eaff; --button:#14749e; }
+.accent-coral { --light-ink:#b43434; --dark-ink:#ff8678; --button:#c03d32; }
+.accent-orchid { --light-ink:#7e28a0; --dark-ink:#e787ff; --button:#9831ba; }
+.accent-ocean { --light-ink:#005fa2; --dark-ink:#68afff; --button:#0c68aa; }
+.accent-teal { --light-ink:#086763; --dark-ink:#4fe0db; --button:#087576; }
+.accent-pearl { --light-ink:#46445a; --dark-ink:#fffcf7; --button:#555364; }
+.accent-cobalt { --light-ink:#2446b7; --dark-ink:#8a9aff; --button:#3f50d0; }
+.accent-melon { --light-ink:#ad2644; --dark-ink:#ff96a7; --button:#c03452; }
+.accent-sage { --light-ink:#3c693e; --dark-ink:#b7dbac; --button:#46734b; }
+.accent-flame { --light-ink:#a63d06; --dark-ink:#ff874b; --button:#c14b0e; }
+.accent-neon { --light-ink:#416015; --dark-ink:#daff3a; --button:#587419; }
+.accent-lavender { --light-ink:#643daf; --dark-ink:#d3beff; --button:#6f54bb; }
+.accent-sand { --light-ink:#7c5737; --dark-ink:#e5c8a8; --button:#8f6140; }
+
+.avren.android:not(.accent-theme) {
+  --accent:var(--dark-ink); --cta:var(--button); --tint:color-mix(in srgb,var(--accent) 14%,var(--bg));
+}
+.avren.android.Paper:not(.accent-theme) { --accent:var(--light-ink); }
+.avren.depth-black:not(.Paper) { --bg:#000; --side:#080809; --bar:#0b0b0e; }
+.avren.depth-slate:not(.Paper) { --bg:#1a1e27; --side:#202631; --bar:#222732; }
+.avren.Paper.depth-black { --bg:white; }
+.avren.Paper.depth-slate { --bg:#dfe6ef; }
+.avren.contrast-high { --muted:var(--text); --sub:var(--text); }
+.avren.contrast-gentle { --muted:color-mix(in srgb,var(--text) 62%,var(--bg)); --sub:var(--muted); }
+.avren.dividers-strong { --line:color-mix(in srgb,var(--text) 25%,transparent); }
+.avren.dividers-none { --line:transparent; }
+.avren.panels-tinted { --surface:color-mix(in srgb,var(--accent) 13%,var(--bg)); --soft:color-mix(in srgb,var(--accent) 10%,transparent); }
+.avren.panels-bright { --surface:color-mix(in srgb,var(--text) 15%,var(--bg)); --soft:color-mix(in srgb,var(--text) 10%,transparent); }
+.avren.android.dialogs-glass dialog:not(.lyrics-dialog) {
+  background:linear-gradient(115deg,color-mix(in srgb,var(--accent) 12%,transparent),transparent),color-mix(in srgb,var(--surface) 92%,transparent);
+  backdrop-filter:blur(14px);
+}
+.avren.android.dialogs-tinted dialog:not(.lyrics-dialog) {
+  background:radial-gradient(ellipse 75% 170px at 4% 0,color-mix(in srgb,var(--accent) 9%,transparent),transparent),var(--surface);
+}
+.avren.backdrop-grid :is(.workspace,.look-preview) {
+  background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/30px 30px,linear-gradient(90deg,var(--line) 1px,transparent 1px) 0 0/30px 30px,var(--bg);
+}
+.avren.backdrop-dots :is(.workspace,.look-preview) { background:radial-gradient(circle,var(--lift) 1.1px,transparent 1.3px) 0 0/16px 16px,var(--bg); }
+.avren.backdrop-dusk :is(.workspace,.look-preview) { background:linear-gradient(158deg,color-mix(in srgb,var(--accent) 20%,var(--bg)),var(--bg) 48%,#8e62fb20); }
+.avren.backdrop-flat .look-preview { background:var(--bg); }
+.avren.backdrop-aurora .look-preview { background:radial-gradient(ellipse at 5% 15%,var(--tint),transparent 70%),linear-gradient(135deg,var(--bar),#7245eb35); }
+.avren.primary-pill :is(.primary,.phone-feature-action,.look-done) { border-radius:100px; }
+.avren.primary-block :is(.primary,.phone-feature-action,.look-done) { border-radius:5px; }
+.avren.icons-light button svg { stroke-width:1.25; }
+.avren.icons-bold button svg { stroke-width:2.5; }
+
+/* Player controls and progress. Preserve the native input's full hit area. */
+.android.player-floating .phone-mini {
+  width:min(calc(100% - 36px),800px); margin:6px auto 10px; border-radius:30px;
+  box-shadow:0 5px 18px #0005,inset 0 0 0 1px var(--lift);
+}
+.android.player-floating .mini-progress { left:25px; right:25px; }
+.android.player-compact .phone-mini { height:51px; border-radius:12px; }
+.android.player-compact .mini-open img { width:36px; height:36px; }
+.android.player-compact .mini-track { height:2px; }
+.android.player-studio .phone-mini { height:76px; border-radius:14px; background:linear-gradient(110deg,var(--tint),var(--bar)); }
+.android.player-studio .mini-open img { width:55px; height:55px; }
+.avren.miniart-circle :is(.mini-open img,.now-art) { border-radius:50%; }
+.avren.miniart-square :is(.mini-open img,.now-art) { border-radius:0; }
+.avren.miniart-hidden :is(.mini-open img,.now-art),.minitext-title :is(.mini-open,.player .now) small,
+.minitext-artist :is(.mini-open,.player .now) b { display:none; }
+.avren.minicolor-accent :is(.phone-mini,.player) { background:linear-gradient(100deg,var(--tint),var(--bar)); }
+.avren.minicolor-solid :is(.phone-mini,.player) { background:var(--surface); }
+.avren.minicolor-ink :is(.phone-mini,.player) { background:var(--bg); box-shadow:inset 0 0 0 1px var(--line); }
+.avren:not(.minicolor-default) .phone-mini :is(.phone-ambient),.avren:not(.minicolor-default) .phone-mini:after { display:none; }
+.avren.controls-square :is(.mini-toggle,.sample-play) { border-radius:24%; }
+.avren.controls-diamond :is(.transport .play,.mini-toggle,.sample-play) { border-radius:37% 9%; }
+.avren.controls-outline :is(.mini-toggle,.sample-play) { box-shadow:inset 0 0 0 2px currentColor; background:transparent; color:var(--accent); }
+.avren.playtint-accent:not(.controls-outline) :is(.transport .play,.mini-toggle,.sample-play) { background:var(--cta); color:white; }
+.avren.playtint-mono:not(.controls-outline) :is(.transport .play,.mini-toggle,.sample-play) { background:var(--text); color:var(--bg); box-shadow:none; }
+.avren.playtint-mono.controls-outline :is(.transport .play,.mini-toggle,.sample-play) { color:var(--text); }
+.avren.transport-fine :is(.transport,.phone-mini,.look-controls) svg { stroke-width:1.4; fill:none; }
+.avren.transport-heavy :is(.transport,.phone-mini,.look-controls) svg { stroke-width:2.8; }
+.avren.tracktime-hidden .timeline time { visibility:hidden; }
+.clockface-digital .timeline time { font-family:ui-monospace,monospace; letter-spacing:.06em; }
+.avren.clockface-bold .timeline time { font-weight:820; }
+.progress-sunset { --progress:linear-gradient(90deg,#ec436f,#ffb35a); }
+.progress-ocean { --progress:linear-gradient(90deg,#637bff,#39dfcf); }
+.progress-mono { --progress:linear-gradient(var(--text),var(--text)); }
+.avren:not(.progress-accent) :is(.timeline input[type=range],.mini-track i,.phone-wave,.look-progress i) { background-image:var(--progress); }
+.avren.seek-dots :is(.timeline input[type=range],.mini-track,.look-progress) { mask:radial-gradient(circle,#000 2px,transparent 2.5px) center/8px 100%; }
+.avren.seek-bars :is(.mini-track,.look-progress) { mask:repeating-linear-gradient(90deg,black 0 3px,transparent 3px 5px); }
+.avren:is(.seek-bold,.seek-bars) .look-progress { height:7px; }
+.avren.seek-wave :is(.look-progress,.mini-track),.avren.seek-wave:not(.android) .timeline input[type=range] {
+  height:10px; mask:radial-gradient(ellipse 2px 5px,#000 75%,transparent 100%) 0 0/12px 100%,radial-gradient(ellipse 2px 3px,#000 75%,transparent 100%) 6px 0/12px 100%;
+}
+.avren.scrubber-hidden :is(.timeline input[type=range])::-webkit-slider-thumb { opacity:0; }
+.avren.scrubber-pin .timeline input[type=range]::-webkit-slider-thumb { width:4px; height:23px; border-radius:2px; opacity:1; }
+.avren.scrubber-block .timeline input[type=range]::-webkit-slider-thumb { width:13px; height:13px; border-radius:2px; opacity:1; }
+.scrubber-hidden .look-progress:after,.scrubber-hidden .mini-thumb { display:none; }
+.scrubber-pin .look-progress:after { border-radius:2px; height:15px; width:3px; }
+.scrubber-block .look-progress:after { border-radius:2px; }
+
+/* Now playing */
+.artwork-sleeve .phone-deck .phone-disc { transform:translateX(15%); }
+.artwork-sleeve .phone-deck .phone-jacket { transform:translateX(-7%) rotate(-5deg); }
+.artwork-disc :is(.phone-jacket,.record-cover) { border-radius:50%; outline:1px solid var(--lift); mask:radial-gradient(circle,transparent 3%,black 3.5%); }
+.artwork-print :is(.phone-jacket,.record-cover) { border:8px solid #f9f6f0; border-bottom-width:clamp(14px,4vw,34px); border-radius:2px; rotate:3deg; }
+.artwork-print .look-cover .phone-jacket { border-width:4px 4px 14px; }
+.coversize-medium :is(.phone-deck,.record-view,.look-cover) { scale:.86; }
+.coversize-small :is(.phone-deck,.record-view,.look-cover) { scale:.68; }
+.halo-neon :is(.phone-jacket,.record-view .platter,.record-cover) { box-shadow:0 0 34px -3px color-mix(in srgb,var(--accent) 64%,transparent); }
+.halo-none :is(.phone-jacket,.record-view .platter,.record-cover) { box-shadow:none; }
+.avren.jacket-square :is(.phone-jacket,.record-cover) { border-radius:0; }
+.avren.jacket-round :is(.phone-jacket,.record-cover) { border-radius:18%; }
+.avren.jacket-arch :is(.phone-jacket,.record-cover) { border-radius:50% 50% 5% 5%; }
+.treatment-mono :is(.phone-jacket,.record-cover,.record-view .platter img) { filter:grayscale(1); }
+.treatment-warm :is(.phone-jacket,.record-cover,.record-view .platter img) { filter:sepia(.42) saturate(1.32); }
+.treatment-vivid :is(.phone-jacket,.record-cover,.record-view .platter img) { filter:saturate(1.7) contrast(1.12); }
+.avren:not(.ambiance-artwork) :is(.phone-full .phone-ambient,.listening-wash),.avren:not(.ambiance-artwork) .phone-full:before { display:none; }
+.ambiance-glow :is(.phone-full,.listening) { background:radial-gradient(circle at 50% 20%,var(--tint),var(--bg) 74%); }
+.ambiance-solid :is(.phone-full,.listening) { background:var(--bg); }
+.songalign-center :is(.phone-song>div,.record-details,.look-info) { text-align:center; }
+.songalign-center :is(.phone-credits,.record-actions) { justify-content:center; }
+.songalign-end :is(.phone-song>div,.record-details,.look-info) { text-align:end; }
+.songalign-end :is(.phone-credits,.record-actions) { justify-content:flex-end; }
+.avren.titlesize-small :is(.phone-song,.record-details) h1 { font-size:clamp(19px,4.5vw,29px); }
+.avren.titlesize-large :is(.phone-song,.record-details) h1 { font-size:clamp(28px,8.5vw,61px); }
+.credits-accent :is(.phone-credits,.record-details p,.look-info>span) { color:var(--accent); }
+.credits-bright :is(.phone-credits,.record-details p,.look-info>span) { color:var(--text); font-weight:620; }
+.tools-minimal :is(.phone-actions,.record-actions) { background:none; box-shadow:none; }
+.tools-minimal .phone-actions button { font-size:0; gap:0; }
+.tools-outlined :is(.phone-actions,.record-actions) button { border:1px solid var(--line); border-radius:15px; }
+.tools-outlined .phone-actions { gap:5px; background:none; box-shadow:none; padding-inline:0; }
+/* Type, navigation, shelves and library rows */
+.titles-system :is(h1,h2),.bodyfont-system { font-family:system-ui,sans-serif; }
+.bodyfont-serif,.lyricfont-serif .lyric-lines { font-family:Georgia,serif; }
+.bodyfont-mono,.lyricfont-mono .lyric-lines,.numerals-mono time { font-family:ui-monospace,monospace; }
+.numerals-lining time { font-variant-numeric:lining-nums tabular-nums; }
+.avren.headingweight-book :is(h1,h2) { font-weight:480; }
+.avren.headingweight-black :is(h1,h2) { font-weight:900; }
+.headingcase-upper :is(h1,h2),.lyriccase-upper .lyric-lines { text-transform:uppercase; }
+.headingcase-lower :is(h1,h2),.lyriccase-lower .lyric-lines { text-transform:lowercase; }
+.avren.headingsize-small .page :is(h1,h2):not(.mix-copy h2) { font-size:19px; }
+.avren.headingsize-large .page :is(h1,h2):not(.mix-copy h2) { font-size:clamp(25px,6vw,35px); }
+.avren.rowweight-light .track-row .labels b { font-weight:430; }
+.avren.rowweight-heavy .track-row .labels b { font-weight:790; }
+.avren.tracking-wide :is(.track-row,.mini-open,.cover) b { letter-spacing:.045em; }
+.avren.tracking-tight :is(.track-row,.mini-open,.cover) b { letter-spacing:-.05em; }
+.android.navigation-icons .phone-tabs button,.android.navigation-slim .phone-tabs button:not([aria-current]) { font-size:0; gap:0; }
+.navigation-icons .look-nav span,.navigation-slim .look-nav span:not(:first-of-type) { display:none; }
+.android.navigation-slim .phone-tabs { --nav:48px; }
+.indicator-none .phone-cursor,.indicator-pill .phone-cursor { display:none; }
+.avren.indicator-none .rail .current { background:none; }
+.avren.indicator-pill :is(.phone-tabs [aria-current] span,.nav-button.current) { background:var(--tint); border-radius:90px; }
+.indicator-dot .phone-cursor:before { background:none; }
+.indicator-dot .phone-cursor:after { border-radius:50%; width:5px; height:5px; top:2px; }
+.avren.indicator-dot .nav-button.current { background:none; box-shadow:inset 3px 0 var(--accent); }
+.navsurface-raised :is(.phone-tabs,.tabs,.side,.look-nav) { background:var(--surface); box-shadow:0 0 16px #0003; }
+.navsurface-tinted :is(.phone-tabs,.tabs,.side,.look-nav) { background:var(--tint); }
+.avren.navicons-small :is(.phone-tabs,.nav-button,.look-nav) svg { width:17px; height:17px; }
+.avren.navicons-large :is(.phone-tabs,.nav-button,.look-nav) svg { width:26px; height:26px; }
+.logo-accent :is(.brand,.phone-wordmark) { color:var(--accent); }
+.logo-minimal :is(.brand .bars,.phone-wordmark .phone-signal) { display:none; }
+.badge-square :is(.avatar,.phone-avatar) { border-radius:7px; }
+.badge-outline :is(.avatar,.phone-avatar) { background:transparent; color:var(--accent); border:2px solid var(--accent); }
+.avren.margins-narrow:not(.signin) { --pad:clamp(10px,2.8vw,21px); }
+.avren.margins-wide:not(.signin) { --pad:clamp(21px,7vw,65px); }
+.avren.searchshape-square :is(.phone-search,.search,.look-find),.avren.chips-square :is(.search-filters,.mix-tabs,.design-groups) button { border-radius:5px; }
+.avren.searchshape-pill :is(.phone-search,.search,.look-find),.avren.chips-round :is(.search-filters,.mix-tabs,.design-groups) button { border-radius:40px; }
+.headings-marked :is(.phone-heading,.section-title h2,.look-shelf h2) { padding-inline-start:10px; border-inline-start:4px solid var(--accent); }
+.headings-lined :is(.phone-heading,.section-title,.look-shelf h2) { border-bottom:1px solid var(--line); padding-bottom:7px; }
+.android.spotlight-compact .phone-highlights button { height:clamp(146px,43cqw,205px); padding-block:10px; }
+.spotlight-compact .phone-highlights small { display:none; }
+.spotlight-compact .phone-highlights .phone-feature-action { margin-top:10px; }
+.shortcuts-simple .phone-quick button span { background:transparent; height:30px; }
+.quickshape-round :is(.quick-links button,.phone-quick button span) { border-radius:38px; }
+.quickshape-square :is(.quick-links button,.phone-quick button span) { border-radius:3px; }
+.shelfsize-small .phone-shelf button { flex-basis:clamp(98px,29vw,140px); }
+.shelfsize-large .phone-shelf button { flex-basis:clamp(154px,49vw,226px); }
+.shelfsize-small .home-sections .covers { --items:7; }
+.shelfsize-large .home-sections .covers { --items:4; }
+.shelfgap-narrow :is(.home-sections .covers,.phone-shelf,.look-shelf>div) { --gap:7px; gap:7px; }
+.shelfgap-wide :is(.home-sections .covers,.phone-shelf,.look-shelf>div) { --gap:23px; gap:23px; }
+.shelfshape-square { --shelf-radius:0; }
+.shelfshape-circle { --shelf-radius:50%; }
+.shelfshape-arch { --shelf-radius:50% 50% 6% 6%; }
+.avren:not(.shelfshape-default) :is(.phone-cover,.phone-shelf .playlist-art,.home-sections .art,.look-shelf img) { border-radius:var(--shelf-radius); overflow:hidden; }
+.captions-center :is(.phone-shelf button,.home-sections .cover,.cover .labels) { text-align:center; }
+.captions-end :is(.phone-shelf button,.home-sections .cover,.cover .labels) { text-align:end; }
+.avren.text-small .track-row .labels b { font-size:12px; }
+.avren.text-small .track-row .labels small { font-size:11px; }
+.avren.text-large .track-row .labels b { font-size:16px; }
+.avren.text-large .track-row .labels small { font-size:14px; }
+.avren.rowcover-small { --thumb:32px; }
+.rowcover-hidden .track-row .thumbnail { display:none; }
+.android.numbers-plain .track-row .track-no,.android.duration-visible .track-row time { display:block; width:auto; font-size:11px; margin-right:5px; }
+.android.numbers-plain .track-row .track-no { min-width:18px; }
+.duration-hidden .track-row time { display:none; }
+.separators-solid .track-row { border-bottom:1px solid var(--line); }
+.separators-dashed .track-row { border-bottom:1px dashed var(--lift); }
+.avren.rowstyle-striped .track-row:nth-child(even) { background:var(--soft); }
+.avren.rowstyle-cards .track-row { background:var(--soft); box-shadow:inset 0 0 0 2px var(--bg); border-radius:15px; padding-inline:9px; }
+.avren.current-tint .track-row.playing { background:var(--tint); }
+.avren.current-stripe .track-row.playing { box-shadow:inset 3px 0 var(--accent); padding-left:9px; }
+.thumbnailtone-mono .thumbnail img { filter:grayscale(1); }
+.thumbnailtone-vivid .thumbnail img { filter:saturate(1.6); }
+.avren.tiles-outline .library-shortcuts button { border:1px solid var(--lift); background:transparent; }
+.avren.tiles-accent .library-shortcuts button { background:var(--tint); }
+.avren.tiles-accent .library-shortcuts button svg { color:var(--accent); }
+.avren.library-rows .collections.artwork-grid { grid-template-columns:minmax(0,1fr); }
+.avren.library-large .collections.artwork-grid { grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr)); }
+
+/* Lyrics */
+.avren.lyricsize-small .lyric-lines :is(button,p) { font-size:clamp(17px,2vw,30px); }
+.avren.lyricsize-large .lyric-lines :is(button,p) { font-size:clamp(29px,3.7vw,60px); }
+.avren.lyricspace-tight .lyric-lines :is(button,p) { padding-block:.17em; }
+.avren.lyricspace-wide .lyric-lines :is(button,p) { padding-block:.65em; }
+.avren.lyricweight-light .lyric-lines :is(button,p) { font-weight:470; }
+.avren.lyricweight-black .lyric-lines :is(button,p) { font-weight:900; }
+.avren.lyricalign-center .lyric-lines :is(button,p) { text-align:center; }
+.avren.lyricalign-end .lyric-lines :is(button,p) { text-align:end; }
+.lyricfade-dim .lyric-lines button:not([aria-current],:hover) { opacity:.36; }
+.lyricfade-clear .lyric-lines button { opacity:1; }
+.highlight-mono .lyric-lines button[aria-current] { color:var(--text); }
+.highlight-accent .lyric-lines button[aria-current] { text-shadow:0 0 21px color-mix(in srgb,var(--accent) 52%,transparent); }
+.highlight-marker .lyric-lines button[aria-current] { background:var(--tint); border-radius:13px; padding-inline:.35em; }
+.avren:not(.lyricbg-artwork) .lyric-wash { display:none; }
+.lyricbg-glow .lyric-view { background:radial-gradient(ellipse at left top,var(--tint),var(--bg) 82%); }
+.lyricbg-solid .lyric-view { background:var(--bg); }
+.edges-clear .lyric-lines.timed { mask:none; }
+/* Keep animation work bounded. No entrances on recycled song rows. */
+.avren { --enter:245ms; --step:28ms; --ease-out:cubic-bezier(.2,.85,.26,1); }
+.avren.pace-quick { --enter:160ms; --step:16ms; }
+.avren.pace-slow { --enter:390ms; --step:46ms; }
+@keyframes reveal-section { from { opacity:.35; translate:0 10px; } }
+@keyframes reveal-fade { from { opacity:.2; } }
+@keyframes reveal-cover { from { opacity:.6; translate:7% 0; } }
+@keyframes turn-cover { from { opacity:.62; rotate:y -38deg; scale:.93; } }
+@keyframes lift-player { from { opacity:.35; translate:0 8%; } }
+@keyframes snap-player { from { opacity:.65; scale:.88; } 70% { scale:1.012; } }
+@keyframes tap-beat { from { scale:.72; } 58% { scale:1.12; } }
+.avren.motion .page { animation:none; transform-origin:50% 10vh; }
+.motion:not(.reveal-none) :is(.look-preview,.design-options,.phone-actions,.record-actions,.phone-quick button,.library-shortcuts button,.look-presets button,.quick-links button) {
+  animation:reveal-section var(--enter) var(--ease-out) backwards;
+}
+.motion.reveal-ripple :is(.phone-quick,.library-shortcuts,.look-presets,.quick-links)>button:nth-child(2) { animation-delay:var(--step); }
+.motion.reveal-ripple :is(.phone-quick,.library-shortcuts,.look-presets,.quick-links)>button:nth-child(3) { animation-delay:calc(var(--step)*2); }
+.motion.reveal-ripple :is(.phone-quick,.library-shortcuts,.look-presets,.quick-links)>button:nth-child(n+4) { animation-delay:calc(var(--step)*3); }
+.motion.reveal-ripple :is(.phone-actions,.record-actions) { animation-delay:calc(var(--step)*3); }
+.motion.entrance-glide .phone-full { animation-duration:var(--enter); }
+.motion.entrance-glide .listening { animation:reveal-cover var(--enter) var(--ease-out); }
+.motion.entrance-rise :is(.listening,.phone-full) { animation:lift-player var(--enter) var(--ease-out); }
+.motion.entrance-snap :is(.listening,.phone-full) { animation:snap-player var(--enter) var(--ease-out); }
+.motion.entrance-none :is(.listening,.phone-full) { animation:none; }
+.motion.change-slide :is(.phone-deck,.record-view,.now-art,.mini-open img) { animation:reveal-cover var(--enter) var(--ease-out); }
+.motion.change-fade :is(.phone-deck,.record-view,.now-art,.mini-open img) { animation:reveal-fade var(--enter) ease; }
+.motion.change-flip :is(.phone-deck,.record-view,.now-art,.mini-open img) { animation:turn-cover var(--enter) var(--ease-out); }
+.motion.change-none :is(.phone-deck,.record-view,.now-art,.mini-open img,.mini-open span) { animation:none; }
+.motion :is(.look-choices,.look-presets,.design-groups) button[aria-pressed=true] { animation:tap-beat var(--enter) var(--ease-out); }
+.motion .look-cover,.motion .look-cover .phone-jacket,.motion .sample-play { transition:scale var(--enter),transform var(--enter),border-radius var(--enter); }
+.motion:not(.android) :is(.transport .play,.track-row [aria-pressed=true]) svg:not(.buffering) { animation:tap-beat var(--enter) var(--ease-out); }
+.avren.motion.press-soft button:active:not(:disabled) { transform:scale(.93); }
+.avren.motion.press-still button:active:not(:disabled) { transform:none; }
+.avren.motion.spin-slow :is(.vinyl-label,.phone-hero-record .platter) { animation-duration:24s; }
+.avren.motion.spin-still :is(.vinyl-label,.phone-hero-record .platter) { animation:none!important; }
+.avren.motion.pulse-off :is(.equal-bars,.phone-signal,.bars) i { animation:none; }
+.avren.motion:not(.spin-still) .phone-deck .phone-disc:before { animation:deck-turn 12s linear infinite paused; }
+.avren.motion.spinning:not(.spin-still):not(:has(dialog[open])) .phone-deck .phone-disc:before { animation-play-state:running; }
+.avren.motion.spin-slow .phone-deck .phone-disc:before { animation-duration:24s; }
+@keyframes deck-turn { to { rotate:1turn; } }
+.avren.motion:has(dialog[open]) .workspace :is(.bars i,.vinyl-label,.equal-bars i) { animation-play-state:paused; }
+.avren.still *,.avren.still *:before,.avren.still *:after { animation:none!important; transition:none!important; }
+.avren .history-mode { margin-block:12px; }
+.avren .play-history .history-toggle { height:var(--row); min-height:0; background:var(--soft); padding-block:0; }
+.history-toggle[aria-expanded=true] svg { transform:rotate(90deg); }

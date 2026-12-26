@@ -53,7 +53,7 @@ export function liveEvents(
     away = 0;
     resume();
     const forced = event.type === "online" || event.type === "avren-sync" || event.type === "avren-resume";
-    if (!navigator.onLine || (!forced && elapsed < 1500 && current)) return;
+    if (!navigator.onLine || (!forced && elapsed < 45000 && current)) return;
     const sinceAttempt = Date.now() - lastAttempt;
     if (event.type !== "online" && sinceAttempt < 1000) return;
     if (replacement && (event.type === "online" || sinceAttempt > 10000)) {

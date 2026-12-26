@@ -59,7 +59,7 @@ async function run() {
     viewport:{width:390,height:815},isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile AvrenLocal/2 AvrenPlayback/1",
   });
-  const log = [], problems = [];
+  const log = [], problems = [], edits = [];
   const button = (name) => page.getByRole("button",{name,exact:true});
   const mini = page.locator(".phone-mini");
   const shot = async name => {
@@ -94,7 +94,14 @@ async function run() {
     }});
     if (path==="live") return r.continue();
     if (path==="challenges" || path==="comparisons") return r.fulfill({json:[]});
-    if (path==="library") return r.fulfill({json:Object.assign(library,data)});
+    if (path==="library") {
+      if (data.listenEdit) {
+        edits.push(data);
+        if (edits.length===1) return r.fulfill({status:503,json:{error:"Server unavailable"}});
+        return r.fulfill({json:{ok:true}});
+      }
+      return r.fulfill({json:Object.assign(library,data)});
+    }
     if (path==="lyrics") return r.fulfill({json:[{trackName:data.title,artistName:data.artist,duration:180,
       text:"[00:00.00] First line\n[00:06.00] Second line",synced:true}]});
     if (path==="views/"+songs[0].id) return r.fulfill({json:{views:23455678}});
@@ -127,26 +134,45 @@ async function run() {
     assert.equal(await page.locator(".phone-tabs [aria-current]").innerText(),"Home");
     await button("Play Borderline").first().tap();
     await visible("Borderline");
-    await page.waitForFunction(()=>localStorage.getItem("avren-lyric-cache-"+localStorage.getItem("avren-local-owner")));
+    assert.equal(log.includes("lyrics"),false);
     // The current song and three upcoming songs are saved asynchronously.
-    // Lyrics completing doesn't imply that the last IndexedDB write has landed.
-    const cached = await page.waitForFunction(async owner => {
+    await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime > 0.1));
+    const cached = await page.evaluate(async owner => {
       const db = await new Promise(resolve => {
         const req=indexedDB.open("avren-copies-"+owner);
         req.onsuccess=()=>resolve(req.result);
       });
-      const keys = await new Promise(resolve => {
+      const until = performance.now() + 8000;
+      let keys;
+      do {
+        keys = await new Promise(resolve => {
         const req=db.transaction("audio").objectStore("audio").getAllKeys();
         req.onsuccess=()=>resolve(req.result);
       });
+        if (keys.length >= 4) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      } while (performance.now() < until);
       db.close();
-      return keys.length >= 4 && keys;
-    },owner,{polling:100});
-    assert.deepEqual(await cached.jsonValue(),songs.slice(0,4).map(t=>t.id));
+      return keys;
+    },owner);
+    assert.deepEqual(cached,songs.slice(0,4).map(t=>t.id));
     assert(log.includes("/__avren/session"));
     const loaded = log.filter(s=>s.includes("/audio/")).length;
     assert(log.includes("/__avren/audio/"+songs[1].id) && log.includes("/__avren/audio/"+songs[2].id));
     await shot("mini");
+    // Lose a running media resource. Recover the same timestamp from the
+    // finished copy without issuing another stream request.
+    const breakStream = () => page.evaluate(() => {
+      const active = window.decks.find(a => !a.paused);
+      const at = active.currentTime;
+      active.src = "data:audio/wav;base64,AA==";
+      void active.play().catch(()=>{});
+      return at;
+    });
+    const beforeDrop = await breakStream();
+    await page.waitForFunction(at=>window.decks.some(a=>!a.paused && a.src.startsWith("blob:") &&
+      a.currentTime>at+.08),beforeDrop);
+    assert.equal(log.filter(s=>s.includes("/audio/")).length, loaded);
     const box=await mini.boundingBox(), y=box.y+25;
     await button("Next").tap();
     await visible("Espresso");
@@ -158,9 +184,28 @@ async function run() {
     assert(loaded>=3);
     await button("Previous").tap();
     await visible("Espresso");
-    for (const action of ["pause","play"]) {
+    await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime>1.2));
+    // A dropped stream while temporarily offline resumes on reconnect.
+    await page.evaluate(()=>Object.defineProperty(navigator,"onLine",{configurable:true,value:false}));
+    const beforeDisconnect = await breakStream();
+    await page.waitForFunction(()=>window.decks.some(a=>a.error));
+    await page.evaluate(()=>{
+      delete navigator.onLine;
+      window.dispatchEvent(new Event("online"));
+    });
+    await page.waitForFunction(at=>window.decks.some(a=>!a.paused && a.src.includes("refresh=1") &&
+      a.currentTime>at+.08),beforeDisconnect);
+    await visible("Espresso");
+    for (const action of ["toggle","toggle","pause","play"]) {
+      const paused = await button("Play").isVisible();
       await page.evaluate(action=>window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action}})), action);
-      await button(action==="pause"?"Play":"Pause").waitFor();
+      const nextPaused = action === "toggle" ? !paused : action === "pause";
+      await button(nextPaused ? "Play" : "Pause").waitFor();
+      await page.waitForFunction(paused => window.decks.every(a=>a.paused) === paused, nextPaused);
+      if (!nextPaused) {
+        const time = await page.evaluate(()=>window.decks.find(a=>!a.paused).currentTime);
+        await page.waitForFunction(time=>window.decks.some(a=>!a.paused && a.currentTime>time+.1), time);
+      }
     }
     await swipe(120,y,0,-138);
     const full=page.locator(".phone-full");
@@ -176,6 +221,7 @@ async function run() {
     await full.getByRole("heading",{name:"Borderline"}).waitFor();
     await button("Lyrics").tap();
     await page.getByText("First line").waitFor();
+    assert.equal(log.filter(s=>s==="lyrics").length,1);
     await shot("lyrics");
     async function back() {
       assert(await page.evaluate(()=>!window.dispatchEvent(new Event("avren-back",{cancelable:true}))));
@@ -251,6 +297,73 @@ async function run() {
       await back();
       await full.waitFor({state:"hidden"});
     }
+    await page.setViewportSize({width:390,height:815});
+    await button("Settings").tap();
+    const dialog = page.locator("dialog[open]:not(.app-dialog)");
+    const option = (name) => dialog.getByRole("button",{name,exact:true});
+    await dialog.locator(".customize-link").tap();
+    await shot("appearance");
+    await option("Iris").tap();
+    await option("Player").tap();
+    await option("Floating").tap();
+    await option("Sleeve").tap();
+    await option("Wave").tap();
+    await shot("customize");
+    await option("Library").tap();
+    await option("Roomy").tap();
+    await option("Layout").tap();
+    await option("Icons").tap();
+    await option("Color").tap();
+    await option("Mint").tap();
+    await shot("color");
+    await option("Save look").tap();
+    await page.locator(".app-dialog input").fill("My layout");
+    await page.locator(".app-dialog-ok").tap();
+    await option("Night drive").tap();
+    await option("Undo change").tap();
+    await option("My layout").tap();
+    await dialog.getByLabel("Find a setting").fill("track change");
+    await option("Flip").tap();
+    await option("Clear").tap();
+    assert(await dialog.evaluate(el=>el.scrollWidth===el.clientWidth));
+    await option("Done").tap();
+    await page.reload();
+    await page.locator(".android.Iris.player-floating.artwork-sleeve.density-roomy.navigation-icons.accent-mint.change-flip").waitFor();
+    assert.equal(await mini.evaluate(el=>getComputedStyle(el).borderRadius),"30px");
+    assert.equal(await mini.evaluate(el=>getComputedStyle(el).getPropertyValue("--accent").trim()),"#4be3ba");
+    assert.equal(await page.locator(".phone-tabs button").first().evaluate(el=>getComputedStyle(el).fontSize),"0px");
+    await button("Now playing").tap();
+    await full.locator(".phone-wave").waitFor();
+    await shot("custom-player");
+    await back();
+    await full.waitFor({state:"hidden"});
+    await button("Settings").tap();
+    await dialog.locator(".customize-link").tap();
+    await option("Reset layout & style").tap();
+    await back();
+    await dialog.locator(".customize-link").waitFor();
+    await back();
+    assert(edits.length>=2 && edits[0].listenEdit.entry.at===edits[1].listenEdit.entry.at);
+    assert(edits.every(data=>!data.history && !data.listens && !data.playlists));
+    const origin = { id:"list-1234567890123", name:"Test shelf", kind:"playlist" };
+    library.playlists=[{...origin,tracks:songs}];
+    library.listens=[0,1,0].map((i,n)=>({...songs[i],at:Date.now()-n*120000,origin}));
+    await page.reload();
+    await button("Home").tap();
+    const recent=page.locator(".home-recent");
+    assert.equal(await recent.getByText("Test shelf").count(),1);
+    assert.equal(await recent.getByText("Borderline").count(),0);
+    await button("History").tap();
+    const group=page.locator(".history-toggle");
+    await group.tap();
+    await shot("history");
+    assert.deepEqual(await page.locator(".play-history .song-hit").allTextContents(),
+      ["Borderline","Espresso","Borderline"]);
+    assert.equal(await page.locator(".played-at").count(),3);
+    await group.tap();
+    assert.equal(await page.locator(".play-history .played-at").count(),0);
+    await button("Timeline").tap();
+    assert.equal(await page.locator(".play-history .played-at").count(),3);
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.reload();
     await page.locator(".android.still .phone-tabs").waitFor();
@@ -264,7 +377,7 @@ async function run() {
     assert.deepEqual(problems,[]);
     console.log("APK touch navigation, four-song cache, early skips, lyrics, sync, sheets and Android Back passed.");
   } catch(e) {
-    console.error(problems,log);
+    console.error(problems,log,await page.evaluate(()=>window.decks.map(a=>[a.src,a.paused,a.currentTime,a.error?.message])));
     await shot("failed");
     throw e;
   } finally {

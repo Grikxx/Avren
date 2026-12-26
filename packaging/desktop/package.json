@@ -5,7 +5,7 @@
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "4.2.4",
+  "version": "1.0.0",
   "private": true,
   "main": "main.cjs",
   "scripts": {

@@ -74,7 +74,7 @@ export function Transport() {
   );
 }
 export function Timeline({ wave = false }: { wave?: boolean }) {
-  const { music } = useStudio();
+  const { music, design } = useStudio();
   const { track } = music.state;
   const elapsed = usePosition(music);
   const [scrub, setScrub] = useState<number>();
@@ -103,7 +103,7 @@ export function Timeline({ wave = false }: { wave?: boolean }) {
         onPointerCancel={() => setScrub(undefined)}
         style={{ backgroundSize: progress }}
       />
-      <time>{time(track.duration)}</time>
+      <time>{design.tracktime === "Remaining" ? "−" + time(Math.max(0, track.duration - position)) : time(track.duration)}</time>
     </div>
   );
 }
@@ -124,7 +124,7 @@ export function NowPlaying() {
       <img draggable={false} className="listening-wash" src={track.coverUrl} alt=""/>
       <div className="record-view" key={track.id}>
         {design.artwork !== "Vinyl" && <Artwork track={track} className="record-cover" size={1080}/>}
-        {design.artwork !== "Cover" && <RecordDisc track={track}/>}
+        {["Vinyl", "Sleeve"].includes(design.artwork) && <RecordDisc track={track}/>}
       </div>
       <div className="record-details">
         <small>
@@ -237,7 +237,7 @@ export function Player() {
       <div className="now">
         {track.id ? (
           <SongInfo track={track} counts action={expanded ? "Close now playing" : "Now playing"} onClick={expand} subtitle={music.remote ? "On " + target?.label : undefined}>
-            <Artwork className="now-art" track={track} />
+            <Artwork key={track.id} className="now-art" track={track} />
           </SongInfo>
         ) : (
           <button className="track-info" onClick={expand}>

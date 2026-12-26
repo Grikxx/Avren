@@ -117,25 +117,27 @@ export function useAndroidNavigation() {
     const from = lastPage.current;
     lastPage.current = page;
     const main = content.current;
-    if (client !== "android" || !main || page === from || !motion || design.transition === "Instant") return;
+    if (!main || page === from || !motion || design.transition === "Instant") return;
     const target = main.querySelector<HTMLElement>(".page") ?? main;
     const fromIdx = tabs.findIndex(t => t === from);
     const toIdx = tabs.findIndex(t => t === page);
     const offset = fromIdx >= 0 && toIdx >= 0 ? toIdx - fromIdx : 0;
     const slide = design.transition === "Slide" && offset !== 0;
+    const duration = design.pace === "Quick" ? 125 : design.pace === "Slow" ? 320 : 200;
     const startX = slide ? (offset < 0 ? -28 : 28) : 0;
-    // Start synchronously BEFORE first paint — eliminates the frame-1 jump/flash.
-    const animation = target.animate([
-      { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,6px,0)" },
-      { transform: "translate3d(0,0,0)" },
-    ], { duration: 200, easing: "cubic-bezier(.22,1,.36,1)" });
+    const fromFrame = design.transition === "Fade" ? { opacity: .2 }
+      : design.transition === "Zoom" ? { opacity: .55, transform: "scale(.966)" }
+      : design.transition === "Lift" ? { opacity: .5, transform: "translateY(21px)" }
+      : { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,8px,0)" };
+    const animation = target.animate([fromFrame, { opacity: 1, transform: "none" }],
+      { duration, easing: "cubic-bezier(.22,1,.36,1)" });
     return () => animation.cancel();
-  }, [client, content, page, motion, design.transition]);
+  }, [client, content, page, motion, design.transition, design.pace]);
 
   const back = useEffectEvent((event: Event) => {
     const popup = document.querySelector<HTMLElement>("[popover]:popover-open");
     if (popup) popup.hidePopover();
-    else if (panel) open("");
+    else if (panel) open(panel === "customize" ? "settings" : "");
     else if (music.expanded) minimizePlayer(music.expand);
     else if (phoneSearch) closePhoneSearch();
     else if (arrows.back) go(-1);

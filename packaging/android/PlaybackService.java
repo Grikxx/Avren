@@ -13,6 +13,8 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.AudioAttributes;
+import android.view.KeyEvent;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -44,6 +46,7 @@ public final class PlaybackService extends Service {
   private static PlayerHost host;
   private static PlaybackService running;
   private static JSONObject latest;
+  private static long sampledAt;
   private final Handler main = new Handler(Looper.getMainLooper());
   private MediaSession session;
   private PowerManager.WakeLock wake;
@@ -63,6 +66,7 @@ public final class PlaybackService extends Service {
       release(source);
       return;
     }
+    sampledAt = SystemClock.elapsedRealtime();
     if (host == source) {
       latest = state;
       if (running != null) running.refresh();
@@ -102,6 +106,8 @@ public final class PlaybackService extends Service {
   private void seekBy(long deltaMs) {
     if (latest == null) return;
     long cur = (long)(latest.optDouble("position", 0) * 1000);
+    if (latest.optBoolean("playing") && !latest.optBoolean("buffering"))
+      cur += (long)((SystemClock.elapsedRealtime() - sampledAt) * latest.optDouble("speed", 1));
     long dur = (long)(latest.optDouble("duration", 0) * 1000);
     long target = Math.max(0, dur > 0 ? Math.min(dur, cur + deltaMs) : cur + deltaMs);
     control("seek", target);
@@ -210,7 +216,24 @@ public final class PlaybackService extends Service {
     wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Avren:Playback");
     wake.setReferenceCounted(false);
     session = new MediaSession(this, "Avren");
+    // WebView owns audio focus for its media renderer. Requesting another
+    // focus lease from the service would pause that renderer on some devices.
+    session.setPlaybackToLocal(new AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
     session.setCallback(new MediaSession.Callback() {
+      @Override public boolean onMediaButtonEvent(Intent intent) {
+        KeyEvent key = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+        if (key == null) return super.onMediaButtonEvent(intent);
+        int code = key.getKeyCode();
+        if (code != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && code != KeyEvent.KEYCODE_HEADSETHOOK)
+          return super.onMediaButtonEvent(intent);
+        // Resolve against the current player state, even if the last paused
+        // notification has not arrived yet. Never toggle again on key-up.
+        if (key.getAction() == KeyEvent.ACTION_DOWN && key.getRepeatCount() == 0)
+          control("toggle", 0);
+        return true;
+      }
       @Override public void onPlay() { control("play", 0); }
       @Override public void onPause() { control("pause", 0); }
       @Override public void onSkipToNext() { control("next", 0); }
@@ -374,7 +397,7 @@ public final class PlaybackService extends Service {
     main.removeCallbacks(expire);
     if (playing) wake.acquire(120000);
     else if (wake.isHeld()) wake.release();
-    main.postDelayed(expire, playing ? 120000 : 300000);
+    main.postDelayed(expire, playing ? 120000 : 30 * 60 * 1000L);
     String display = title + "\n" + artist + "\n" + album + "\n" + duration + "/" + playing + "/" + (currentArt != null ? artUrl : "");
     if (display.equals(displayed)) return;
     displayed = display;
