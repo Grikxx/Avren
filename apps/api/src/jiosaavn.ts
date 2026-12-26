@@ -460,7 +460,7 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
   url.searchParams.set("_marker", "0");
   url.searchParams.set("artistId", artistId);
   url.searchParams.set("n_song", "20");
-  url.searchParams.set("n_album", "16");
+  url.searchParams.set("n_album", "100");
   const deadline = AbortSignal.timeout(3500);
   try {
     const res = await fetch(url, {

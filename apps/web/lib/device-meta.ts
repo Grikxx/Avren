@@ -341,7 +341,7 @@ export async function deviceArtistPage(
     __call: "artist.getArtistPageDetails",
     artistId: rawId,
     n_song: "25",
-    n_album: "20",
+    n_album: "100",
   }, signal);
   if (!data) return;
   const name = decodeHtmlEntities(data.name || nameHint || "").trim();
