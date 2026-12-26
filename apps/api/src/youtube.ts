@@ -142,7 +142,13 @@ export function publicCount(columns: (string | undefined)[]) {
 // Some Music layouts expose the video and credit IDs only on the text runs.
 function musicId(item: MusicItem) {
   const first = item.flex_columns[0]?.title.runs?.[0];
-  return item.id || (first && "endpoint" in first ? first.endpoint?.payload?.videoId as string : undefined);
+  const overlay = item.overlay && "content" in item.overlay ? (item.overlay.content as { endpoint?: { payload?: { videoId?: string } } }) : undefined;
+  return (
+    item.id ||
+    (first && "endpoint" in first ? first.endpoint?.payload?.videoId as string : undefined) ||
+    (item.endpoint?.payload?.videoId as string | undefined) ||
+    overlay?.endpoint?.payload?.videoId
+  );
 }
 function musicSong(item: MusicItem, artist?: string): BasicSong {
   const id = musicId(item) ?? "";
@@ -641,8 +647,45 @@ export async function playlist(source: string, signal?: AbortSignal) {
       };
     });
     const kind = releaseType(header?.subtitle?.text);
+    const title = header?.title?.text ?? "Album";
+    const valid = songs.filter((s) => videoId.safeParse(s.id).success && s.title && !/^\[?(?:deleted|private) video\]?$/i.test(s.title));
+    if (valid.length) {
+      return {
+        ...summarize(source, title, songs, false),
+        kind: kind === "album" ? undefined : kind,
+      };
+    }
+    // Some datacenter responses leave album.contents without video IDs; fall back to the backing OLAK playlist.
+    const urlList = typeof album.url === "string" ? album.url.match(/[?&]list=([\w-]{10,90})/)?.[1] : undefined;
+    const playBtn = header && "buttons" in header && Array.isArray(header.buttons)
+      ? header.buttons.find((b) => b && typeof b === "object" && "endpoint" in b && b.endpoint?.payload?.playlistId)
+      : undefined;
+    const btnList = playBtn && "endpoint" in playBtn ? (playBtn.endpoint?.payload?.playlistId as string | undefined) : undefined;
+    const listId = urlList || btnList;
+    if (listId && /^[\w-]{10,90}$/.test(listId)) {
+      const musicList = await yt.music.getPlaylist(listId).catch(() => undefined);
+      if (musicList?.items?.length) {
+        const listSongs = musicList.items.flatMap((item) =>
+          item instanceof YTNodes.MusicResponsiveListItem ? [{ ...musicSong(item, label?.text || author?.name), album: title.slice(0, 200), albumId: source }] : [],
+        );
+        if (listSongs.some((s) => videoId.safeParse(s.id).success && s.title)) {
+          return { ...summarize(source, title, listSongs, false), kind: kind === "album" ? undefined : kind };
+        }
+      }
+      const ytList = await yt.getPlaylist(listId).catch(() => undefined);
+      if (ytList?.items?.length) {
+        const listSongs = ytList.items.flatMap((item) => {
+          if (item instanceof YTNodes.PlaylistVideo)
+            return [{ ...song(item.id, item.is_playable === false ? "" : item.title.text ?? "", item.author?.name ?? label?.text ?? author?.name ?? "", item.duration.seconds), album: title.slice(0, 200), albumId: source }];
+          return [];
+        });
+        if (listSongs.some((s) => videoId.safeParse(s.id).success && s.title)) {
+          return { ...summarize(source, title, listSongs, false), kind: kind === "album" ? undefined : kind };
+        }
+      }
+    }
     return {
-      ...summarize(source, header?.title?.text ?? "Album", songs, false),
+      ...summarize(source, title, songs, false),
       kind: kind === "album" ? undefined : kind,
     };
   }

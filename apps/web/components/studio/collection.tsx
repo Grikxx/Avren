@@ -299,17 +299,28 @@ function Release() {
               return;
             }
           }
-          const data = await api<Playlist>(
-            "playlist",
-            {
-              source,
-              ...(nameHint ? { name: nameHint } : {}),
-              ...(rawId ? { providerId: rawId } : {}),
-              ...(source.startsWith("sv_") ? { kind: pageKind } : {}),
-            },
-            request.signal,
-          );
-          setAlbum(data);
+          try {
+            const data = await api<Playlist>(
+              "playlist",
+              {
+                source,
+                ...(nameHint ? { name: nameHint } : {}),
+                ...(rawId ? { providerId: rawId } : {}),
+                ...(source.startsWith("sv_") || source.startsWith("MPRE") ? { kind: pageKind } : {}),
+              },
+              request.signal,
+            );
+            setAlbum(data);
+          } catch (err) {
+            if (!isPlaylistPage && source.startsWith("MPRE") && nameHint && hasLocalMetaBridge()) {
+              const local = await deviceAlbumPage(source, nameHint, undefined, request.signal).catch(() => undefined);
+              if (local) {
+                setAlbum(local);
+                return;
+              }
+            }
+            throw err;
+          }
         })();
     pending.catch((e) => {
       if (!request.signal.aborted) fail(message(e));

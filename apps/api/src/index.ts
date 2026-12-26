@@ -776,7 +776,35 @@ api.post("/playlist", limit(12), async (req, res) => {
       tracks,
     });
   }
-  return res.json(await playlist(sourceId.parse(source), controller.signal));
+  const resolved = sourceId.parse(source);
+  try {
+    return res.json(await playlist(resolved, controller.signal));
+  } catch (err) {
+    // If YouTube Music returns no playable tracks for an MPRE album on the server, fall back to JioSaavn by title.
+    if (resolved.startsWith("MPRE") && body.name && err instanceof HttpError && err.status === 404) {
+      const rawId = await saavnFindAlbumId(body.name, controller.signal).catch(() => undefined);
+      const col = rawId ? await saavnAlbumV1(rawId, controller.signal).catch(() => undefined) : undefined;
+      if (col?.tracks.length) {
+        const tracks = col.tracks.map((t) => {
+          const sid = syntheticId("sv", t.id);
+          if (t.encryptedUrl) rememberFastPath(sid, { winner: "saavn", saavnId: t.id, latencyMs: 180 });
+          return {
+            id: sid,
+            title: t.title.slice(0, 200),
+            artist: t.artist.slice(0, 120),
+            coverUrl: t.coverUrl,
+            duration: t.duration,
+            album: t.album || col.title,
+            year: t.year || col.year,
+            source: "saavn" as const,
+          };
+        });
+        const outKind = body.kind === "ep" ? "ep" : tracks.length <= 2 ? "single" : tracks.length <= 6 ? "ep" : "album";
+        return res.json({ id: resolved, name: col.title, source: resolved, ...(outKind === "album" ? {} : { kind: outKind }), tracks });
+      }
+    }
+    throw err;
+  }
 });
 api.post("/match", limit(40), async (req, res) => {
   const abort = new AbortController();
