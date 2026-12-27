@@ -9,7 +9,8 @@ import {
   type Quality,
 } from "./audio-cache";
 import { nativeSession } from "./android-session";
-import { clientSyntheticId } from "./device-meta";
+import { clientSyntheticId, hasLocalMetaBridge } from "./device-meta";
+import { playbackVideo } from "./device-import";
 import { canonicalKey } from "./canonical";
 import { equalPowerCurve } from "./taste-brain";
 import type { Track } from "./catalog";
@@ -58,6 +59,10 @@ class Deck {
   readonly fade: GainNode;
   id = "";
   track?: Track;
+  // The queue, library and local cache always use id. Only the media
+  // requests for a replacement upload use its separate video ID.
+  videoId?: string;
+  videoLookup?: Promise<string | undefined>;
   private url = "";
   private abort = new AbortController();
   format: Quality = "auto";
@@ -100,6 +105,8 @@ class Deck {
     this.skipSource = undefined;
     this.refreshed = false;
     this.id = "";
+    this.videoId = undefined;
+    this.videoLookup = undefined;
     this.track = undefined;
     this.audio.pause();
     if (this.audio.hasAttribute("src")) {
@@ -164,7 +171,19 @@ class Deck {
     }
     this.skipSource = skipSource;
     this.refreshed = refresh;
-    this.audio.src = audioURL(this.id, format, refresh, this.hint());
+    this.audio.src = audioURL(this.videoId ?? this.id, format, refresh, this.hint());
+  }
+  lookForVideo() {
+    const track = this.track;
+    if (this.videoLookup || !track || !navigator.onLine ||
+        !(hasLocalMetaBridge() || browserBridge())) return;
+    const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(17000)]);
+    // The device metadata bridge can time out independently of playback.
+    // Share one deadline across both attempts. A valid empty result is final.
+    this.videoLookup = playbackVideo(track, signal).catch(() => {
+      if (!signal.aborted && navigator.onLine)
+        return playbackVideo(track, signal).catch(() => undefined);
+    });
   }
   hint() {
     return {
@@ -284,7 +303,7 @@ class Deck {
     this.stored = true;
     const quality = this.format;
     const { signal } = this.abort;
-    void fetchAudio(track.id, quality, signal, true, this.hint())
+    void fetchAudio(this.videoId ?? track.id, quality, signal, true, this.hint())
       .then(({ file, rate }) => {
         if (!signal.aborted) {
           this.readyBlob = file;
@@ -569,7 +588,7 @@ export class AudioEngine {
     this.offlineWait?.abort();
     this.offlineWait = undefined;
   }
-  private waiting(value: boolean) {
+  private waiting(value: boolean, timeoutMs?: number) {
     // Repeated waiting events and container retries share one deadline.
     // Otherwise a server that never sends audio can reset the timer forever.
     if (!value) {
@@ -585,8 +604,8 @@ export class AudioEngine {
           this.stop();
           this.onError();
         }
-      }, this.lastPosition > .3 && this.audio.readyState >= 1 && !this.audio.seeking
-        ? (this.active.readyBlob ? 350 : 4800) : 19000);
+      }, timeoutMs ?? (this.lastPosition > .3 && this.audio.readyState >= 1 && !this.audio.seeking
+        ? (this.active.readyBlob ? 350 : 4800) : 19000));
     }
     this.buffering(value);
   }
@@ -610,7 +629,7 @@ export class AudioEngine {
       try {
         const format = deck.format === "auto" ? automatic() : deck.format;
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(16000)]);
-        const { file } = await fetchAudio(deck.id, format, signal, true, deck.hint(), true);
+        const { file } = await fetchAudio(deck.videoId ?? deck.id, format, signal, true, deck.hint(), true);
         if (ctrl.signal.aborted || token !== this.generation || !this.wanted) return;
         deck.readyBlob = file;
         deck.swapToReadyBlob(this.lastPosition);
@@ -698,13 +717,30 @@ export class AudioEngine {
       this.onError();
     }
   }
-  private reconnect(deck: Deck, position: number, step: number, isSynthetic: boolean) {
+  private async reconnect(deck: Deck, position: number, step: number, isSynthetic: boolean) {
+    // Look up an artist upload alongside the normal refresh. Only switch
+    // after the refresh fails. Pausing or changing tracks cancels the switch.
+    if (step === 2 && deck.videoLookup && !deck.videoId) {
+      const token = this.generation;
+      const replacement = await deck.videoLookup;
+      if (token !== this.generation || !this.wanted || deck !== this.active) return;
+      deck.videoLookup = undefined;
+      if (replacement) {
+        deck.videoId = replacement;
+        // If this upload also fails, retain both original recovery attempts.
+        this.recoveryStep--;
+      }
+    } else if (step > 1) deck.videoId = undefined;
     deck.releaseBlob();
-    if (step === 3 && !isSynthetic) {
-      // Give the exact video ID its own last attempt. A failed metadata
-      // match or Piped URL must not win the same race on every retry.
+    if (deck.videoId || (step === 3 && !isSynthetic)) {
+      // Skip previous metadata winners and mirrors for this exact upload.
+      // Keep the original ID as the final attempt if the replacement fails.
       deck.format = this.sound.quality === "auto" ? automatic() : this.sound.quality;
       deck.stream(deck.format, true, "saavn,audius,archive,piped");
+      clearTimeout(this.watchdog);
+      this.watchdog = undefined;
+      // The device has 30s to resolve the upload. Allow time for the first bytes too.
+      this.waiting(true, 40000);
     } else if (step === 1 || isSynthetic) {
       // Start a new resource before changing bitrate. A Range request
       // for the old encoding must never receive different encoded bytes.
@@ -712,6 +748,7 @@ export class AudioEngine {
       const format = lowerRate ? "normal" : deck.format === "auto" ? automatic() : deck.format;
       deck.format = format;
       deck.stream(format, true);
+      if (!isSynthetic) deck.lookForVideo();
     } else {
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
       deck.format =
@@ -788,6 +825,7 @@ export class AudioEngine {
       this.fading ||
       this.sound.quality !== "auto" ||
       this.active.cached ||
+      this.active.videoId ||
       this.active.format !== "normal" ||
       !this.sound.preload ||
       !this.wanted ||

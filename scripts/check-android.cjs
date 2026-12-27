@@ -55,6 +55,7 @@ async function run() {
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN});
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
+  const local = "http://127.0.0.1:"+server.address().port;
   const page = await browser.newPage({
     viewport:{width:390,height:815},isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile AvrenLocal/2 AvrenPlayback/1",
@@ -155,7 +156,8 @@ async function run() {
       body:tone.subarray(start)});
   });
   try {
-    await page.goto("http://127.0.0.1:"+server.address().port);
+    await require("./check-youtube.cjs")(browser, local, tone);
+    await page.goto(local);
     await button("Play Borderline").first().waitFor();
     assert.equal(await page.locator(".back-forward,.side,.tabs,.phone-mini").count(),0);
     assert(await page.locator(".phone-tabs").evaluate(el =>
@@ -560,7 +562,7 @@ async function run() {
     assert.deepEqual(problems,[]);
     console.log("Android navigation, cache, lyrics, sync, on-device fallback, idle resume and uncached restore passed.");
   } catch(e) {
-    console.error(problems,log,await page.evaluate(()=>window.decks.map(a=>[a.src,a.paused,a.currentTime,a.error?.message])));
+    console.error(problems,log,await page.evaluate(()=>window.decks?.map(a=>[a.src,a.paused,a.currentTime,a.error?.message])));
     await shot("failed");
     throw e;
   } finally {

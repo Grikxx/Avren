@@ -63,7 +63,7 @@ function mediaURL(value: string) {
   return url;
 }
 
-async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): Promise<Source[]> {
+async function resolveYtDlp(binary: string, id: string, direct: boolean, signal?: AbortSignal): Promise<Source[]> {
   if (pending >= 4)
     throw new HttpError(503, "Audio is busy. Try again shortly.");
   pending++;
@@ -83,6 +83,9 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         "--no-plugin-dirs",
         "--no-remote-components",
         ...runtime,
+        // Only progressive HTTPS audio formats can serve the player's ranges.
+        "--extractor-args",
+        "youtube:skip=hls,dash",
         "--socket-timeout",
         "6",
         "--extractor-retries",
@@ -100,7 +103,7 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         encoding: "utf8",
         env: electron ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env,
         windowsHide: true,
-        timeout: 14000,
+        timeout: direct ? 30000 : 14000,
         maxBuffer: 2_000_000,
         signal,
       },
@@ -212,10 +215,11 @@ async function resolveAudio(binary: string, id: string, format: unknown, hint?: 
   }
 
   if (!synthetic && !skip.has("youtube")) {
+    const direct = ["saavn", "audius", "archive", "piped"].every(stage => skip.has(stage));
     contenders.push({
       stage: "youtube",
-      delayMs: last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : 550,
-      run: async (sig) => resolveYtDlp(binary, id, sig).catch(() => undefined),
+      delayMs: direct || last?.winner === "youtube" || wantStrictExt || !hasMeta ? 0 : 550,
+      run: async (sig) => resolveYtDlp(binary, id, direct, sig).catch(() => undefined),
     });
   }
 

@@ -1,4 +1,5 @@
 import { hasLocalMetaBridge } from "./device-meta";
+import { cleanArtistName, leadArtistNorm, matchesEdition, normalizeText } from "./canonical";
 import origins from "./origins.json";
 import type { Track, Playlist } from "./catalog";
 import type { Credit } from "./playlist-data";
@@ -83,6 +84,36 @@ async function youtube(signal: AbortSignal) {
     },
   });
   return { yt, YTNodes };
+}
+
+// A Music listing can outlive the recording it points to. Only consider
+// another upload from the same artist, with the same edition and runtime.
+// This lookup is for playback recovery only. It never edits search results.
+export async function playbackVideo(song: Track, signal: AbortSignal) {
+  const artist = cleanArtistName(song.artists?.[0]?.name || song.artist).split(/,\s*/)[0]!;
+  const lead = leadArtistNorm(artist);
+  if (!lead || /^(unknown|youtube music|various artists)$/.test(lead) ||
+      !Number.isFinite(song.duration) || song.duration < 10) return;
+  const titleKey = (title: string) =>
+    normalizeText(title).replace(/\bvol(?:ume)?\s*(?=\d+\b)/g, "vol ");
+  const title = titleKey(song.title);
+  if (!title) return;
+  const { yt, YTNodes } = await youtube(signal);
+  const result = await yt.music.search(song.title + " " + artist, { type: "video" });
+  const shelf = result.videos || result.contents?.find(s => s.type === "MusicShelf");
+  if (!shelf || !("contents" in shelf)) return;
+  for (const item of shelf.contents ?? []) {
+    if (!(item instanceof YTNodes.MusicResponsiveListItem) || item.item_type !== "video") continue;
+    const candidate = musicTrack(item);
+    if (candidate.id === song.id || !/^[\w-]{11}$/.test(candidate.id) ||
+        leadArtistNorm(candidate.artist) !== lead ||
+        Math.abs(candidate.duration - song.duration) > 6 ||
+        !matchesEdition(song.title, candidate.title) ||
+        /\b(?:reaction|reacts|tutorial|parody|teaser|trailer)\b/i.test(candidate.title)) continue;
+    // Official titles often include an artist prefix or credits after a pipe.
+    const video = titleKey(candidate.title.split("|")[0]!);
+    if (video === title || video === lead + " " + title) return candidate.id;
+  }
 }
 
 // Share an anonymous, metadata-only session across every song in one import.

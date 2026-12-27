@@ -400,7 +400,10 @@ final class DeviceAudio {
   private final class Lookup {
     volatile Process process;
     final Future<List<Source>> result;
+    final int resolverSeconds;
     Lookup(String id, String title, String artist, int duration, boolean allowSaavn, boolean allowAudius, boolean allowPiped) {
+      // The direct retry has no other providers competing for its deadline.
+      resolverSeconds = !allowSaavn && !allowAudius && !allowPiped ? 30 : 14;
       result = pool.submit(() -> {
         // Reserve time for the local resolver instead of waiting for every
         // unavailable Piped mirror until the entire lookup times out.
@@ -437,6 +440,7 @@ final class DeviceAudio {
       "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-js-runtimes",
       "--js-runtimes", "quickjs:" + new File(bin, "libqjs.so").getAbsolutePath(),
       "--no-remote-components", "--no-warnings", "--no-playlist", "--skip-download",
+      "--extractor-args", "youtube:skip=hls,dash",
       "--socket-timeout", "6", "--extractor-retries", "1", "--format", "bestaudio",
       "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url,http_headers})j", "--",
       "https://www.youtube.com/watch?v=" + id);
@@ -456,7 +460,7 @@ final class DeviceAudio {
       throw new InterruptedException();
     }
     ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-    timer.schedule(child::destroyForcibly, 14, TimeUnit.SECONDS);
+    timer.schedule(child::destroyForcibly, job.resolverSeconds, TimeUnit.SECONDS);
     try (InputStream input = child.getInputStream();
          ByteArrayOutputStream output = new ByteArrayOutputStream()) {
       byte[] data = new byte[8192];
@@ -516,7 +520,7 @@ final class DeviceAudio {
       }
     }
     try {
-      List<Source> result = job.result.get(16, TimeUnit.SECONDS);
+      List<Source> result = job.result.get(job.resolverSeconds + 2, TimeUnit.SECONDS);
       synchronized(cache) {
         if (pending.get(key) == job) {
           if (cache.size() >= 128) cache.remove(cache.keySet().iterator().next());
