@@ -82,7 +82,7 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => null);
-  if (response.status === 401 && !quality && path !== "login" && path !== "register")
+  if (response.status === 401 && !quality && !["login", "register", "jam", "control"].includes(path))
     window.dispatchEvent(new Event("avren-session-ended"));
   if (!response.ok || !data)
     throw new ApiError(
@@ -91,6 +91,22 @@ export async function api<T>(
       Number(response.headers.get("Retry-After")) || 0,
     );
   return data;
+}
+
+// A failed playback POST must not tear down a valid player session. Verify
+// the same account before retrying a request rejected at authentication.
+export async function playbackCommand(path: "control" | "jam", body: object, owner: string, signal: AbortSignal) {
+  try {
+    await api(path, body, signal);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    const { user } = await api<Pick<Account, "user">>("me?lite=1", undefined, signal);
+    if (user?.id !== owner) {
+      window.dispatchEvent(new Event("avren-session-ended"));
+      throw error;
+    }
+    await api(path, body, signal);
+  }
 }
 
 export async function apiMe(

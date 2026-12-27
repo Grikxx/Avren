@@ -33,6 +33,7 @@ import org.json.JSONObject;
 public final class PlaybackService extends Service {
   private static final String CHANNEL = "playback";
   private static final int ID = 100;
+  private static final long PAUSED_TIMEOUT_MS = 60 * 60 * 1000L;
   private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList(
       "i.ytimg.com",
       "lh3.googleusercontent.com",
@@ -98,6 +99,17 @@ public final class PlaybackService extends Service {
 
   private void control(String action, long positionMs) {
     if (host == null) return;
+    if (latest != null && !latest.optBoolean("playing") &&
+        ("play".equals(action) || "toggle".equals(action) ||
+         "next".equals(action) || "previous".equals(action))) {
+      // The screen may have been off for minutes. Cover the gap between
+      // the media key and the WebView publishing its first playing state.
+      // If the renderer never answers, the CPU lease expires on its own.
+      wake.acquire(25000);
+      main.removeCallbacks(expire);
+      main.postDelayed(expire, PAUSED_TIMEOUT_MS);
+      host.player.onResume();
+    }
     host.player.evaluateJavascript(
         "window.dispatchEvent(new CustomEvent('avren-transport',{detail:{action:" +
         JSONObject.quote(action) + ",position:" + Math.max(0, positionMs) / 1000.0 + "}}))", null);
@@ -393,11 +405,11 @@ public final class PlaybackService extends Service {
         .setState(status, (long)(latest.optDouble("position", 0) * 1000),
           playing && !waiting ? (float)latest.optDouble("speed", 1) : 0).build());
     // The playback clock renews this lease. A stalled renderer cannot leave
-    // the CPU awake forever, and paused controls get a short resume window.
+    // the CPU awake forever. Paused controls retain no CPU lease.
     main.removeCallbacks(expire);
     if (playing) wake.acquire(120000);
     else if (wake.isHeld()) wake.release();
-    main.postDelayed(expire, playing ? 120000 : 30 * 60 * 1000L);
+    main.postDelayed(expire, playing ? 120000 : PAUSED_TIMEOUT_MS);
     String display = title + "\n" + artist + "\n" + album + "\n" + duration + "/" + playing + "/" + (currentArt != null ? artUrl : "");
     if (display.equals(displayed)) return;
     displayed = display;

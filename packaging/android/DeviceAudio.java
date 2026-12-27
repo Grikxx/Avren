@@ -108,9 +108,14 @@ final class DeviceAudio {
     final URL url;
     final String ext;
     final String provider;
+    final String agent;
     final int rate;
     final long expires = android.os.SystemClock.elapsedRealtime() + 20 * 60 * 1000;
-    Source(URL u, String e, int r, String p) { url = u; ext = e; rate = r; provider = p; }
+    Source(URL u, String e, int r, String p) { this(u, e, r, p, ""); }
+    Source(URL u, String e, int r, String p, String userAgent) {
+      url = u; ext = e; rate = r; provider = p;
+      agent = userAgent.matches("[ -~]{1,512}") ? userAgent : null;
+    }
   }
 
   private static URL validate(URL u) throws IOException {
@@ -277,16 +282,18 @@ final class DeviceAudio {
     }
   }
 
-  private List<Source> resolvePiped(String id) {
+  private List<Source> resolvePiped(String id, long deadline) {
     long now = android.os.SystemClock.elapsedRealtime();
     for (String base : PIPED_INSTANCES) {
+      int remaining = (int)(deadline - android.os.SystemClock.elapsedRealtime());
+      if (remaining < 250 || Thread.currentThread().isInterrupted()) break;
       Long until = pipedOpenUntil.get(base);
       if (until != null && until > now) continue;
       HttpURLConnection http = null;
       try {
         http = (HttpURLConnection) new URL(base + "/streams/" + id).openConnection();
-        http.setConnectTimeout(2200);
-        http.setReadTimeout(2500);
+        http.setConnectTimeout(Math.min(2200, remaining));
+        http.setReadTimeout(Math.min(2500, remaining));
         http.setRequestProperty("User-Agent", "Avren/2.0.1");
         if (http.getResponseCode() != 200) {
           recordPipedFail(base, now);
@@ -395,6 +402,9 @@ final class DeviceAudio {
     final Future<List<Source>> result;
     Lookup(String id, String title, String artist, int duration, boolean allowSaavn, boolean allowAudius, boolean allowPiped) {
       result = pool.submit(() -> {
+        // Reserve time for the local resolver instead of waiting for every
+        // unavailable Piped mirror until the entire lookup times out.
+        long mirrorDeadline = android.os.SystemClock.elapsedRealtime() + 4000;
         if (allowSaavn) {
           List<Source> saavn = resolveSaavn(title, artist, duration);
           if (saavn != null && !saavn.isEmpty()) return saavn;
@@ -403,8 +413,9 @@ final class DeviceAudio {
           List<Source> audius = resolveAudius(title, artist, duration);
           if (audius != null && !audius.isEmpty()) return audius;
         }
+        if (syntheticId(id)) throw new IOException("No matching source");
         if (allowPiped) {
-          List<Source> piped = resolvePiped(id);
+          List<Source> piped = resolvePiped(id, mirrorDeadline);
           if (piped != null && !piped.isEmpty()) return piped;
         }
         return resolveYtDlp(id, this);
@@ -424,9 +435,10 @@ final class DeviceAudio {
       new File(bin, "libpython.so").getAbsolutePath(), "-B", "-s",
       new File(runtime, "yt-dlp").getAbsolutePath(),
       "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-js-runtimes",
+      "--js-runtimes", "quickjs:" + new File(bin, "libqjs.so").getAbsolutePath(),
       "--no-remote-components", "--no-warnings", "--no-playlist", "--skip-download",
       "--socket-timeout", "6", "--extractor-retries", "1", "--format", "bestaudio",
-      "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j", "--",
+      "--print", "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url,http_headers})j", "--",
       "https://www.youtube.com/watch?v=" + id);
     String home = new File(runtime, "usr").getAbsolutePath();
     Map<String, String> env = command.environment();
@@ -457,13 +469,20 @@ final class DeviceAudio {
       JSONArray formats = new JSONArray(new String(output.toByteArray(), StandardCharsets.UTF_8));
       List<Source> sources = new ArrayList<>();
       for (int i = 0; i < formats.length(); i++) {
-        JSONObject f = formats.getJSONObject(i);
+        JSONObject f = formats.optJSONObject(i);
+        if (f == null) continue;
         String ext = f.optString("ext");
         int rate = (int) Math.round(f.optDouble("abr", f.optDouble("tbr", 0)));
         if (!"https".equals(f.optString("protocol")) || !"none".equals(f.optString("vcodec"))
             || f.isNull("acodec") || "none".equals(f.optString("acodec"))
             || !("m4a".equals(ext) || "webm".equals(ext)) || rate <= 0) continue;
-        sources.add(new Source(validate(new URL(f.getString("url"))), ext, rate, "youtube"));
+        try {
+          URL url = validate(new URL(f.optString("url")));
+          if (!url.getHost().endsWith(".googlevideo.com")) continue;
+          JSONObject headers = f.optJSONObject("http_headers");
+          String agent = headers == null ? "" : headers.optString("User-Agent", "");
+          sources.add(new Source(url, ext, rate, "youtube", agent));
+        } catch (IOException ignored) { /* Discard only the invalid format. */ }
       }
       if (sources.isEmpty()) throw new IOException("No audio");
       sources.sort(Comparator.comparingInt(s -> s.rate));
@@ -532,6 +551,11 @@ final class DeviceAudio {
       Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
   }
 
+  private static boolean syntheticId(String id) {
+    return id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_") ||
+        id.startsWith("lc_") || id.startsWith("ar_");
+  }
+
   WebResourceResponse serve(WebResourceRequest request) {
     Uri uri = request.getUrl();
     String id = uri.getLastPathSegment();
@@ -540,7 +564,14 @@ final class DeviceAudio {
     if (!"GET".equals(request.getMethod()) || id == null || !id.matches("[a-zA-Z0-9_-]{11}"))
       return json(400, "{}");
     try {
-      boolean refresh = "1".equals(uri.getQueryParameter("refresh"));
+      String range = null;
+      for (Map.Entry<String, String> h : request.getRequestHeaders().entrySet())
+        if ("range".equalsIgnoreCase(h.getKey())) range = h.getValue();
+      if (range != null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}")) return json(416, "{}");
+      // Seeking reuses the URL of the first request, including refresh=1.
+      // Keep later ranges on the representation selected at byte zero.
+      boolean refresh = "1".equals(uri.getQueryParameter("refresh")) &&
+        (range == null || range.startsWith("bytes=0-"));
       String format = uri.getQueryParameter("format");
       String skip = uri.getQueryParameter("skipSource");
       String title = uri.getQueryParameter("title");
@@ -550,7 +581,7 @@ final class DeviceAudio {
         String dur = uri.getQueryParameter("duration");
         if (dur != null) duration = Math.max(0, Integer.parseInt(dur));
       } catch (NumberFormatException ignored) {}
-      boolean synthetic = id.startsWith("sv_") || id.startsWith("au_") || id.startsWith("dz_") || id.startsWith("lc_") || id.startsWith("ar_");
+      boolean synthetic = syntheticId(id);
       boolean allowSaavn = !"webm".equals(format)
         && (skip == null || !skip.contains("saavn"))
         && title != null && !title.isEmpty()
@@ -580,10 +611,6 @@ final class DeviceAudio {
         return json(200, new JSONObject().put("flac", false).put("source", list.get(0).provider).put("rates", rates).toString());
       }
       Source item = choose(list, format);
-      String range = null;
-      for (Map.Entry<String, String> h : request.getRequestHeaders().entrySet())
-        if ("range".equalsIgnoreCase(h.getKey())) range = h.getValue();
-      if (range != null && !range.matches("bytes=[0-9]{1,12}-[0-9]{0,12}")) return json(416, "{}");
       try {
         return stream(item, range);
       } catch (IOException e) {
@@ -605,6 +632,7 @@ final class DeviceAudio {
       http.setReadTimeout(12000);
       http.setUseCaches(false);
       http.setRequestProperty("Accept-Encoding", "identity");
+      if (source.agent != null) http.setRequestProperty("User-Agent", source.agent);
       if (range != null) http.setRequestProperty("Range", range);
       boolean returned = false;
       try {
@@ -635,7 +663,7 @@ final class DeviceAudio {
         headers.put("Cache-Control", "no-store");
         headers.put("X-Avren-Kbps", String.valueOf(source.rate));
         headers.put("X-Avren-Source", source.provider);
-        InputStream body = new AudioBody(http);
+        InputStream body = new AudioBody(http, source.agent);
         WebResourceResponse response = new WebResourceResponse(mime, null, status,
           status == 206 ? "Partial Content" : "OK", headers, body);
         returned = true;

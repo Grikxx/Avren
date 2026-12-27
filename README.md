@@ -2,24 +2,24 @@
 
 A cross-platform music player for Android, Windows, Linux, and the web.
 
-[Download v1.0.1](https://github.com/Grikxx/Avren/releases/tag/v1.0.1) · [Open the web player](https://playavren.vercel.app)
+[Download v1.0.2](https://github.com/Grikxx/Avren/releases/tag/v1.0.2) · [Open the web player](https://playavren.vercel.app)
 
 Create an account or sign in on each device. The native apps fetch music directly and sync your library with the Avren server. For browser streaming, keep the signed-in desktop app open on the same computer and allow local network access.
 
 ## Downloads
 
-Get the latest release artifacts from [GitHub Releases](https://github.com/Grikxx/Avren/releases/tag/v1.0.1):
+Get the latest release artifacts from [GitHub Releases](https://github.com/Grikxx/Avren/releases/tag/v1.0.2):
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Android (API 26+) | `Avren-1.0.1.apk` | Signed with Avren's release signing key |
-| Windows (x64) | `Avren-1.0.1-x64.exe` | Portable executable |
-| Linux (x86-64) | `Avren-1.0.1-x86_64.AppImage` | Make executable (`chmod +x`) and run |
+| Android (API 26+) | `Avren-1.0.2.apk` | Signed with Avren's release signing key |
+| Windows (x64) | `Avren-1.0.2-x64.exe` | Portable executable |
+| Linux (x86-64) | `Avren-1.0.2-x86_64.AppImage` | Make executable (`chmod +x`) and run |
 | Web | [playavren.vercel.app](https://playavren.vercel.app) | Streams via the local signed-in desktop app |
 
 Verify downloads against the `SHA256SUMS` file attached to the release.
 
-> **Android signing note:** `Avren-1.0.1.apk` uses Avren's release signing key. Earlier local test builds signed with a different key require a matching tester update to keep local data. Back up local files before changing signing channels.
+> **Android signing note:** `Avren-1.0.2.apk` uses Avren's release signing key. Earlier local test builds signed with a different key require a matching tester update to keep local data. Back up local files before changing signing channels.
 
 ## Features
 

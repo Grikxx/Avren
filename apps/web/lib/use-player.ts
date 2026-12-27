@@ -28,7 +28,7 @@ import {
 } from "./local-audio";
 import { automatic, type AudioInfo } from "./audio-cache";
 import { portableTrack } from "./library-sync";
-import { api, ApiError, message, transientError, type Device, type Jam } from "./api";
+import { api, ApiError, message, playbackCommand, transientError, type Device, type Jam } from "./api";
 import { liveEvents } from "./live-events";
 import { nativeSession, publishSession } from "./android-session";
 
@@ -184,6 +184,7 @@ export function usePlayer({
   const [live, updateLive] = useState(empty);
   const [jam, setJam] = useState(noJam);
   const together = useRef(noJam);
+  const pausePending = useRef(0);
   const remoteClock = useRef<Playhead | undefined>(undefined);
   const hostClock = useRef<Playhead | undefined>(undefined);
   const seekGuard = useRef<{ track: string; position: number; until: number } | undefined>(undefined);
@@ -221,6 +222,7 @@ export function usePlayer({
   const lastReport = useRef(0);
   const lastSession = useRef(0);
   const sending = useRef(Promise.resolve());
+  const guestCommands = useRef(Promise.resolve());
   const [problem, setProblem] = useState("");
   const [mixPending, setMixPending] = useState("");
   const mixing = useRef<AbortController | null>(null);
@@ -400,6 +402,23 @@ export function usePlayer({
       session.device === localId.current
     );
   }
+  function receiveJam(next: Jam) {
+    const wasGuest = guest();
+    const invite = next.invitations.find(n => !together.current.invitations.includes(n));
+    together.current = next;
+    setJam(next);
+    if (invite) notify("@" + invite + " invited you to a Jam. Open Chat to join.");
+    if (wasGuest && !guest()) {
+      pausePending.current = 0;
+      hostClock.current = undefined;
+      seekGuard.current = undefined;
+      execute({ playing: false, station: null, mix: null });
+    }
+  }
+  function exitJam() {
+    if (together.current.session)
+      receiveJam({ ...together.current, session: null });
+  }
   function jamAction(
     type: "start" | "invite" | "join" | "leave" | "decline",
     username?: string,
@@ -409,20 +428,36 @@ export function usePlayer({
     if (type === "start" && !room.current.active && current.current.track.id)
       execute({ playing: true });
     send({ type, username }, "jam");
+    if (type === "leave" && guest()) exitJam();
   }
-  function send(payload: object, path = "control") {
+  function send(payload: { type: string; [key: string]: unknown }, path: "control" | "jam" = "control") {
     const body = { ...payload, device: localId.current };
-    const reporting = path === "control" && "type" in payload &&
+    const reporting = path === "control" &&
       (payload.type === "report" || payload.type === "progress" || payload.type === "release");
-    sending.current = sending.current.then(async () => {
-      if (!body.device || localId.current !== body.device || (reporting && isRemote())) return;
+    // Don't queue a guest's Pause or Leave behind slow local progress reports.
+    // Host start still follows the initial playback report.
+    const channel = path === "jam" && guest() ? guestCommands : sending;
+    const session = together.current.session;
+    channel.current = channel.current.then(async () => {
+      if (!userId || !body.device || localId.current !== body.device || (reporting && isRemote())) return;
       try {
-        await api(path, body, AbortSignal.timeout(8000));
+        await playbackCommand(path, body, userId, AbortSignal.timeout(8000));
+        // An old response must not close a Jam joined in the meantime.
+        if (path === "jam" && payload.type === "leave" && localId.current === body.device &&
+            together.current.session === session)
+          callbacks.current.exitJam();
       } catch (e) {
         if (localId.current !== body.device) return;
         const reconnect = e instanceof ApiError && e.status === 409 && e.message.startsWith("Reconnect");
         if (reporting) reported.current = null;
-        if (reconnect || (reporting && transientError(e)))
+        if (path === "jam" && (payload.type === "control" || payload.type === "leave") &&
+            e instanceof ApiError && e.status === 409) {
+          if (together.current.session === session) callbacks.current.exitJam();
+          window.dispatchEvent(new Event("avren-sync"));
+          if (payload.type !== "leave") notify("Jam disconnected. Playback paused.");
+          return;
+        }
+        if (reconnect || ((reporting || path === "jam") && transientError(e)))
           window.dispatchEvent(new Event("avren-sync"));
         // These reports mirror local playback. A later full report repairs
         // the mirror. Keep actionable errors for user-initiated remote commands.
@@ -507,8 +542,11 @@ export function usePlayer({
   function follow(change: Partial<Playback>) {
     if (!guest()) return;
     const old = current.current;
-    const song = change.track?.id !== old.track.id;
     const targetTrack = change.track?.id ?? old.track.id;
+    const song = targetTrack !== old.track.id;
+    // The host can have a progress update in flight when a guest taps Pause.
+    if (change.playing === false || song) pausePending.current = 0;
+    if (change.playing && performance.now() < pausePending.current) return;
     if (change.position !== undefined && !song && staleSeek(targetTrack, change.position)) {
       change = { ...change, position: seekGuard.current!.position };
     }
@@ -524,7 +562,7 @@ export function usePlayer({
       suggestions: false,
       sleep: 0,
       counted: song ? false : old.counted,
-      playing: !!change.playing && !change.buffering,
+      playing: (change.playing ?? old.playing) && !change.buffering,
       buffering: false,
     };
     hostClock.current = reconcile(state, performance.now());
@@ -613,6 +651,10 @@ export function usePlayer({
       if (change.sleep !== undefined)
         return notify("Leave the Jam to set a sleep timer.");
       if (change.station) delete change.station;
+      if (change.playing === false) {
+        pausePending.current = performance.now() + 8000;
+        execute({ playing: false });
+      } else if (change.playing) pausePending.current = 0;
       if (change.position !== undefined && current.current.track.id) {
         const next = { ...current.current, position: change.position };
         seekGuard.current = { track: next.track.id, position: change.position, until: performance.now() + 3000 };
@@ -1013,6 +1055,8 @@ export function usePlayer({
       });
   }, [track.id, track.duration, remote, playing, state.position, state.speed, buffering]);
   const callbacks = useRef({
+    receiveJam,
+    exitJam,
     flushTime,
     library,
     save,
@@ -1029,6 +1073,8 @@ export function usePlayer({
   });
   useEffect(() => {
     callbacks.current = {
+      receiveJam,
+      exitJam,
       flushTime,
       library,
       save,
@@ -1102,6 +1148,7 @@ export function usePlayer({
     setMixPending("");
     setJam(noJam);
     together.current = noJam;
+    pausePending.current = 0;
     remoteClock.current = hostClock.current = undefined;
     seekGuard.current = undefined;
     updateLive(empty);
@@ -1188,20 +1235,6 @@ export function usePlayer({
       if (current.current.position !== position)
         callbacks.current.commit({ ...clock.state, position }, false, true);
     }, 150);
-    function receiveJam(next: Jam) {
-      const wasGuest = callbacks.current.guest();
-      const invite = next.invitations.find(
-        (n) => !together.current.invitations.includes(n),
-      );
-      together.current = next;
-      setJam(next);
-      if (invite)
-        notify("@" + invite + " invited you to a Jam. Open Chat to join.");
-      if (wasGuest && !next.session) {
-        hostClock.current = undefined;
-        callbacks.current.execute({ playing: false, station: null, mix: null });
-      }
-    }
     function listen(stream: EventSource) {
       stream.addEventListener("live", (event) => {
         const value: Live = JSON.parse(event.data);
@@ -1232,7 +1265,7 @@ export function usePlayer({
         mirror(playback);
       });
       stream.addEventListener("jam", (event) =>
-        receiveJam(JSON.parse(event.data)),
+        callbacks.current.receiveJam(JSON.parse(event.data)),
       );
       stream.addEventListener("beat", (event) =>
         callbacks.current.follow(JSON.parse(event.data)),
@@ -1262,7 +1295,7 @@ export function usePlayer({
         callbacks.current.receive(reconnected ? "reconnected" : "connected", null);
       },
       (closed) => {
-        receiveJam(noJam);
+        callbacks.current.receiveJam(noJam);
         if (closed) callbacks.current.receive("expired", null);
         if (isRemote())
           callbacks.current.commit({ ...current.current, playing: false }, false);

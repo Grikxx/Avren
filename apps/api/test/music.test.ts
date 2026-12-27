@@ -759,6 +759,7 @@ test("audio follows trusted redirects with the requested range and rejects mixed
     signal,
     async (url, init) => {
       assert.equal(new Headers(init?.headers).get("range"), "bytes=10-19");
+      assert.equal(new Headers(init?.headers).get("user-agent"), "Avren-Fixture");
       if (String(url) === source.href)
         return Response.redirect("https://two.googlevideo.com/audio");
       return new Response("1234567890", {
@@ -766,6 +767,7 @@ test("audio follows trusted redirects with the requested range and rejects mixed
         headers: { "Content-Type": "audio/mp4" },
       });
     },
+    "Avren-Fixture",
   );
   assert.equal(response.status, 206);
   await assert.rejects(() =>

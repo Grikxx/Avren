@@ -46,8 +46,10 @@ export const audioURL = (id: string, format: string, refresh = false, hint?: Aud
   if (hint?.skipSource) params.set("skipSource", hint.skipSource);
   // L3 Zero-Lookup Play: pass cached JioSaavn encrypted_media_url so the player
   // decrypts locally (~15ms) and hits the 320k CDN with ZERO search API call!
-  const enc = hint?.encUrl ?? (hint?.title && hint?.artist ? getCanonicalFastPathByTrack(hint.title, hint.artist)?.encUrl : undefined);
-  if (enc && !refresh) params.set("enc", enc);
+  if (!refresh && !hint?.skipSource?.includes("saavn")) {
+    const enc = hint?.encUrl ?? (hint?.title && hint?.artist ? getCanonicalFastPathByTrack(hint.title, hint.artist)?.encUrl : undefined);
+    if (enc) params.set("enc", enc);
+  }
   const query = params.toString();
   return mediaPath("audio/") + encodeURIComponent(id) + (query ? "?" + query : "");
 };
@@ -223,8 +225,9 @@ export async function fetchAudio(
   signal: AbortSignal,
   automatic = false,
   hint?: AudioHint,
+  refresh = false,
 ) {
-  const response = await fetch(audioURL(id, quality, false, hint), {
+  const response = await fetch(audioURL(id, quality, refresh, hint), {
     signal,
     headers: { Range: "bytes=0-" },
   });

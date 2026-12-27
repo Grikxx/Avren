@@ -20,7 +20,8 @@ final class CheckAudioBody {
       int start = path.equals("/seek") ? 900 : 0;
       int offset = start + 1051;
       boolean again = call > 1;
-      if (again && (!"\"original\"".equals(exchange.getRequestHeaders().getFirst("If-Range")) ||
+      if (again && (!"Avren-Fixture".equals(exchange.getRequestHeaders().getFirst("User-Agent")) ||
+          !"\"original\"".equals(exchange.getRequestHeaders().getFirst("If-Range")) ||
           !("bytes=" + offset + "-4095").equals(exchange.getRequestHeaders().getFirst("Range")))) {
         exchange.sendResponseHeaders(400, -1);
         exchange.close();
@@ -43,10 +44,11 @@ final class CheckAudioBody {
         requests.set(0);
         HttpURLConnection http = (HttpURLConnection) new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/" + path).openConnection();
         http.setReadTimeout(1300);
+        http.setRequestProperty("User-Agent", "Avren-Fixture");
         int start = path.equals("seek") ? 900 : 0;
         if (start > 0) http.setRequestProperty("Range", "bytes=900-");
         boolean success = path.equals("ok") || path.equals("seek");
-        try (AudioBody body = new AudioBody(http)) {
+        try (AudioBody body = new AudioBody(http, "Avren-Fixture")) {
           byte[] received = body.readAllBytes();
           if (!success || !Arrays.equals(received, Arrays.copyOfRange(data, start, data.length)))
             throw new AssertionError("Unexpected data " + path);

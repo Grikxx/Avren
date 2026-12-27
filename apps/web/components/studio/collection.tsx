@@ -39,10 +39,10 @@ function byPin(a: Playlist, b: Playlist) {
   return Number(!!b.pinned) - Number(!!a.pinned);
 }
 
-export function Collection() {
+export function Collection({ view }: { view?: string }) {
   const {
     library,
-    page,
+    page: currentPage,
     open,
     navigate,
     select,
@@ -50,6 +50,7 @@ export function Collection() {
     importStatus,setCategory,
     downloads,
   } = useStudio();
+  const page = view ?? currentPage;
   const [folder, choose] = useState("");
   const [q, filter] = useState("");
   const [alphabetical, sort] = useState(false);

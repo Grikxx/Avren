@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Activity, Fragment, useCallback, useEffect, useState } from "react";
 import { type Track } from "@/lib/catalog";
 import { setBarIcons } from "@/lib/android-session";
 import { Navigation, TopBar } from "./nav";
@@ -22,7 +22,7 @@ import "./stats.css";
 import "./signin.css";
 import { LocalFiles } from "./sound";
 import { AndroidBar, AndroidHome, AndroidPlayer, AndroidTabs, RefreshIndicator } from "./android";
-import { useAndroidNavigation } from "./gestures";
+import { tabs, useAndroidNavigation } from "./gestures";
 import { AppDialogHost } from "./app-dialog";
 import "./android.css";
 import "./appearance.css";
@@ -32,6 +32,7 @@ function Screen() {
   const { ready, motion, theme, design, content, page, toast, music, owner, panel,undoRemove,navigate,client,incognito,phoneSearch } =
     useStudio();
   const android = client === "android";
+  const phoneTab = android && tabs.some(tab => tab === page);
   const lightBackground = ready && !!owner && theme === "Paper";
   useEffect(() => {
     if (android) setBarIcons(lightBackground);
@@ -70,9 +71,21 @@ function Screen() {
         <main ref={content} inert={android && phoneSearch}>
           <div className="page" data-view={page}>
             <Suggestions key={listener} onDaily={setDaily} />
-            {page !== "suggestions" && <Fragment key={page}>
+            {phoneTab ? <Fragment key={"tabs-" + listener}>
+              {/* Keep tab state and the rendered charts between swipes. Hidden
+                  activities defer rendering and disconnect their effects. */}
+              <Activity mode={page === "home" ? "visible" : "hidden"}>
+                <AndroidHome daily={daily?.listener === listener ? daily.tracks : []}/>
+              </Activity>
+              <Activity mode={page === "stats" ? "visible" : "hidden"}>
+                <Stats/>
+              </Activity>
+              <Activity mode={page === "library" ? "visible" : "hidden"}>
+                <Collection view="library"/>
+              </Activity>
+            </Fragment> : page !== "suggestions" && <Fragment key={page}>
             {page === "home" ? (
-              android ? <AndroidHome daily={daily?.listener === listener ? daily.tracks : []}/> : <Home />
+              <Home />
             ) : page === "stats" ? (
               <Stats key={owner}/>
             ) : page === "search" ? (

@@ -491,7 +491,7 @@ function Feed({ onDaily }: { onDaily: (list: Track[]) => void }) {
   const requested = page === "suggestions";
   const active = !on && mood !== "replay" && (requested || (client === "android" && page === "home"));
   const [exhausted, markExhausted] = useState("");
-  const cachedGroups = useMemo(() => (active && revision === 0 ? readFeedCache(key) : undefined), [active, key, revision]);
+  const cachedGroups = useMemo(() => (revision === 0 ? readFeedCache(key) : undefined), [key, revision]);
   const currentGroups = response?.key === key ? response.groups : cachedGroups;
   const currentNova = novaData?.key === key ? novaData.data : undefined;
   const fallbackAllowed = requested && !hasLocalMetaBridge() && !!seeds.length && !style;

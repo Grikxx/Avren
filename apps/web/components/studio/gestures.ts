@@ -118,19 +118,22 @@ export function useAndroidNavigation() {
     lastPage.current = page;
     const main = content.current;
     if (!main || page === from || !motion || design.transition === "Instant") return;
-    const target = main.querySelector<HTMLElement>(".page") ?? main;
     const fromIdx = tabs.findIndex(t => t === from);
     const toIdx = tabs.findIndex(t => t === page);
     const offset = fromIdx >= 0 && toIdx >= 0 ? toIdx - fromIdx : 0;
+    // Composite just the viewport for Android tabs. A full page can be
+    // thousands of pixels tall, especially with detailed stats or playlists.
+    const tabChange = client === "android" && offset !== 0;
+    const target = tabChange ? main : main.querySelector<HTMLElement>(".page") ?? main;
     const slide = design.transition === "Slide" && offset !== 0;
     const duration = design.pace === "Quick" ? 125 : design.pace === "Slow" ? 320 : 200;
-    const startX = slide ? (offset < 0 ? -28 : 28) : 0;
+    const startX = Math.sign(offset) * (tabChange ? 14 : 28);
     const fromFrame = design.transition === "Fade" ? { opacity: .2 }
       : design.transition === "Zoom" ? { opacity: .55, transform: "scale(.966)" }
       : design.transition === "Lift" ? { opacity: .5, transform: "translateY(21px)" }
       : { transform: slide ? `translate3d(${startX}px,0,0)` : "translate3d(0,8px,0)" };
     const animation = target.animate([fromFrame, { opacity: 1, transform: "none" }],
-      { duration, easing: "cubic-bezier(.22,1,.36,1)" });
+      { duration: tabChange ? duration * .7 : duration, easing: "cubic-bezier(.22,1,.36,1)" });
     return () => animation.cancel();
   }, [client, content, page, motion, design.transition, design.pace]);
 
@@ -157,19 +160,10 @@ export function useAndroidNavigation() {
   useEffect(() => {
     const main = content.current;
     if (client !== "android" || !owner || !main) return;
-    let drag: (Drag & { top: boolean; nestedX: boolean; target: Element; sliding?: boolean }) | undefined;
+    let drag: (Drag & { top: boolean; nestedX: boolean; target: Element }) | undefined;
     const indicator = main.parentElement?.querySelector<HTMLElement>(".phone-refresh");
-    const pageEl = () => main.querySelector<HTMLElement>(".page");
     let pulling = false;
     function reset() {
-      if (drag?.sliding) {
-        const el = pageEl();
-        if (el) {
-          el.style.transition = "transform 160ms cubic-bezier(.22,1,.36,1)";
-          el.style.removeProperty("transform");
-          setTimeout(() => { if (!drag?.sliding) el.style.removeProperty("transition"); }, 170);
-        }
-      }
       drag = undefined;
       if (pulling) indicator?.style.removeProperty("--pull");
       pulling = false;
@@ -188,17 +182,8 @@ export function useAndroidNavigation() {
       if (!drag || event.touches.length !== 1) return reset();
       const point = event.touches[0]!;
       const { action, amount } = direction(drag, point.clientX, point.clientY);
-      if (drag.axis === "x") {
-        if (drag.nestedX) return;
-        drag.sliding = true;
-        const el = pageEl();
-        if (el) {
-          el.style.transition = "none";
-          const dx = Math.max(-40, Math.min(40, amount * 0.22));
-          el.style.transform = `translate3d(${dx.toFixed(1)}px,0,0)`;
-        }
-        return;
-      }
+      // Horizontal navigation commits once on release. Moving this same
+      // element on touchmove made it snap back as the new tab appeared.
       if (drag.axis !== "y" || !drag.top) return;
       if (action === "up" && !pulling) { drag.top = false; return; }
       if (!pulling) {

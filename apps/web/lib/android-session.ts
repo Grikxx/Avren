@@ -30,6 +30,7 @@ export function publishSession(state: Playback | null) {
   };
   void fetch("/__avren/session", {
     cache: "no-store",
+    keepalive: true,
     headers: { "X-Avren-Session": encodeURIComponent(JSON.stringify(info)) },
   }).catch(() => {});
 }

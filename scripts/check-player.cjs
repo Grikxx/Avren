@@ -660,9 +660,9 @@ async function collections(page, log) {
     { kind: "album", title: "Tides", id: albumId },
     { kind: "playlist", title: "Coast", id: playlistId },
   ].map((row) => ({ ...row, coverUrl: songs[0].coverUrl, subtitle: "Echo" }));
-  await page.route("**/api/discover", (r) => {
-    assert.deepEqual(Object.keys(r.request().postDataJSON()), ["id"]);
-    return r.fulfill({ json: entries });
+  await page.route("**/api/search", (r) => {
+    const { kind } = r.request().postDataJSON();
+    return r.fulfill({ json: entries.filter(row => row.kind === kind) });
   });
   await page.route("**/api/artist", (r) => {
     assert.equal(r.request().postDataJSON().id, artistId);
@@ -681,18 +681,12 @@ async function collections(page, log) {
       },
     });
   });
-  await button(page, "Suggestions").click();
-  const categories = page.getByRole("group", {
-    name: "Recommendation categories",
-  });
-  const options = page.locator("main .mix-pick");
-  const fetches = () => log.filter((url) => url.endsWith("/discover")).length;
-  assert.equal(fetches(), 0);
-  for (const { kind, title } of entries) {
-    await button(
-      categories,
-      kind[0].toUpperCase() + kind.slice(1) + "s",
-    ).click();
+  // The single-page Suggestions feed leaves collection browsing to Search.
+  const options = page.locator("main .search-results .track-info");
+  async function openCollection({ kind, title }) {
+    await button(page, "Search").click();
+    await button(page.locator("main"), kind[0].toUpperCase() + kind.slice(1) + "s").click();
+    await page.getByLabel("Search music").fill(title);
     await options.getByText(title, { exact: true }).waitFor();
     assert.equal(await options.count(), 1);
     assert.equal(
@@ -701,27 +695,19 @@ async function collections(page, log) {
         .evaluate((el) => el.scrollWidth - el.clientWidth),
       0,
     );
+    assert(!log.some((url) => url.includes("/audio/")));
+    await options.click();
   }
-  assert.equal(fetches(), 3, "All categories share the three seed lookups");
-  assert(!log.some((url) => url.includes("/audio/")));
-  await options.click();
+  await openCollection(entries[2]);
   await dialog(page).getByText("3 songs ready").waitFor();
   assert.equal(await page.getByLabel("Playlist name").inputValue(), "Coast");
   await button(page, "Save playlist").click();
   await page.getByRole("heading", { name: "Coast", exact: true }).waitFor();
-  await button(page, "Suggestions").click();
-  await button(categories, "Playlists").click();
-  await page
-    .getByText("No new playlists available.", { exact: false })
-    .waitFor();
-  await button(categories, "Albums").click();
-  await options.click();
+  await openCollection(entries[1]);
   await page.getByRole("heading", { name: "Tides", exact: true }).waitFor();
   await button(page, "Save album").click();
   await title(page, "Playlist options").waitFor();
-  await button(page, "Suggestions").click();
-  await button(categories, "Artists").click();
-  await options.click();
+  await openCollection(entries[0]);
   await page.getByRole("heading", { name: "Azure", exact: true }).waitFor();
   await button(page, "Follow").click();
   await button(page, "Unfollow").waitFor();
@@ -731,12 +717,13 @@ async function collections(page, log) {
   await page.reload({waitUntil:"domcontentloaded"});
   await title(page,"View Azure").click();
   await button(page,"Unfollow").waitFor();
+  await button(page, "Library").click();
+  await page.locator("main .collections").getByText("Coast").waitFor();
+  await page.locator(".library-shortcuts").getByText("Albums").click();
+  await page.locator("main .collections").getByText("Tides").waitFor();
   await button(page, "Suggestions").click();
-  await button(categories, "Artists").click();
-  await page.getByText("No new artists available.", { exact: false }).waitFor();
-  await button(categories, "Albums").click();
-  await page.getByText("No new albums available.", { exact: false }).waitFor();
-  await button(categories, "Songs").click();
+  assert.equal(await page.locator(".mix-tabs").count(), 0);
+  assert(!log.some(url => url.endsWith("/discover")));
   await page.locator("main .track-row").first().waitFor();
 }
 
@@ -967,10 +954,11 @@ async function newMixes(browser,url) {
   await page.getByRole("heading",{name:"Rock mix"}).waitFor();
   assert.equal(await page.locator(".style-popup:visible").count(),0);
   for(const [label,item] of [["EPs",ep],["Podcasts",show]]) {
-    await button(page.locator(".mix-tabs"),label).click();
-    await page.locator(".mix-pick").getByText(item.title).click();
+    await button(page,"Search").click();
+    await button(page.locator("main"),label).click();
+    await page.getByLabel("Search music").fill(item.title);
+    await page.locator(".search-results").getByText(item.title).click();
     await page.getByRole("heading",{name:item.title}).waitFor();
-    await button(page,"Suggestions").click();
   }
   await button(page,"Search").click();
   await page.getByLabel("Search music").fill("Echo");
@@ -1032,7 +1020,17 @@ async function friendsAndJam(browser, url) {
     Math.abs((await time(host)) - (await time(guest))) < 0.8,
     "Two audible players aligned",
   );
+  // The guest should go quiet even while the command is awaiting a response.
+  // A single failed authentication check must not log a valid listener out.
+  let answerPause;
+  const paused = new Promise(resolve => { answerPause = resolve; });
+  await guest.route("**/api/jam", async route => {
+    await paused;
+    await route.fulfill({ status: 401, json: { error: "Please sign in again." } });
+  }, { times: 1 });
   await title(foot(guest), "Pause").click();
+  await guest.waitForFunction(() => window.audios.every(a => a.paused), null, { timeout: 1500 });
+  answerPause();
   await title(foot(host), "Play").waitFor();
   await title(foot(guest), "Play").waitFor();
   await title(foot(guest), "Next").click();
@@ -1060,6 +1058,12 @@ async function friendsAndJam(browser, url) {
   await button(guest, "Save to library").click();
   await title(guest, "Playlist options").waitFor();
   assert.equal(await guest.locator("main .track-row").count(), 3);
+  await button(guest, "Chat").click();
+  await guest.locator(".jam-button:visible").click();
+  await button(guest, "Leave Jam").click();
+  await button(guest, "Start a Jam").waitFor();
+  await close(guest);
+  await guest.waitForFunction(() => window.audios.every(a => a.paused));
   await button(host.locator("main"), "In a Jam").click();
   await button(host, "End Jam").click();
   await button(host, "Start a Jam").waitFor();
@@ -1411,7 +1415,7 @@ async function run() {
     const picks = await client(browser, url, 390);
     await collections(picks.page, picks.log);
     console.log(
-      "Recommended artists, albums and playlists opened, followed and saved on mobile.",
+      "Artists, albums and playlists opened from Search, followed and saved on mobile.",
     );
     const fallback = await client(browser, url);
     await lyricsFallback(fallback.page, fallback.log);

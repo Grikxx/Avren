@@ -16,13 +16,15 @@ final class AudioBody extends InputStream {
   private volatile boolean closed;
   private InputStream input;
   private final String etag;
+  private final String userAgent;
   private final long size, end;
   private long cursor;
   private int attempts;
   private final byte[] one = new byte[1];
 
-  AudioBody(HttpURLConnection http) throws IOException {
+  AudioBody(HttpURLConnection http, String userAgent) throws IOException {
     connection = http;
+    this.userAgent = userAgent;
     etag = http.getHeaderField("ETag");
     long length = http.getContentLengthLong();
     if (http.getResponseCode() == 206) {
@@ -51,6 +53,7 @@ final class AudioBody extends InputStream {
       next.setReadTimeout(6000);
       next.setUseCaches(false);
       next.setRequestProperty("Accept-Encoding", "identity");
+      if (userAgent != null) next.setRequestProperty("User-Agent", userAgent);
       next.setRequestProperty("Range", "bytes=" + cursor + "-" + (end - 1));
       next.setRequestProperty("If-Range", etag);
       String expected = "bytes " + cursor + "-" + (end - 1) + "/" + size;

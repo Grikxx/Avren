@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useMemo,
   useState,
@@ -159,7 +160,7 @@ function useStudioState(start: string) {
       if(entry.view==="stats") invite(false);
       open("");
       window.history.replaceState({...window.history.state,avrenIndex:nextIdx},"","#"+entry.view);
-      content.current?.scrollTo(0, entry.top ?? 0);
+      if (entry.view === page) content.current?.scrollTo(0, entry.top ?? 0);
       return;
     }
     window.history.go(delta);
@@ -202,8 +203,14 @@ function useStudioState(start: string) {
     if (view === "chat") setUnread(false);
     else setSharing(null);
     if (view === "stats") invite(false);
-    const top = view === "suggestions" && page !== view
-      ? visits.current.slice(0, cursor.current + 1).reverse().find(v => v.view === view)?.top ?? 0 : 0;
+    let top = 0;
+    if (page !== view && (view === "suggestions" ||
+        (client === "android" && ["home", "library", "stats"].includes(view)))) {
+      for (let index = cursor.current; index >= 0; index--) {
+        const past = visits.current[index];
+        if (past?.view === view) { top = past.top; break; }
+      }
+    }
     if (view !== page) {
       const cur = visits.current[cursor.current];
       if (cur && content.current) cur.top = content.current.scrollTop;
@@ -215,7 +222,7 @@ function useStudioState(start: string) {
     }
     restoreScroll.current=top;
     setPage(view);
-    content.current?.scrollTo(0, top);
+    if (client !== "android" || view === page) content.current?.scrollTo(0, top);
     if(view==="search") searchBox.current?.focus();
   }
   function appearance(value: Theme) {
@@ -293,6 +300,11 @@ function useStudioState(start: string) {
       visit.query=query;visit.category=category;
     }
   },[page,query,category,phoneSearch]);
+  // Scroll the incoming tab before its first paint. Scrolling the outgoing
+  // one first flashed its header and clamped deep offsets to its height.
+  useLayoutEffect(() => {
+    if (client === "android") content.current?.scrollTo(0, restoreScroll.current);
+  }, [client, page, unlocked]);
   useEffect(()=>{
     if (page === "search") searchBox.current?.focus({preventScroll:true});
     const el=content.current;
@@ -371,7 +383,7 @@ function useStudioState(start: string) {
       if (path === "chat") setUnread(false);
       if (path === "stats") invite(false);
       open("");
-      content.current?.scrollTo(0, 0);
+      if (!android) content.current?.scrollTo(0, 0);
     };
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {

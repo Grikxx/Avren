@@ -479,7 +479,11 @@
 .android.motion .phone-deck :is(.phone-jacket,.phone-disc) {transition:transform .36s cubic-bezier(.22,1,.36,1)}
 .android.motion .mini-open span,.android.motion .phone-mini {animation:phone-arrive .22s cubic-bezier(.22,1,.36,1) backwards}
 .android.motion .phone-quick button {animation:none}
-.android.motion .phone-cursor {transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .16s}
+.android.motion .phone-cursor {transition:transform .14s cubic-bezier(.22,1,.36,1),opacity .12s}
+.avren.android.motion .phone-tabs button:active:not(:disabled) {transform:none}
+/* A tab switch already has a viewport transition. Avoid replaying the
+   individual entrance animations when a retained tab becomes visible. */
+.avren.android.motion main :is(.phone-quick button,.library-shortcuts button,.activity-bars i,.stat-meter i,.phone-disc,.phone-disc i,.phone-feature-action) {animation:none}
 .android.motion .phone-pages .selected {transition:transform .24s cubic-bezier(.22,1,.36,1)}
 .android.motion :is(.mini-toggle,.transport .play) svg:not(.buffering),
 .android.motion .phone-controls .transport [aria-pressed=true] svg {animation:phone-press .28s var(--ease)}

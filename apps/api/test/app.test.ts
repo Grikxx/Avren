@@ -289,8 +289,10 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     repeat: 0,
     shuffle: false,
   };
+  const sentAt = Date.now();
   await call("control", a, { type: "report", device, state });
-  assert.equal((await there("live")).playback.position, 12);
+  const projected = (await there("live")).playback.position;
+  assert(projected >= state.position && projected <= state.position + (Date.now() - sentAt) / 1000);
   let mirror = await here("live");
   while (!mirror.active) mirror = await here("live");
   assert.equal(mirror.active, device);
@@ -412,6 +414,16 @@ test("accounts, playlists, realtime control, moderation and chat", async (t) => 
     change: { volume: 100, playing: false },
   });
   assert.deepEqual(await there("command"), { playing: false });
+  const leaveJam = { device: "device-other", type: "leave" };
+  await call("jam", "", leaveJam, 401);
+  await call("jam", c, leaveJam);
+  assert.equal((await other("jam")).session, null);
+  await call("jam", c, leaveJam);
+  await call("jam", c, { ...leaveJam, device: "stale-device-001" });
+  await call("jam", c, { ...leaveJam, type: "control", change: { playing: false } }, 409);
+  await call("jam", b, invite);
+  await call("jam", c, joinJam);
+  assert.equal((await other("beat")).track.id, state.track?.id);
   await call("messages", a, {
     recipient: "chris",
     text: "🎧",

@@ -378,9 +378,15 @@ export function jam(
 ) {
   const { device: id, type, change } = jamInput.parse(body);
   const room = rooms.get(me.id);
+  const current = participating.get(me.id);
+  // The authenticated leave request can race the stream's close handler,
+  // which also removes membership. Either order must end in the same state.
+  if (type === "leave" && !current) {
+    statusFor(me.id);
+    return;
+  }
   if (!room || room.streams.get(id)?.session !== me.token)
     throw new HttpError(409, "Reconnect to Avren to use Jam.");
-  const current = participating.get(me.id);
   const person = { id: me.id, name: me.name, device: id };
   if (type === "start") {
     if (current || room.active !== id || !room.playback)

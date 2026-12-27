@@ -62,6 +62,26 @@ async function run() {
   const log = [], problems = [], edits = [], lyricLookups = [];
   const button = (name) => page.getByRole("button",{name,exact:true});
   const mini = page.locator(".phone-mini");
+  const transport = (action,position) => page.evaluate(detail =>
+    window.dispatchEvent(new CustomEvent("avren-transport",{detail})),{action,position});
+  async function resumeAfterIdle() {
+    const index = await page.evaluate(()=>window.decks.findIndex(a=>!a.paused));
+    await transport("pause");
+    await mini.getByRole("button",{name:"Play",exact:true}).waitFor();
+    const before = await page.evaluate(index => {
+      const audio = window.decks[index];
+      // A retained WebView can leave play() pending without firing any event.
+      audio.play = function() { delete this.play; return new Promise(()=>{}); };
+      const now = Date.now;
+      Date.now = () => now() + 5 * 60000;
+      try {
+        window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action:"play"}}));
+      } finally { Date.now = now; }
+      return audio.currentTime;
+    }, index);
+    await page.waitForFunction(at=>window.decks.some(a=>!a.paused && !a.seeking &&
+      a.currentTime>at+.3),before);
+  }
   const shot = async name => {
     if (process.env.AVREN_SCREENSHOTS) {
       await page.waitForTimeout(400);
@@ -204,8 +224,16 @@ async function run() {
     await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime>1.2));
     assert(lyricLookups.includes("Espresso"));
     assert(!log.includes("lyrics"),"A background miss must not fall back to the API");
-    // A dropped stream while temporarily offline resumes on reconnect.
+    // Idle resume can reset the decoder offline without losing the local file.
     await page.evaluate(()=>Object.defineProperty(navigator,"onLine",{configurable:true,value:false}));
+    const localURL = await page.evaluate(()=>window.decks.find(a=>!a.paused).src);
+    assert(localURL.startsWith("blob:"));
+    const localRequests = () => log.filter(s=>s==="/__avren/audio/"+songs[1].id).length;
+    const beforeResume = localRequests();
+    await resumeAfterIdle();
+    assert.equal(await page.evaluate(()=>window.decks.find(a=>!a.paused).src),localURL);
+    assert.equal(localRequests(), beforeResume);
+    // A dropped stream while temporarily offline resumes on reconnect.
     const beforeDisconnect = await breakStream();
     await page.waitForFunction(()=>window.decks.some(a=>a.error));
     await page.evaluate(()=>{
@@ -217,7 +245,7 @@ async function run() {
     await visible("Espresso");
     for (const action of ["toggle","toggle","pause","play"]) {
       const paused = await button("Play").isVisible();
-      await page.evaluate(action=>window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action}})), action);
+      await transport(action);
       const nextPaused = action === "toggle" ? !paused : action === "pause";
       await button(nextPaused ? "Play" : "Pause").waitFor();
       await page.waitForFunction(paused => window.decks.every(a=>a.paused) === paused, nextPaused);
@@ -286,6 +314,20 @@ async function run() {
     await page.locator(".phone-tabs").getByRole("button", {name:"Stats"}).tap();
     await page.getByRole("heading",{name:"Listening stats"}).waitFor();
     await shot("stats");
+    // Rapid tab changes reuse the chart and restore the outgoing scroll
+    // position. The long list itself must never receive a snap-back transform.
+    await page.evaluate(() => {
+      window.statsTab = document.querySelector(".listening-stats");
+      document.querySelector("main").scrollTop = 85;
+    });
+    for (const name of ["Home", "Discover", "Library", "Stats"]) {
+      await page.locator(".phone-tabs").getByRole("button",{name,exact:true}).tap();
+      assert.equal(await page.locator(".phone-tabs [aria-current]").innerText(),name);
+      assert(await page.locator("main").evaluate(main =>
+        main.getAnimations().length <= 1 && !main.firstElementChild.getAnimations().length));
+    }
+    assert(await page.evaluate(() => window.statsTab === document.querySelector(".listening-stats")
+      && document.querySelector("main").scrollTop === 85));
     const recap=page.getByRole("dialog",{name:"Listening recap"});
     await button("Listening recap").tap();
     await recap.getByText("No plays in this period").waitFor();
@@ -467,8 +509,56 @@ async function run() {
     const miniEnd = await mini.boundingBox();
     await swipe(195, miniEnd.y + 25, -136, 0);
     await mini.waitFor({state:"hidden"});
+    const cold = { ...songs[0], id: "uncached001", title: "Test Track", artist: "Fixture", source: "youtube" };
+    library.history = [cold];
+    library.listens = [];
+    await page.evaluate(() => {
+      localStorage.setItem("avren-sound", JSON.stringify({cache:false, preload:false}));
+      localStorage.setItem("avren-canon-v4", JSON.stringify({
+        "test track|fixture":{encUrl:"outdatedmetadata0000", updatedAt:Date.now()},
+      }));
+    });
+    const attempts = [];
+    let phase = "fallback";
+    await page.route("**/__avren/audio/"+cold.id+"**", r => {
+      const url = new URL(r.request().url());
+      const params = url.searchParams;
+      const media = r.request().resourceType() === "media";
+      attempts.push({phase, params, media});
+      if ((phase === "fallback" && !params.get("skipSource")?.includes("piped")) ||
+          (phase === "restore" && (media || params.has("enc"))))
+        return r.fulfill({status:502,json:{error:"Stale stream"}});
+      return r.fallback();
+    });
+    await page.reload();
+    await button("Home").tap();
+    await button("Play Test Track").first().tap();
+    await page.waitForFunction(()=>window.decks.some(a=>!a.paused && a.currentTime>.1));
+    assert(attempts[0].params.has("enc"), "Preserve the normal lookup first");
+    const exact = attempts.at(-1).params;
+    assert.equal(exact.get("skipSource"),"saavn,audius,archive,piped");
+    assert(!exact.has("enc"));
+    await transport("seek",42);
+    await page.waitForFunction(()=>window.decks.some(a=>!a.seeking && a.currentTime>42));
+    phase = "resume";
+    await resumeAfterIdle();
+    assert(attempts.some(a=>a.phase==="resume" && a.params.has("refresh")));
+    // Close while still playing, without pausing to force a save first.
+    phase = "restore";
+    await page.reload();
+    await visible(cold.title);
+    assert(!attempts.some(a=>a.phase==="restore"),"No network playback before Play");
+    await mini.getByRole("button",{name:"Play",exact:true}).tap();
+    await page.waitForFunction(()=>window.decks.some(a=>a.src.startsWith("blob:") &&
+      !a.paused && !a.seeking && a.currentTime>42.5));
+    const restored = attempts.filter(a=>a.phase==="restore");
+    assert(restored.some(a=>a.media) && restored.some(a=>!a.media));
+    assert(restored.every(({params})=>params.get("title")===cold.title &&
+      params.get("artist")===cold.artist && params.has("refresh") && !params.has("enc")));
+    assert.equal(await page.locator(".recovery").count(),0);
+    assert(!log.some(path=>path.startsWith("audio/")), "Playback stays on the device");
     assert.deepEqual(problems,[]);
-    console.log("APK touch navigation, four-song cache, early skips, lyrics, sync, sheets and Android Back passed.");
+    console.log("Android navigation, cache, lyrics, sync, on-device fallback, idle resume and uncached restore passed.");
   } catch(e) {
     console.error(problems,log,await page.evaluate(()=>window.decks.map(a=>[a.src,a.paused,a.currentTime,a.error?.message])));
     await shot("failed");

@@ -33,7 +33,7 @@ import { ArrowDownToLine, Library, ListStart, UserPlus } from "lucide-react";
 
 function AppDownloads() {
   if (!browserBridge()) return null;
-  const root = "https://github.com/Grikxx/Avren/releases/download/v1.0.1/Avren-1.0.1";
+  const root = "https://github.com/Grikxx/Avren/releases/download/v1.0.2/Avren-1.0.2";
   return (
     <div className="app-downloads">
       <strong>Get Avren</strong>

@@ -34,7 +34,7 @@ cp -R ../../apps/web/out/. "$work/assets/"
 cp ../desktop/spotify-preload.cjs "$work/assets/"
 rm -f "$work/assets/sw.js"
 cp ../../release/tools/{yt-dlp,THIRD_PARTY.txt} "$work/assets/"
-unzip -qo ../../release/tools/python.aar 'jni/*/libpython*.so' -d "$work"
+unzip -qo ../../release/tools/python.aar 'jni/*/libpython*.so' 'jni/*/libqjs.so' -d "$work"
 mv "$work/jni" "$work/lib"
 jar uf "$work/base.apk" -C "$work/dex" classes.dex -C "$work" assets -C "$work" lib
 "$tools/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"

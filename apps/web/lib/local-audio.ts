@@ -61,6 +61,8 @@ class Deck {
   private url = "";
   private abort = new AbortController();
   format: Quality = "auto";
+  private skipSource?: string;
+  private refreshed = false;
   cached = false;
   pending = false;
   private stored = false;
@@ -95,6 +97,8 @@ class Deck {
     this.cached = this.stored = this.pending = false;
     this.pendingSeek = undefined;
     this.readyBlob = undefined;
+    this.skipSource = undefined;
+    this.refreshed = false;
     this.id = "";
     this.track = undefined;
     this.audio.pause();
@@ -152,6 +156,27 @@ class Deck {
     this.pendingSeek = undefined;
     this.seekTo(target);
   }
+  stream(format: string, refresh: boolean, skipSource?: string) {
+    if (this.stored) {
+      this.abort.abort();
+      this.abort = new AbortController();
+      this.stored = false;
+    }
+    this.skipSource = skipSource;
+    this.refreshed = refresh;
+    this.audio.src = audioURL(this.id, format, refresh, this.hint());
+  }
+  hint() {
+    return {
+      title: this.track?.title,
+      artist: this.track?.artist,
+      duration: this.track?.duration,
+      skipSource: this.skipSource,
+      // The background copy should reuse the resolved source. Do not
+      // reintroduce the stale URL or force another lookup for that copy.
+      encUrl: this.refreshed ? "" : undefined,
+    };
+  }
   async load(
     t: Track,
     owner: string,
@@ -159,6 +184,7 @@ class Deck {
     preload: boolean,
     cache: boolean,
     forceStream = false,
+    fresh = false,
   ) {
     this.reset();
     const token = this.loadId;
@@ -226,11 +252,7 @@ class Deck {
         this.cached = true;
         this.audio.src = this.url = URL.createObjectURL(file);
         void retain(owner, t, this.format, file, rate, false).catch(() => {});
-      } else this.audio.src = audioURL(t.id, this.format, false, {
-        title: t.title,
-        artist: t.artist,
-        duration: t.duration,
-      });
+      } else this.stream(this.format, fresh);
     } finally {
       if (this.loadId === token) this.pending = false;
     }
@@ -262,11 +284,7 @@ class Deck {
     this.stored = true;
     const quality = this.format;
     const { signal } = this.abort;
-    void fetchAudio(track.id, quality, signal, true, {
-      title: track.title,
-      artist: track.artist,
-      duration: track.duration,
-    })
+    void fetchAudio(track.id, quality, signal, true, this.hint())
       .then(({ file, rate }) => {
         if (!signal.aborted) {
           this.readyBlob = file;
@@ -369,6 +387,7 @@ export class AudioEngine {
   private fading = false;
   private transition = 0;
   private wanted = false;
+  private pausedAt = 0;
   private recoveryStep = 0;
   private lastPosition = 0;
   private lastRecoveryAt = 0;
@@ -511,7 +530,7 @@ export class AudioEngine {
   }
   // Some WebViews freeze the playback clock without raising an error, even
   // after play() resolves. Check only a started track and never fight a pause.
-  private checkProgress() {
+  private checkProgress(resuming = false) {
     if (this.progressCheck !== undefined || !this.wanted) return;
     const deck = this.active;
     const audio = deck.audio;
@@ -522,8 +541,23 @@ export class AudioEngine {
       if (!this.wanted || this.active !== deck || audio.src !== source ||
           audio.ended || audio.seeking || audio.error || deck.pending) return;
       if (Math.abs(audio.currentTime - before) < .03 &&
-          (!audio.paused || audio.readyState < 2)) {
+          (resuming || !audio.paused || audio.readyState < 2)) {
         this.resumeContext();
+        // A background play() can stay pending even with a full buffer.
+        // There may be no playing, waiting or error event in this case.
+        if (resuming && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+          if (deck.cached || deck.id.startsWith("file:")) {
+            // Reset a stuck decoder in place, keeping the same local URL.
+            // Invalidate the pending play() before load() aborts it.
+            const token = ++this.generation;
+            deck.pendingSeek = this.lastPosition;
+            audio.load();
+            audio.playbackRate = this.speed;
+            void audio.play().catch(() => {
+              if (token === this.generation && audio.error) this.recover();
+            });
+          } else return this.recover();
+        }
         this.waiting(true);
         if (deck.readyBlob && !deck.cached) this.recover();
       } else if (!audio.paused) this.checkProgress();
@@ -552,7 +586,7 @@ export class AudioEngine {
           this.onError();
         }
       }, this.lastPosition > .3 && this.audio.readyState >= 1 && !this.audio.seeking
-        ? (this.active.readyBlob ? 350 : 4800) : nativeSession() ? 19000 : 9000);
+        ? (this.active.readyBlob ? 350 : 4800) : 19000);
     }
     this.buffering(value);
   }
@@ -573,14 +607,10 @@ export class AudioEngine {
       this.blobRecovery?.abort();
       const ctrl = this.blobRecovery = new AbortController();
       const token = this.generation;
-      const track = deck.track;
       try {
         const format = deck.format === "auto" ? automatic() : deck.format;
-        const { file } = await fetchAudio(deck.id, format, AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]), true, {
-          title: track?.title,
-          artist: track?.artist,
-          duration: track?.duration,
-        });
+        const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(16000)]);
+        const { file } = await fetchAudio(deck.id, format, signal, true, deck.hint(), true);
         if (ctrl.signal.aborted || token !== this.generation || !this.wanted) return;
         deck.readyBlob = file;
         deck.swapToReadyBlob(this.lastPosition);
@@ -607,7 +637,7 @@ export class AudioEngine {
     const id = deck.id;
     const isSynthetic = /^(?:sv|au|dz|lc|ar)_/.test(id);
     const inSong = this.lastPosition > .3;
-    const maxSteps = inSong ? 3 : isSynthetic ? 1 : 2;
+    const maxSteps = !isSynthetic || inSong ? 3 : 1;
     // A network transition can fail every immediate retry. Keep the play
     // intent and seek position for one bounded offline window.
     if (inSong && !navigator.onLine && !deck.readyBlob && !id.startsWith("file:") &&
@@ -649,7 +679,7 @@ export class AudioEngine {
         });
         return;
       }
-      const reconnect = () => this.reconnect(deck, id, position, step, isSynthetic);
+      const reconnect = () => this.reconnect(deck, position, step, isSynthetic);
       // A receiving device can fail a mid-song range request immediately,
       // before the seek watchdog fires. After one fresh stream, try a single
       // complete read and seek locally, keeping the requested timestamp.
@@ -668,29 +698,25 @@ export class AudioEngine {
       this.onError();
     }
   }
-  private reconnect(deck: Deck, id: string, position: number, step: number, isSynthetic: boolean) {
+  private reconnect(deck: Deck, position: number, step: number, isSynthetic: boolean) {
     deck.releaseBlob();
-    if (step === 1 || isSynthetic || step === 3) {
+    if (step === 3 && !isSynthetic) {
+      // Give the exact video ID its own last attempt. A failed metadata
+      // match or Piped URL must not win the same race on every retry.
+      deck.format = this.sound.quality === "auto" ? automatic() : this.sound.quality;
+      deck.stream(deck.format, true, "saavn,audius,archive,piped");
+    } else if (step === 1 || isSynthetic) {
       // Start a new resource before changing bitrate. A Range request
       // for the old encoding must never receive different encoded bytes.
       const lowerRate = nativeSession() && ["high", "auto", "best"].includes(deck.format);
       const format = lowerRate ? "normal" : deck.format === "auto" ? automatic() : deck.format;
       deck.format = format;
-      deck.audio.src = audioURL(id, format, true, {
-        title: deck.track?.title,
-        artist: deck.track?.artist,
-        duration: deck.track?.duration,
-      });
+      deck.stream(format, true);
     } else {
       const webm = deck.audio.canPlayType('audio/webm; codecs="opus"');
       deck.format =
         webm && !["best", "normal"].includes(deck.format) ? "best" : "high";
-      deck.audio.src = audioURL(id, deck.format === "best" ? "webm" : "m4a", true, {
-        title: deck.track?.title,
-        artist: deck.track?.artist,
-        duration: deck.track?.duration,
-        skipSource: "saavn",
-      });
+      deck.stream(deck.format === "best" ? "webm" : "m4a", true, "saavn");
     }
     deck.seekTo(position);
     deck.audio.playbackRate = this.speed;
@@ -902,6 +928,11 @@ export class AudioEngine {
     force = false,
   ) {
     const task = ++this.generation;
+    const resuming = state.playing && !this.wanted;
+    const idle = resuming && this.pausedAt > 0 && Date.now() - this.pausedAt >= 60000;
+    if (resuming) this.recoveryStep = 0;
+    if (!state.playing && this.wanted) this.pausedAt = Date.now();
+    if (state.playing) this.pausedAt = 0;
     this.wanted = state.playing;
     this.owner = owner;
     if (state.playing) this.resumeContext();
@@ -914,8 +945,12 @@ export class AudioEngine {
       this.seekWatchdog = undefined;
     }
     const id = state.track.id;
-    const changed =
-      force || id !== this.active.id || !this.audio.hasAttribute("src");
+    // Keep complete files and buffered audio. After a long pause do not
+    // depend on an idle HTTP connection for the next byte.
+    const staleStream = idle && id === this.active.id && !this.active.cached &&
+      !this.active.readyBlob && !isLocal(state.track) && navigator.onLine &&
+      this.active.bufferedSeconds() < 1;
+    const changed = force || staleStream || id !== this.active.id || !this.audio.hasAttribute("src");
     if (
       changed ||
       !state.playing ||
@@ -954,6 +989,9 @@ export class AudioEngine {
           false,
           this.cache,
           force,
+          // A restored queue has no live resource. On a cache miss resolve
+          // from saved metadata, without a possibly expired provider URL.
+          staleStream || (resuming && !change.track && !force),
         );
         if (task !== this.generation) return;
       }
@@ -986,10 +1024,10 @@ export class AudioEngine {
       this.recoveryStep = 0;
       return this.recover();
     }
-    if (!changed && change.playing && audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+    if (!changed && resuming && (idle || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA))
       this.active.swapToReadyBlob(state.position);
     if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(true);
-    if (!changed && change.playing) this.checkProgress();
+    if (!changed && resuming) this.checkProgress(true);
     try {
       await audio.play();
     } catch (e) {
@@ -1010,6 +1048,7 @@ export class AudioEngine {
     this.seekWatchdog = undefined;
     this.generation++;
     this.wanted = false;
+    this.pausedAt = 0;
     this.fading = false;
     this.waiting(false);
     this.active.reset();

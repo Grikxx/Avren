@@ -16,6 +16,7 @@ type Source = {
   rate: number;
   url: URL;
   source?: MeshStage;
+  userAgent?: string;
 };
 export type TrackHint = { title?: string; artist?: string; duration?: number; skipSources?: string[]; encUrl?: string };
 
@@ -68,6 +69,11 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
   pending++;
   const t0 = Date.now();
   try {
+    // The desktop app already ships a supported Node runtime. Use the
+    // executable belonging to this process, without depending on PATH.
+    const electron = !!process.versions.electron;
+    const runtime = Number(process.versions.node.split(".")[0]) >= 22
+      ? ["--js-runtimes", "node:" + process.execPath] : [];
     const { stdout } = await run(
       binary,
       [
@@ -75,6 +81,8 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         "--no-cache-dir",
         "--no-warnings",
         "--no-plugin-dirs",
+        "--no-remote-components",
+        ...runtime,
         "--socket-timeout",
         "6",
         "--extractor-retries",
@@ -84,12 +92,13 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         "--format",
         "bestaudio",
         "--print",
-        "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url})j",
+        "%(formats.:.{vcodec,acodec,protocol,ext,abr,tbr,url,http_headers})j",
         "--",
         "https://www.youtube.com/watch?v=" + id,
       ],
       {
         encoding: "utf8",
+        env: electron ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env,
         windowsHide: true,
         timeout: 14000,
         maxBuffer: 2_000_000,
@@ -99,7 +108,7 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
     const sources: Source[] = [];
     for (const f of JSON.parse(stdout)) {
       if (
-        f.protocol !== "https" ||
+        f?.protocol !== "https" ||
         f.vcodec !== "none" ||
         !f.acodec ||
         f.acodec === "none" ||
@@ -108,10 +117,15 @@ async function resolveYtDlp(binary: string, id: string, signal?: AbortSignal): P
         continue;
       const rate = Number(f.abr || f.tbr);
       if (!Number.isFinite(rate) || rate <= 0) continue;
+      let url: URL;
+      try { url = mediaURL(f.url); } catch { continue; }
+      if (!url.hostname.endsWith(".googlevideo.com")) continue;
+      const agent = f.http_headers?.["User-Agent"];
       sources.push({
         ext: f.ext,
         rate: Math.round(rate),
-        url: mediaURL(f.url),
+        url,
+        userAgent: typeof agent === "string" && /^[ -~]{1,512}$/.test(agent) ? agent : undefined,
         source: "youtube",
       });
     }
@@ -262,6 +276,7 @@ export async function openAudio(
   range: string | undefined,
   signal: AbortSignal,
   request = fetch,
+  userAgent?: string,
 ) {
   let url = source;
   const timeout = new AbortController();
@@ -271,7 +286,7 @@ export async function openAudio(
     for (let i = 0; i < 4; i++) {
       const response = await request(url, {
         method: method === "HEAD" ? "HEAD" : "GET",
-        headers: range ? { range } : {},
+        headers: { ...(range ? { range } : {}), ...(userAgent ? { "User-Agent": userAgent } : {}) },
         signal: deadline,
         redirect: "manual",
       });
@@ -354,11 +369,12 @@ export async function deviceAudio(
     throw new HttpError(400, "Unknown streaming quality.");
   return withAudioRetry(async () => {
     const key = cacheKey(id, format, hint);
-    const source = audioSources(binary, id, format, hint, refresh);
+    // A decoder reuses refresh=1 on subsequent ranges of the same resource.
+    const source = audioSources(binary, id, format, hint, refresh && (!range || range.startsWith("bytes=0-")));
     const chosen = selectSource(await source, format);
     signal.throwIfAborted();
     try {
-      const res = await openAudio(chosen.url, method, range, signal);
+      const res = await openAudio(chosen.url, method, range, signal, fetch, chosen.userAgent);
       const headers = new Headers({
         "Cache-Control": "private, no-store",
         "X-Avren-Kbps": String(chosen.rate),
