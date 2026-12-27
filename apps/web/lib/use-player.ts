@@ -188,6 +188,10 @@ export function usePlayer({
   const remoteClock = useRef<Playhead | undefined>(undefined);
   const hostClock = useRef<Playhead | undefined>(undefined);
   const seekGuard = useRef<{ track: string; position: number; until: number } | undefined>(undefined);
+  const volumeGuard = useRef<{ value: number; until: number } | undefined>(undefined);
+  const volumePending = useRef<{ value: number; mode: "control" | "report" } | undefined>(undefined);
+  const volumeInFlight = useRef(false);
+  const volumeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   function staleSeek(trackId: string, pos: number) {
     const guard = seekGuard.current;
     if (!guard) return false;
@@ -465,6 +469,47 @@ export function usePlayer({
       }
     });
   }
+  function flushVolume() {
+    clearTimeout(volumeTimer.current);
+    volumeTimer.current = undefined;
+    if (volumeInFlight.current) return;
+    const job = volumePending.current;
+    if (!job || !userId || !localId.current) return;
+    volumePending.current = undefined;
+    const dev = localId.current;
+    volumeInFlight.current = true;
+    const body = job.mode === "control"
+      ? { type: "control", device: dev, change: { volume: job.value } }
+      : {
+          type: "progress",
+          device: dev,
+          state: (() => {
+            const s: Partial<Playback> = { ...current.current, volume: job.value, track: portableTrack(current.current.track) };
+            delete s.queue;
+            delete s.order;
+            delete s.origin;
+            return s;
+          })(),
+        };
+    void playbackCommand("control", body, userId, AbortSignal.timeout(5000))
+      .catch(() => {})
+      .finally(() => {
+        volumeInFlight.current = false;
+        if (volumePending.current) flushVolume();
+      });
+  }
+  function queueVolume(value: number, mode: "control" | "report") {
+    volumePending.current = { value, mode };
+    if (value === 0 || value === 100 || !volumeTimer.current) {
+      flushVolume();
+      if (value !== 0 && value !== 100) {
+        volumeTimer.current = setTimeout(() => {
+          volumeTimer.current = undefined;
+          if (volumePending.current) flushVolume();
+        }, 45);
+      }
+    }
+  }
   function isRemote() {
     return !!room.current.active && room.current.active !== localId.current;
   }
@@ -588,6 +633,26 @@ export function usePlayer({
     execute(update);
   }
   function execute(change: Partial<Playback>) {
+    // Fast path for volume-only updates: apply to the audio element immediately
+    // without canceling in-flight seeks/retries or queuing 50 progress POSTs.
+    if (Object.keys(change).length === 1 && change.volume !== undefined) {
+      const value = Math.max(0, Math.min(100, change.volume));
+      const next = { ...current.current, volume: value };
+      current.current = next;
+      render(next);
+      save(next, false);
+      if (engine.current) engine.current.audio.volume = value / 100;
+      if (
+        !isLocal(next.track) &&
+        !isRemote() &&
+        room.current.active === localId.current &&
+        room.current.devices.length >= 2 &&
+        next.track.id
+      ) {
+        queueVolume(value, "report");
+      }
+      return;
+    }
     clearTimeout(warmTimer.current);
     const before = current.current;
     const next = { ...before, ...change };
@@ -665,6 +730,17 @@ export function usePlayer({
       return;
     }
     if (isRemote()) {
+      if (change.volume !== undefined && Object.keys(change).length === 1) {
+        const value = Math.max(0, Math.min(100, change.volume));
+        const next = { ...current.current, volume: value };
+        volumeGuard.current = { value, until: performance.now() + 1500 };
+        current.current = next;
+        if (remoteClock.current)
+          remoteClock.current = { ...remoteClock.current, state: { ...remoteClock.current.state, volume: value } };
+        render(next);
+        queueVolume(value, "control");
+        return;
+      }
       if (change.position !== undefined && current.current.track.id) {
         const next = { ...current.current, position: change.position };
         seekGuard.current = { track: next.track.id, position: change.position, until: performance.now() + 3000 };
@@ -1212,6 +1288,13 @@ export function usePlayer({
     setDevice(id);
     const url = "/api/live?" + new URLSearchParams({ device: id, label: deviceName(id), patch: "2" });
     const mirror = (value: Playback) => {
+      const vol = volumeGuard.current;
+      if (vol && performance.now() < vol.until) {
+        if (value.volume === vol.value) volumeGuard.current = undefined;
+        else value = { ...value, volume: vol.value };
+      } else if (vol) {
+        volumeGuard.current = undefined;
+      }
       if (staleSeek(value.track.id, value.position)) {
         const held = { ...value, position: seekGuard.current!.position };
         remoteClock.current = reconcile(held, performance.now(), remoteClock.current);
@@ -1309,6 +1392,10 @@ export function usePlayer({
     return () => {
       stop();
       clearInterval(tick);
+      clearTimeout(volumeTimer.current);
+      volumeTimer.current = undefined;
+      volumePending.current = undefined;
+      volumeGuard.current = undefined;
       localId.current = "";
       room.current = empty;
     };

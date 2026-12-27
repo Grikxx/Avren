@@ -16,6 +16,7 @@ interface Room {
   sampledAt: number;
   playback: z.infer<typeof playback> | null;
   seekTarget?: { track: string; position: number; until: number };
+  volumeTarget?: { value: number; until: number };
 }
 // One live room per account, hosted by one API process. Persistent data lives in SQL.
 const rooms = new Map<string, Room>();
@@ -172,6 +173,7 @@ export function control(user: string, session: string, body: unknown) {
     room.active = "";
     room.playback = null;
     room.seekTarget = undefined;
+    room.volumeTarget = undefined;
   } else if (input.type === "progress") {
     if (room.active !== input.device || !room.playback) return;
     const seek = room.seekTarget;
@@ -181,20 +183,36 @@ export function control(user: string, session: string, body: unknown) {
     } else if (seek) {
       room.seekTarget = undefined;
     }
-    room.playback = { ...room.playback, ...input.state };
+    let state = input.state;
+    const vol = room.volumeTarget;
+    if (vol && Date.now() < vol.until) {
+      if (state.volume === vol.value) room.volumeTarget = undefined;
+      else state = { ...state, volume: vol.value };
+    } else if (vol) {
+      room.volumeTarget = undefined;
+    }
+    room.playback = { ...room.playback, ...state };
     room.sampledAt = Date.now();
-    relay(user, input.state);
+    relay(user, state);
     for (const stream of room.streams.values()) {
-      if (stream.id !== room.active) push(stream, "progress", input.state);
+      if (stream.id !== room.active) push(stream, "progress", state);
     }
     return;
   } else if (input.type === "report") {
     if (room.active && room.active !== input.device) return;
+    const vol = room.volumeTarget;
+    let state = input.state;
+    if (vol && Date.now() < vol.until) {
+      if (state.volume === vol.value) room.volumeTarget = undefined;
+      else state = { ...state, volume: vol.value };
+    } else if (vol) {
+      room.volumeTarget = undefined;
+    }
     const seek = room.seekTarget;
-    if (seek && seek.track === input.state.track.id && Date.now() < seek.until) {
-      if (Math.abs(input.state.position - seek.position) > 1.5) {
+    if (seek && seek.track === state.track.id && Date.now() < seek.until) {
+      if (Math.abs(state.position - seek.position) > 1.5) {
         // Keep the requested seek position while the active player finishes seeking.
-        room.playback = { ...input.state, position: seek.position };
+        room.playback = { ...state, position: seek.position };
         room.active = input.device;
         room.sampledAt = Date.now();
         relay(user, room.playback);
@@ -206,9 +224,9 @@ export function control(user: string, session: string, body: unknown) {
       room.seekTarget = undefined;
     }
     room.active = input.device;
-    room.playback = input.state;
+    room.playback = state;
     room.sampledAt = Date.now();
-    relay(user, input.state);
+    relay(user, state);
   } else if (input.type === "transfer") {
     if (participating.has(user))
       throw new HttpError(409, "Leave the Jam before moving playback.");
@@ -220,12 +238,20 @@ export function control(user: string, session: string, body: unknown) {
     room.active = target.id;
     room.sampledAt = Date.now();
     room.seekTarget = undefined;
+    room.volumeTarget = undefined;
     publish(user, room);
     push(target, "command", room.playback);
     return;
   } else {
     const active = room.streams.get(room.active);
     if (!active) throw new HttpError(409, "No player is online.");
+    if ("volume" in input.change && typeof input.change.volume === "number" && room.playback) {
+      room.volumeTarget = { value: input.change.volume, until: Date.now() + 1200 };
+      room.playback = { ...room.playback, volume: input.change.volume };
+      for (const stream of room.streams.values()) {
+        if (stream.id !== room.active) push(stream, "progress", { volume: input.change.volume });
+      }
+    }
     if ("position" in input.change && typeof input.change.position === "number" && room.playback) {
       const trackId = "track" in input.change && input.change.track ? input.change.track.id : room.playback.track.id;
       room.seekTarget = { track: trackId, position: input.change.position, until: Date.now() + 2500 };
