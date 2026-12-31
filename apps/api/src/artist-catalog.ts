@@ -30,35 +30,14 @@ export function saavnReleases(albums: SaavnAlbum[], id: string, name: string) {
     const owner = typeof first === "string" ? { name:first } : first;
     const artistId = String(a.primary_artists_id || a.primaryArtistsIds || "").split(",")[0]!.trim() || owner?.id;
     const title = key(a.title || a.album || a.name || "");
-    const edition = title + "|" + (a.year || "");
-    if (!title || !(a.albumid || a.id) || seen.has(edition) ||
+    if (!title || !(a.albumid || a.id) || seen.has(title) ||
         !ownsRelease(id, name, { id:artistId, name:owner?.name })) return false;
-    seen.add(edition);
+    seen.add(title);
     return true;
   });
 }
 
 type Song = { id: string; title: string; artist: string; duration?: number };
-type Catalog = {
-  name?: string;
-  tracks: Song[];
-  albums: { id: string; title: string; year?: string; kind?: string }[];
-};
-
-// A provider's name search can return a different artist with exactly the
-// same name. Require independent evidence before importing any of its data.
-export function catalogsOverlap(a: Catalog, b: Catalog) {
-  const artist = (name = "") => key(name.replace(/(?:\s*-\s*Topic|VEVO)$/i, ""));
-  if (!artist(a.name) || artist(a.name) !== artist(b.name)) return false;
-  if (a.albums.some(x => b.albums.some(y => x.id === y.id ||
-    (x.year && x.year === y.year && (x.kind ?? "album") === (y.kind ?? "album") &&
-      key(x.title) === key(y.title))))) return true;
-  const title = (t: Song) => key(t.title.replace(/[[(](?:official\s+)?(?:music\s+)?(?:audio|video|lyrics?)[\])]/gi, ""));
-  return a.tracks.some(x => b.tracks.some(y => x.id === y.id ||
-    (x.duration && y.duration && Math.abs(x.duration - y.duration) <= 3 &&
-      artist(lead(x.artist)) === artist(lead(y.artist)) && title(x) === title(y))));
-}
-
 export function artistSongs<T extends Song>(tracks: T[]) {
   const ids = new Set<string>();
   const recordings = new Map<string, { credits: string[]; duration?: number }[]>();
@@ -67,8 +46,6 @@ export function artistSongs<T extends Song>(tracks: T[]) {
     ids.add(t.id);
     const credits = t.artist.replace(/(?:\s*-\s*Topic|VEVO)$/i, "")
       .split(/,|\s+(?:&|x|feat\.?|ft\.?|featuring)\s+/i).map(key).filter(Boolean);
-    const guest = t.title.match(/[[(](?:feat\.?|ft\.?|featuring|with)\s+([^\])]+)/i)?.[1];
-    if (guest && !credits.includes(key(guest))) credits.push(key(guest));
     // Ignore upload labels and guest formatting, keeping remix/live/acoustic titles distinct.
     const parts = t.title.split(/\s+[-–—]\s+/);
     if (parts.length > 1 && key(parts[0]!) === credits[0]) parts.shift();
@@ -77,9 +54,9 @@ export function artistSongs<T extends Song>(tracks: T[]) {
       .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, ""));
     if (!title) return true;
     const versions = recordings.get(title) ?? [];
-    if (versions.some(other => t.duration && other.duration && Math.abs(t.duration - other.duration) <= 3 &&
-          (other.credits[0] === credits[0] ||
-            (credits.length > 1 && other.credits.length === credits.length && other.credits.every(a => credits.includes(a)))))) return false;
+    if (versions.some(other => other.credits[0] === credits[0] ||
+        (t.duration && other.duration && Math.abs(t.duration - other.duration) <= 3 &&
+          other.credits.some(a => credits.includes(a))))) return false;
     versions.push({ credits, duration:t.duration });
     recordings.set(title, versions);
     return true;

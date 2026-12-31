@@ -1,8 +1,8 @@
-import { catalogSignal } from "./catalog-session";
 // HyperSearch v4 — On-device-first, <350ms, popularity-ranked unified search.
 // Runs JioSaavn (autocomplete + search.getResults) + Apple Music iTunes covers in parallel
 // directly on Desktop/Android (0ms Render hop, $0 Render bandwidth, NO 7-way YT blocking!).
 import {
+  canonicalKey,
   decodeHtmlEntities,
   normalizeText,
   registerArtistPortrait,
@@ -19,7 +19,6 @@ import {
   upgradeSaavnCover,
 } from "./device-meta";
 import type { UnifiedRow, UnifiedSearchResponse } from "./search-client";
-import { offerImage, songImageKey } from "./cover";
 
 const JUNK_RX = /\b(?:best of|jukebox|non[- ]?stop|mega\s*mix|whatsapp|status|ringtone|compilation|playlist|top\s*\d+)\b/i;
 
@@ -61,27 +60,15 @@ type SaavnAutoResp = {
 export async function deviceUnifiedSearch(
   query: string,
   signal?: AbortSignal,
-  onBatch?: (data: UnifiedSearchResponse) => void,
 ): Promise<UnifiedSearchResponse | undefined> {
   if (!hasLocalMetaBridge()) return;
-  signal = catalogSignal(signal);
   const trimmed = query.trim();
   if (trimmed.length < 2) return;
   const nq = normalizeText(trimmed);
 
   const albumQuery = trimmed.replace(/\s+\balbum\b$/i, "").trim() || trimmed;
-  // Artwork enriches the local cover registry without delaying playable results.
-  const artwork = itunesSongSearch(trimmed, 10, signal).catch(() => []);
-  let auto: SaavnAutoResp | undefined;
-  let sTracks: NonNullable<ReturnType<typeof parseSaavnItem>>[] = [];
-  let sAlbums: AlbumResult[] = [];
-  function publish() {
-    if (signal?.aborted || !onBatch) return;
-    const partial = buildResults(trimmed, nq, albumQuery, auto, sTracks, sAlbums);
-    if (partial) onBatch(partial);
-  }
-  await Promise.all([
-    saavnCall<SaavnAutoResp>({ __call: "autocomplete.get", cc: "in", includeMetaTags: "1", query: trimmed.slice(0, 120) }, signal).then(value => { auto = value; publish(); }),
+  const [autoRes, searchRes, albumRes, itunesRes] = await Promise.allSettled([
+    saavnCall<SaavnAutoResp>({ __call: "autocomplete.get", cc: "in", includeMetaTags: "1", query: trimmed.slice(0, 120) }, signal),
     saavnCall<{ results?: Parameters<typeof parseSaavnItem>[0][] }>({
       __call: "search.getResults",
       api_version: "4",
@@ -89,64 +76,48 @@ export async function deviceUnifiedSearch(
       q: trimmed.slice(0, 140),
       p: "1",
       n: "16",
-    }, signal).then(value => {
-      if (signal?.aborted) return;
-      sTracks = (value?.results ?? []).flatMap(row => {
-        const track = parseSaavnItem(row);
-        return track ? [track] : [];
-      });
-      publish();
-    }),
-    saavnCall<{ results?: AlbumResult[] }>({
+    }, signal),
+    saavnCall<{ results?: { id?: string; title?: string; image?: string; year?: string; subtitle?: string; more_info?: { music?: string; year?: string; song_count?: string | number } }[] }>({
       __call: "search.getAlbumResults",
       api_version: "4",
       ctx: "web64",
       q: albumQuery.slice(0, 120),
       p: "1",
       n: "8",
-    }, signal).then(value => { sAlbums = value?.results ?? []; publish(); }),
+    }, signal),
+    itunesSongSearch(trimmed, 10, signal),
   ]);
-  if (signal.aborted) return;
-  if (sTracks.length) void artwork.then(items => {
-    if (signal?.aborted || !items.length) return;
-    for (const track of sTracks) {
-      const url = matchItunesCover(track.title, track.artist, items);
-      if (url) {
-        registerCanonicalCover(track.title, track.artist, url, 1);
-        offerImage(songImageKey(track), url);
-      }
-    }
+
+  const auto = autoRes.status === "fulfilled" ? autoRes.value : undefined;
+  const sTracks = (searchRes.status === "fulfilled" ? searchRes.value?.results ?? [] : []).flatMap((r) => {
+    const p = parseSaavnItem(r);
+    return p ? [p] : [];
   });
+  const sAlbums = albumRes.status === "fulfilled" ? albumRes.value?.results ?? [] : [];
+  const itunes = itunesRes.status === "fulfilled" ? itunesRes.value : [];
 
-  return buildResults(trimmed, nq, albumQuery, auto, sTracks, sAlbums);
-}
+  if (!auto && !sTracks.length && !itunes.length) return;
 
-type AlbumResult = { id?: string; title?: string; image?: string; year?: string; subtitle?: string; more_info?: { music?: string; year?: string; song_count?: string | number } };
-function buildResults(
-  trimmed: string, nq: string, albumQuery: string, auto: SaavnAutoResp | undefined,
-  sTracks: NonNullable<ReturnType<typeof parseSaavnItem>>[], sAlbums: AlbumResult[],
-): UnifiedSearchResponse | undefined {
   const topQueryTitles = new Set((auto?.topquery?.data ?? []).map((t) => normalizeText(decodeHtmlEntities(t.title || ""))));
 
   // Build canonical songs (register Tier 1 Apple Music cover when strictly matched, else Tier 2 JioSaavn 500x500!)
   const songByKey = new Map<string, UnifiedRow & { _score: number }>();
   for (const s of sTracks) {
-    // Keep distinct provider IDs available to the playback selector.
-    const key = s.id;
-    const coverUrl = s.coverUrl;
+    const key = canonicalKey(s.title, s.artist);
+    if (!key) continue;
+    const appleArt = matchItunesCover(s.title, s.artist, itunes);
+    const coverUrl = appleArt || s.coverUrl;
     registerCanonicalCover(
       s.title,
       s.artist,
       coverUrl,
-      2,
+      appleArt ? 1 : 2,
       { saavnId: s.id, encUrl: s.encUrl, lang: s.language, playCount: s.playCount },
     );
     const row: UnifiedRow & { _score: number } = {
       id: clientSyntheticId("sv", s.id),
       title: s.title.slice(0, 200),
       artist: s.artist.slice(0, 120),
-      artists: s.artists,
-      artistId: s.artists?.[0]?.id,
       coverUrl,
       duration: s.duration,
       album: s.album,
@@ -168,7 +139,7 @@ function buildResults(
   const addArtist = (rawId: string, rawName: string, rawImg: string, isTop: boolean) => {
     const name = decodeHtmlEntities(rawName).trim();
     if (!rawId || !name) return;
-    const key = String(rawId);
+    const key = normalizeText(name);
     if (!key || artistMap.has(key)) return;
     const coverUrl = upgradeSaavnCover(rawImg);
     if (coverUrl !== "/art/records.jpg") registerArtistPortrait(name, coverUrl);
@@ -176,7 +147,6 @@ function buildResults(
     rememberEntityRawId(sid, String(rawId));
     artistMap.set(key, {
       id: sid,
-      providerId: String(rawId),
       title: name,
       artist: "Artist",
       coverUrl,
@@ -253,7 +223,6 @@ function buildResults(
     if (t) suggSet.add(t);
   }
 
-  if (!topResult) return;
   return {
     query: trimmed,
     topResult,
@@ -264,7 +233,7 @@ function buildResults(
     playlists,
     podcasts: [],
     suggestions: [...suggSet].slice(0, 6),
-    sources: ["saavn"],
+    sources: ["saavn", ...(itunes.length ? ["itunes"] : [])],
     degraded: false,
   };
 }

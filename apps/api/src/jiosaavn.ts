@@ -441,7 +441,6 @@ export async function saavnWebRadio(
 }
 
 export type SaavnArtistV1 = {
-  partial?: boolean;
   id: string;
   name: string;
   coverUrl: string;
@@ -460,7 +459,7 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
   url.searchParams.set("_format", "json");
   url.searchParams.set("_marker", "0");
   url.searchParams.set("artistId", artistId);
-  url.searchParams.set("n_song", "100");
+  url.searchParams.set("n_song", "20");
   url.searchParams.set("n_album", "100");
   const deadline = AbortSignal.timeout(3500);
   try {
@@ -492,7 +491,6 @@ export async function saavnArtistV1(artistId: string, signal?: AbortSignal): Pro
     }
     return {
       id: String(data.artistId || artistId),
-      partial: rawAlbums.length >= 100 || rawSongs.length >= 100,
       name: decodeHtml(data.name || "").trim(),
       coverUrl: upgradeSaavnArt(String(data.image || "")),
       followerCount: Number(data.follower_count) || 0,

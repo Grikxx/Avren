@@ -24,11 +24,14 @@ const track = {
   duration: 4,
   coverUrl: "/art/records.jpg",
 };
-const { clientSyntheticId } = require("../apps/api/dist/provider-ids.js");
-const { musicEndpoint } = require("../apps/api/dist/music-routes.js");
 const requests = [];
 const server = http.createServer((req, res) => {
   requests.push(req.url);
+  if (req.url === "/api/search")
+    return res
+      .writeHead(200, { "Content-Type": "application/json" })
+      .end(JSON.stringify([track]));
+  if (req.url.startsWith("/api/views/")) return res.end("{}");
   if (req.url.startsWith("/api/")) app(req, res);
   else res.writeHead(404).end();
 });
@@ -37,14 +40,8 @@ async function run() {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const port = server.address().port;
-  for (const path of ["search/all","recommend/feed","artist","lyrics","saavn/reco","meta/enrich","brain/feedback","audio/01234567890"]) {
-    const resp = await fetch("http://127.0.0.1:"+port+"/api/"+path);
-    assert.equal(resp.status, 404, path);
-    assert.match((await resp.json()).error, /on your device/);
-  }
-  requests.length = 0;
   const desktop = await _electron.launch({
-    executablePath: resolve(process.env.AVREN_DESKTOP_BIN || "release/desktop/linux-unpacked/avren-desktop"),
+    executablePath: resolve("release/desktop/linux-unpacked/avren-desktop"),
     args: [
       "--ozone-platform=headless",
       "--user-data-dir=" + dir,
@@ -60,18 +57,7 @@ async function run() {
     // Use a disposable HTTP API and a synthetic track in place of the real
     // provider. Keep the packaged protocol handlers and login checks intact.
     await desktop.evaluate(
-      ({ session }, { port, host, fixture, song, recording }) => {
-        // Substitute only the upstream catalog response. The native bridge
-        // and its route allowlist still process the renderer request.
-        globalThis.fetch = async input => {
-          const url = new URL(input);
-          if (url.hostname === "www.jiosaavn.com" &&
-              url.searchParams.get("__call") === "search.getResults" &&
-              url.searchParams.get("q") === recording.title)
-            return Response.json({ results: [{ ...recording, primary_artists:recording.artist,
-              encrypted_media_url:"synthetic-test-metadata" }] });
-          return Response.json({}, {status:503});
-        };
+      ({ session }, { port, host, fixture, song }) => {
         const player = session.defaultSession;
         const fetch = player.fetch.bind(player);
         player.fetch = (url, options) => {
@@ -116,8 +102,7 @@ async function run() {
         port,
         host: require("../apps/web/lib/origins.json").api,
         fixture: flac.toString("base64"),
-        song: clientSyntheticId("sv",track.id),
-        recording: track,
+        song: track.id,
       },
     );
     await page.reload();
@@ -178,7 +163,7 @@ async function run() {
     assert(streams().length > before.length);
     assert.equal(streams().at(-1), before.at(-1));
     console.log("Hidden playback advanced and desktop wake reconnected with the same device ID.");
-    assert(!requests.some(path => musicEndpoint.test(path.slice(5))), "Hosted music request");
+    assert(!requests.some((path) => /^\/api\/(audio|quality)\//.test(path)));
     assert(requests.every((path) => path.startsWith("/api/")));
     console.log(
       "Sign-in, session cookie and live devices worked against an API-only host.",

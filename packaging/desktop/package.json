@@ -5,7 +5,7 @@
   "description": "Avren music player",
   "author": "Avren",
   "license": "UNLICENSED",
-  "version": "1.0.4",
+  "version": "1.0.3",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -55,7 +55,6 @@
           "http-error.js",
           "jiosaavn.js",
           "artist-catalog.js",
-          "provider-ids.js",
           "audius.js",
           "archive.js",
           "mesh-router.js",

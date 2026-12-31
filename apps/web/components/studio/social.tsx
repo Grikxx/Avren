@@ -416,7 +416,7 @@ export function SharePanel() {
 }
 
 export function SharedPage() {
-  const { page, music, library, update, navigate, ready, viewArtist } = useStudio();
+  const { page, music, library, update, navigate, ready } = useStudio();
   const [item, set] = useState<SharedMusic>();
   const [error, fail] = useState("");
 
@@ -477,10 +477,10 @@ export function SharedPage() {
             <button className="text-btn" onClick={() => music.addMany(list)}>
               Add to queue
             </button>
-            {item.kind === "artist" && item.source && /^(?:UC[\w-]{22}|(?:sv|dz|au)_[\w-]{8})$/.test(item.source) && (
+            {item.kind === "artist" && item.source?.startsWith("UC") && (
               <button
                 className="text-btn"
-                onClick={() => viewArtist(item.title, item.source)}
+                onClick={() => navigate("artist-" + item.source)}
               >
                 View artist
               </button>

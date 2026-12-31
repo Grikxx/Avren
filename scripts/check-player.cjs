@@ -596,15 +596,6 @@ async function suggestions(page, log) {
     0,
   );
   assert(!log.some((url) => url.includes("/audio/")));
-  for (const name of ["Gym", "Morning", "Afternoon", "Night"]) {
-    await button(page, name).click();
-    await page.getByRole("heading", {name:name+" mix", exact:true}).waitFor();
-    assert.equal(await button(page, name).getAttribute("aria-pressed"), "true");
-    await page.locator("main .track-row").first().waitFor();
-  }
-  assert(!log.some(url=>url.includes("/audio/")), "Browsing moods must not play anything");
-  await button(page, "Discovery").click();
-  await page.getByText("Inspired by The Echoes", {exact:false}).waitFor();
   const play = page.getByRole("switch", { name: "Play suggestions" });
   await play.click();
   await foot(page).getByText("Fourth", { exact: true }).waitFor();
@@ -658,114 +649,6 @@ async function suggestions(page, log) {
     .waitFor();
   await page.locator("main .track-row").first().waitFor();
   assert.equal(await play.getAttribute("aria-checked"), "false");
-}
-
-async function artistCatalog(browser, url) {
-  const {page} = await client(browser, url);
-  const artist = "The Glass Horizon";
-  const id = "sv_1234abcd", alias = "UC" + "z".repeat(22), related = "dz_6789abcd";
-  const albums = Array.from({length:10}, (_, i) => ({
-    id: "MPREb_00000" + i, title: "Volume " + (i + 1), year: String(2010 + i),
-    kind: ["album", "ep", "single"][i % 3], coverUrl: "/art/rush.jpg",
-  }));
-  const single = {...songs[1], artist, artistId:alias, album:"Debut", title:"Daybreak"};
-  const alternate = {...single, title:"Daybreak (Live)", id:"77777777771"};
-  const portrait = "/art/short.jpg";
-  const profile = {name:artist, aliases:[id,alias], coverUrl:portrait, tracks:[single, alternate], albums,
-    relatedArtists:[{id:related,name:"Nearby",coverUrl:"/art/sos.jpg"}]};
-  const counts = new Map();
-  let concurrent = 0, peak = 0;
-  await page.route("**/api/search/all", r => unifiedSearch(r, [single], {
-    artists:[{title:artist,kind:"artist",id,coverUrl:portrait}],
-  }));
-  await page.route("**/api/artist", r => {
-    const request = r.request().postDataJSON();
-    assert([id,related].includes(request.id));
-    return r.fulfill({ json:request.id === related ? {name:"Nearby", tracks:[], albums:[],
-      relatedArtists:[{id:alias, name:artist, coverUrl:portrait}]} : profile });
-  });
-  await page.route("**/api/playlist", async r => {
-    const source = r.request().postDataJSON().source;
-    const index = albums.findIndex(x => x.id === source);
-    assert(index >= 0);
-    counts.set(source, (counts.get(source) || 0) + 1);
-    peak = Math.max(peak, ++concurrent);
-    await new Promise(resolve => setTimeout(resolve, 30));
-    concurrent--;
-    if (index === 2 && counts.get(source) === 1)
-      return r.fulfill({status:503,json:{error:"Try again"}});
-    const tracks = [
-      {...single, id:index % 2 ? single.id : "sv_9999aaaa", album:albums[index].title},
-      {...single, id:"5555555555"+index, title:"Piece " + index},
-      {...single, id:"4444444444"+index, title:"Unrelated", artistId:related, artist:"Nearby"},
-    ];
-    return r.fulfill({json:{source, name:albums[index].title, tracks}});
-  });
-  const main = page.locator("main");
-  const heading = name => main.getByRole("heading",{name,exact:true}).waitFor();
-  const music = main.locator(".artist-music");
-  const status = text => music.getByText(text,{exact:true}).waitFor();
-  const checkProfile = async () => {
-    await heading(artist);
-    assert.equal(new URL(page.url()).hash, "#artist-" + id);
-    assert.equal(await main.locator(".artist-head img").first().getAttribute("src"),portrait);
-    assert.equal(await main.locator(".release-grid button").count(), 10);
-  };
-  await button(page, "Search").click();
-  await page.getByLabel("Search music").fill(artist);
-  await main.locator(".h-card.artist").getByText(artist).click();
-  await checkProfile();
-  await button(main,"Follow").click();
-  await button(main,"Unfollow").waitFor();
-  for (const [name,n] of [["EPs",3],["Singles",3],["Albums",4],["All",10]]) {
-    await button(main.locator(".discography").first(),name).click();
-    assert.equal(await main.locator(".release-grid button").count(),n);
-  }
-  await main.locator(".h-card.artist").getByText("Nearby").click();
-  await heading("Nearby");
-  await main.locator(".h-card.artist").getByText(artist).click();
-  await checkProfile();
-  await button(main,"All music").click();
-  await status("7 of 10 releases loaded");
-  assert.equal(counts.size,8);
-  assert(peak <= 2);
-  await button(music,"Retry unavailable releases (1)").click();
-  await status("8 of 10 releases loaded");
-  await button(music,"Load more releases").click();
-  await status("10 of 10 releases loaded");
-  assert.equal([...counts.values()].reduce((a,b) => a+b), 11);
-  await heading("11 songs");
-  assert.equal(await music.getByText("Unrelated").count(), 0);
-  await music.locator("summary").click();
-  await music.getByText("Daybreak (Live)",{exact:true}).waitFor();
-  const input = music.getByLabel("Search artist music");
-  await input.fill("Volume 10");
-  await heading("2 songs");
-  await music.getByText("Daybreak",{exact:true}).waitFor();
-  await input.clear();
-  await music.locator(".artist-links button").first().click();
-  await checkProfile();
-  await button(page, "Library").click();
-  await main.locator(".library-shortcuts").getByText("Followed artists").click();
-  await title(page, "View "+artist).click();
-  await checkProfile();
-  await button(main, "All music").click();
-  await status("8 of 10 releases loaded");
-  await title(page, "Go back").click();
-  await checkProfile();
-  await page.goto(url + "/#artist-all-" + id);
-  await page.reload({waitUntil:"domcontentloaded"});
-  await status("8 of 10 releases loaded");
-  assert(await page.evaluate(() => window.audios.every(a => a.paused)));
-  await input.fill("Piece 2");
-  await heading("1 song");
-  await button(music, "Play all").click();
-  await foot(page).getByText("Piece 2", {exact:true}).waitFor();
-  await page.waitForFunction(() => window.audios.some(a => a.currentTime > .05 && !a.paused));
-  await input.clear();
-  await button(music, "Shuffle").click();
-  await page.waitForFunction(() => window.audios.some(a => !a.paused));
-  await page.close();
 }
 
 async function collections(page, log) {
@@ -1500,12 +1383,6 @@ async function run() {
       const large = await client(browser,url);
       await fullSpotify(large.page);
       console.log("Partial import warning, individual credits and restore passed.");
-      assert.deepEqual(failures, []);
-      return;
-    }
-    await artistCatalog(browser,url);
-    console.log("Unified artist navigation, release filtering, All music, retry, reload and playback passed.");
-    if (process.argv.includes("--artists")) {
       assert.deepEqual(failures, []);
       return;
     }

@@ -25,14 +25,10 @@ async function metadata(url, signal, authorized) {
   }
   else if (route === "archive") target = "https://archive.org/advancedsearch.php" + url.search;
   else if (route === "audius") target = "https://api.audius.co/v1/tracks/search" + url.search;
-  else if (/^deezer\/(?:search|search\/artist|search\/album|album\/\d+(?:\/tracks)?|artist\/\d+(?:\/top|\/albums|\/related)?)$/.test(route))
+  else if (/^deezer\/(?:search|search\/artist|search\/album|artist\/\d+(?:\/top|\/albums|\/related)?)$/.test(route))
     target = "https://api.deezer.com/" + route.slice(7) + url.search;
   else if (/^track\/[a-zA-Z0-9]{22}$/.test(route)) target = "https://open.spotify.com/embed/" + route;
-  else if (/^youtube\/info\/[\w-]{11}$/.test(route))
-    target = "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D" + route.slice(-11);
-  else if (/^segments\/[\w-]{11}$/.test(route))
-    target = "https://sponsor.ajay.app/api/skipSegments?videoID=" + route.slice(-11) + "&categories=%5B%22music_offtopic%22%5D";
-  else if (/^youtube\/(browse|search|next)$/.test(route)) {
+  else if (/^youtube\/(browse|search)$/.test(route)) {
     body = url.searchParams.get("body");
     if (!body || body.length > 16000) return new Response(null, { status: 400 });
     target = "https://www.youtube.com/youtubei/v1/" + route.slice(8) + "?prettyPrint=false";

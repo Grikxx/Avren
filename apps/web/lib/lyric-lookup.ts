@@ -1,5 +1,5 @@
 import { api, message } from "./api";
-import { dataSaver, mediaPath } from "./audio-cache";
+import { browserBridge, dataSaver, mediaPath } from "./audio-cache";
 import type { Track } from "./catalog";
 import { hasLocalMetaBridge } from "./device-meta";
 import { lyricQuery, matchLyrics, rankLyrics, type Match } from "./lyrics";
@@ -55,11 +55,11 @@ function cacheSheet(owner: string, track: LyricTrack, sheet: { text: string; sou
 }
 
 export function canPreloadLyrics() {
-  return hasLocalMetaBridge();
+  return hasLocalMetaBridge() || browserBridge();
 }
 
 // Only use the on-device metadata bridge in the background. A miss must
-// never trigger a second provider lookup until Lyrics opens.
+// never trigger the Avren API or its YouTube fallback until Lyrics opens.
 export async function preloadLyrics(track: LyricTrack, owner: string, signal: AbortSignal): Promise<LyricSheet | undefined> {
   if (!canPreloadLyrics() || !navigator.onLine || dataSaver() ||
       !/^[\w-]{11}$/.test(track.id) || localStorage.getItem("lyrics-" + owner + "-" + track.id) ||

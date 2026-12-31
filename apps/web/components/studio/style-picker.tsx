@@ -1,48 +1,16 @@
-import { useRef, type CSSProperties } from "react";
+import { useId, useRef } from "react";
 import {
   AudioLines, Check, ChevronDown, Disc3, Guitar, Headphones, ListFilter,
   Mic2, Moon, Music2, Piano, Radio, Sparkles, Sun, Waves, X, Zap,
-  Smile, CloudRain, Heart, HeartCrack, Leaf, Trophy, Sunrise, Sunset, MoonStar,
-  Dumbbell, PartyPopper, Coffee, Car, Footprints, CloudMoon, Frown, History,
-  Rainbow, Angry, Crown, Cloud, Bed, LayoutGrid, type LucideIcon,
 } from "lucide-react";
-import { moodMixes, type MoodId } from "@/lib/moods";
-
-const visuals: Record<MoodId, [LucideIcon, string]> = {
-  gym: [Dumbbell, "#98d54d"], morning: [Sunrise, "#ffb235"], afternoon: [Sun, "#44cadf"],
-  evening: [Sunset, "#f99160"], night: [MoonStar, "#a18be8"], happy: [Smile, "#f8c83c"],
-  sad: [CloudRain, "#6da4ee"], calm: [Leaf, "#54cfac"], romantic: [Heart, "#f67799"],
-  heartbreak: [HeartCrack, "#e86c76"], nostalgic: [History, "#e19e55"], hopeful: [Rainbow, "#61c3ea"],
-  lonely: [Frown, "#949ce4"], angry: [Angry, "#f7734a"], confident: [Crown, "#edaa42"],
-  dreamy: [CloudMoon, "#b692f5"], cozy: [Coffee, "#d89269"], upbeat: [Sun, "#ffc153"],
-  party: [PartyPopper, "#e873da"], dance: [Zap, "#f47aaf"], motivated: [Trophy, "#f39940"],
-  chill: [Waves, "#53b8ce"], mellow: [Moon, "#ad90f2"], focus: [Headphones, "#58cbb4"],
-  run: [Footprints, "#b1cf48"], drive: [Car, "#57addc"], rain: [Cloud, "#7ba9bf"], sleep: [Bed, "#9385e5"],
-};
-
-export function moodColor(id?: MoodId) {
-  return id ? { "--mood-color": visuals[id][1] } as CSSProperties : undefined;
-}
-
-type PickerProps = { id: string; value: string; onChange: (value: string) => void };
-
-export function MoodShortcuts({ id, value, onChange }: PickerProps) {
-  const shortcuts = moodMixes.slice(0, 7);
-  return <div className="radio-moods" role="group" aria-label="Moods and activities">
-    {shortcuts.map(mix => {
-      const Icon = visuals[mix.id][0];
-      return <button key={mix.id} type="button" data-mood={mix.id} style={moodColor(mix.id)}
-        aria-pressed={value === mix.id} onClick={() => onChange(mix.id)}><Icon aria-hidden="true"/>{mix.name}</button>;
-    })}
-    <button type="button" aria-label="More moods" popoverTarget={id}
-      data-selected={!!value && !shortcuts.some(m => m.id === value)}><LayoutGrid aria-hidden="true"/>More</button>
-  </div>;
-}
 
 const sections = [
-  ...["Feelings", "Energy", "Activities", "Time of day"].map(label => [
-    label, moodMixes.filter(mix => mix.group === label).map(({id, name}) => [id, name, ...visuals[id]] as const),
-  ] as const),
+  ["Mood", [
+    ["mellow", "Mellow", Moon, "#b39cff"],
+    ["upbeat", "Upbeat", Sun, "#ffbe57"],
+    ["dance", "Dance", Zap, "#fc839f"],
+    ["focus", "Focus", Headphones, "#5adbc1"],
+  ]],
   ["Genre", [
     ["pop", "Pop", Sparkles, "#ff88c9"],
     ["rock", "Rock", Guitar, "#ff895c"],
@@ -61,18 +29,18 @@ export function styleName(value: string) {
   return "Mood & genre";
 }
 
-export function StylePicker({ id, value, onChange }: PickerProps) {
+export function StylePicker({ value, onChange }: {value: string; onChange: (value: string) => void}) {
+  const id = useId();
   const popup = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const opener = useRef<HTMLButtonElement | null>(null);
   function select(key: string) {
     popup.current?.hidePopover();
-    (opener.current ?? button.current)?.focus({preventScroll: true});
+    button.current?.focus({preventScroll: true});
     onChange(key);
   }
   function position() {
     const el = popup.current;
-    const trigger = opener.current ?? button.current;
+    const trigger = button.current;
     if (!el?.matches(":popover-open") || !trigger) return;
     const rect = trigger.getBoundingClientRect();
     const below = rect.bottom + 9;
@@ -88,18 +56,10 @@ export function StylePicker({ id, value, onChange }: PickerProps) {
       <ListFilter /><span>{styleName(value)}</span><ChevronDown/>
     </button>
     <div id={id} ref={popup} popover="auto" aria-label="Choose a mood or genre" role="group"
-      className="style-popup" onBeforeToggle={e => {
-        if (e.newState === "open") {
-          const active = document.activeElement;
-          opener.current = active instanceof HTMLButtonElement && active.popoverTargetElement === e.currentTarget
-            ? active : button.current;
-        }
-      }} onToggle={e => {
+      className="style-popup" onToggle={e => {
         if (e.currentTarget.matches(":popover-open")) {
           position();
-          const selected = e.currentTarget.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-          selected?.focus({preventScroll: true});
-          e.currentTarget.scrollTop = Math.max(0, (selected?.offsetTop ?? 0) - e.currentTarget.clientHeight / 2);
+          e.currentTarget.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({preventScroll: true});
         }
       }}>
       <header><h3>Mood & genre</h3><button aria-label="Close picker" popoverTarget={id} popoverTargetAction="hide"><X/></button></header>

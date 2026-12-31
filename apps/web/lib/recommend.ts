@@ -1,8 +1,29 @@
 import type { Library, Listen, Track } from "./catalog";
 import { cleanCredits, mainArtist, normalized } from "./credits";
 
-import { moods } from "./moods";
-export { moods, moodMixes, moodTracks } from "./moods";
+// Mood filters for the bundled catalog.
+const tags: Record<string, string> = {
+  fHI8X4OXluQ: "synth pop upbeat",
+  XXYlFuWEuKI: "pop synth mellow",
+  "JZjAg6fK-BQ": "rap rnb",
+  VafTMsrnSTU: "pop dance upbeat",
+  "2SUwOgmvzK4": "psychedelic alternative rock",
+  pFptt7Cargc: "psychedelic dance rock",
+  "2g5xkLqIElU": "psychedelic pop dance",
+  uzS3WG6__G4: "rnb mellow soul",
+  LDY_XyxBu8A: "rnb mellow soul",
+  "6ONRf7h3Mdk": "rap trap upbeat",
+  V9PVRfjEBTI: "pop alternative mellow",
+  "l08Zw-RY__Q": "alternative mellow",
+  e_AZJzYe7CU: "synth alternative",
+  "5GJWxDKyk3A": "alternative rock",
+  H5v3kku4y6Q: "pop synth upbeat",
+  "eVli-tstM5E": "pop dance upbeat",
+  bpOSxM0rNPM: "alternative rock",
+};
+export function moods(t: Track) {
+  return tags[t.id]?.split(" ") ?? [];
+}
 
 type Song = Pick<Track, "id" | "artist" | "title">;
 type Seed = { id: string; artist: string; name: string; weight: number };
@@ -87,7 +108,7 @@ export function taste(library: Library, now = Date.now()) {
     if (hidden.has(t.id) || hidden.has(key)) return;
     add(artists, name, weight);
     add(recordings, key, weight);
-    for (const style of moods(t))
+    for (const style of tags[t.id]?.split(" ") ?? [])
       add(styles, style, weight);
     if (
       weight <= 0 ||

@@ -1,9 +1,6 @@
-import { mediaPath } from "./music-runtime";
-import { catalogSignal } from "./catalog-session";
-export { browserBridge, mediaPath } from "./music-runtime";
+import origins from "./origins.json";
 import { getCanonicalFastPathByTrack } from "./canonical";
 import type { Track } from "./catalog";
-import { directVideo, usableCopy } from "./recordings";
 
 export const qualities = {
   auto: "Automatic",
@@ -28,6 +25,16 @@ export type AudioCopy = {
   used: number;
 };
 export const cacheLimit = 128 * 1024 * 1024;
+export function browserBridge() {
+  return typeof location !== "undefined" && location.hostname.endsWith(".vercel.app") &&
+    !navigator.userAgent.includes("AvrenLocal/");
+}
+export function mediaPath(path: string) {
+  if (browserBridge()) return origins.bridge + "/__avren/" + path;
+  if (typeof navigator !== "undefined" && navigator.userAgent.includes("AvrenLocal/"))
+    return "/__avren/" + path;
+  return "/api/" + path;
+}
 export type AudioHint = { title?: string; artist?: string; duration?: number; skipSource?: string; encUrl?: string };
 export const audioURL = (id: string, format: string, refresh = false, hint?: AudioHint) => {
   const params = new URLSearchParams();
@@ -112,34 +119,34 @@ export function cachedAudio(
   quality: Quality,
   touch: boolean,
   allowAny = false,
-  aliases: readonly string[] = [],
 ) {
   return store<{ file: Blob; info: AudioCopy } | undefined>(
     owner,
     touch,
     (meta, bytes, done) => {
-      // Resolve all matching IDs in one transaction. Read bytes only for a usable copy.
-      const ids = [id, ...aliases];
-      function read(index: number) {
-        const key = ids[index];
-        if (!key) return;
-        const req = meta.get(key);
-        req.onsuccess = () => {
-          const info: AudioCopy | undefined = req.result;
-          if (!info || !usableCopy(info, quality, allowAny)) return read(index + 1);
-          const media = bytes.get(key);
-          media.onsuccess = () => {
-            if (!media.result?.size) return read(index + 1);
-            if (touch) {
-              info.hits++;
-              info.used = Date.now();
-              meta.put(info, key);
-            }
-            done({ file: media.result, info });
-          };
+      const req = meta.get(id);
+      req.onsuccess = () => {
+        const info: AudioCopy | undefined = req.result;
+        if (
+          !info ||
+          (!allowAny &&
+            info.quality !== quality &&
+            !info.pinned &&
+            quality !== "auto")
+        )
+          return;
+        if (quality === "flac" && info.quality !== "flac") return;
+        const media = bytes.get(id);
+        media.onsuccess = () => {
+          if (!media.result?.size) return;
+          if (touch) {
+            info.hits++;
+            info.used = Date.now();
+            meta.put(info, id);
+          }
+          done({ file: media.result, info });
         };
-      }
-      read(0);
+      };
     },
   );
 }
@@ -212,25 +219,22 @@ export function retain(
   });
 }
 
-type AudioFile = { file: Blob; rate: number };
-type Read = {
-  controller: AbortController;
-  subscribers: number;
-  downloads: number;
-  result: Promise<AudioFile>;
-};
-const reads = new Map<string, Read>();
-
-async function readFile(url: string, quality: Quality, job: Read): Promise<AudioFile> {
-  const response = await fetch(url, {
-    signal: job.controller.signal,
+export async function fetchAudio(
+  id: string,
+  quality: Quality,
+  signal: AbortSignal,
+  automatic = false,
+  hint?: AudioHint,
+  refresh = false,
+) {
+  const response = await fetch(audioURL(id, quality, refresh, hint), {
+    signal,
     headers: { Range: "bytes=0-" },
   });
   if (
-    (response.status !== 200 && response.status !== 206) ||
+    !response.ok ||
     !/^audio\//i.test(response.headers.get("content-type") ?? "")
   ) {
-    await response.body?.cancel();
     throw new Error(
       quality === "flac"
         ? "No original FLAC available for this song."
@@ -239,7 +243,7 @@ async function readFile(url: string, quality: Quality, job: Read): Promise<Audio
   }
   const range = response.headers.get("content-range");
   const size = Number(response.headers.get("content-length"));
-  if (!job.downloads && size > cacheLimit) {
+  if (automatic && size > cacheLimit) {
     await response.body?.cancel();
     throw new Error("Too large to cache");
   }
@@ -247,55 +251,11 @@ async function readFile(url: string, quality: Quality, job: Read): Promise<Audio
   if (
     !file.size ||
     (size && size !== file.size) ||
-    (response.status === 206
-      ? range !== "bytes 0-" + (file.size - 1) + "/" + file.size
-      : range !== null)
+    (response.status === 206 &&
+      range !== "bytes 0-" + (file.size - 1) + "/" + file.size)
   )
     throw new Error("Incomplete download. Try again.");
   return { file, rate: Number(response.headers.get("X-Avren-Kbps")) || 0 };
-}
-
-// Share only simultaneous, identical complete reads. The URL distinguishes
-// quality, refreshes, exact provider choices and different resolver hints.
-// A subscriber owns neither the other subscribers nor the underlying fetch.
-export async function fetchAudio(
-  owner: string,
-  id: string,
-  quality: Quality,
-  signal: AbortSignal,
-  automatic = false,
-  hint?: AudioHint,
-  refresh = false,
-) {
-  const lifetime = catalogSignal(signal);
-  lifetime.throwIfAborted();
-  const url = audioURL(id, quality, refresh, hint);
-  const key = JSON.stringify([owner, url]);
-  const existing = reads.get(key);
-  const job: Read = existing ?? {
-    controller: new AbortController(), subscribers: 0, downloads: 0,
-    result: Promise.resolve().then(() => readFile(url, quality, job)).finally(() => {
-      if (reads.get(key) === job) reads.delete(key);
-    }),
-  };
-  if (!existing) reads.set(key, job);
-  job.subscribers++;
-  if (!automatic) job.downloads++;
-  return new Promise<AudioFile>((resolve, reject) => {
-    function abort() {
-      if (!automatic) job.downloads--;
-      if (--job.subscribers === 0 && reads.get(key) === job) {
-        reads.delete(key);
-        job.controller.abort();
-      }
-      reject(lifetime.reason);
-    }
-    lifetime.addEventListener("abort", abort, { once: true });
-    job.result.then(result => {
-      if (automatic && result.file.size > cacheLimit) reject(new Error("Too large to cache"));
-      else resolve(result);
-    }, reject).finally(() => lifetime.removeEventListener("abort", abort));
-  });
 }
 
 export async function download(
@@ -304,18 +264,15 @@ export async function download(
   quality: Quality,
   signal: AbortSignal,
 ) {
-  signal = catalogSignal(signal);
   const cached = await cachedAudio(owner, track.id, quality, false);
-  signal.throwIfAborted();
-  if (!track.requestedVideo && cached?.info.quality === quality) {
+  if (cached?.info.quality === quality) {
     if (cached.info.pinned) return;
     return retain(owner, track, quality, cached.file, cached.info.rate, true);
   }
-  const { file, rate } = await fetchAudio(owner, track.id, quality, signal, false, {
+  const { file, rate } = await fetchAudio(track.id, quality, signal, false, {
     title: track.title,
     artist: track.artist,
     duration: track.duration,
-    skipSource: track.requestedVideo ? directVideo : undefined,
   });
   signal.throwIfAborted();
   return retain(owner, track, quality, file, rate, true);

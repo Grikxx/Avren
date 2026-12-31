@@ -3,7 +3,6 @@ export type ReleaseKind = "album" | "ep" | "single" | "podcast";
 export const releaseLabel = { album: "Album", ep: "EP", single: "Single", podcast: "Podcast" } as const;
 export type SearchCategory = "all" | "song" | "album" | "artist" | "playlist" | "ep" | "podcast";
 export type Track = {
-  requestedVideo?: true;
   playCount?: string;
   artists?: ArtistCredit[];
   album?: string;

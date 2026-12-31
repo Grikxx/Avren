@@ -1,4 +1,3 @@
-import { catalogStorageKey, onCatalogReset } from "./catalog-session";
 // Avren v4 Canonical Track, Studio Title Cleaner, Fast-Path Table & Single-Thumbnail Registry.
 // Law: One Song = One Canonical Key = One Official Studio Cover Across Every Platform Screen.
 
@@ -38,9 +37,9 @@ export function cleanArtistName(raw: string): string {
 export function normalizeText(raw: string): string {
   return cleanStudioTitle(raw)
     .normalize("NFKD")
-    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\p{M}\s]+/gu, " ")
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -96,21 +95,12 @@ const memory = new Map<string, CanonicalEntry>();
 let loaded = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-onCatalogReset(() => {
-  clearTimeout(saveTimer);
-  saveTimer = undefined;
-  memory.clear();
-  loaded = false;
-});
-
 function ensureLoaded() {
   if (loaded) return;
   loaded = true;
   if (typeof localStorage === "undefined") return;
   try {
-    const key = catalogStorageKey(STORE_KEY);
-    if (!key) return;
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return;
     const obj = JSON.parse(raw) as Record<string, CanonicalEntry>;
     for (const [k, v] of Object.entries(obj)) {
@@ -120,15 +110,14 @@ function ensureLoaded() {
 }
 
 function scheduleSave() {
-  const key = catalogStorageKey(STORE_KEY);
-  if (!key || typeof localStorage === "undefined" || saveTimer) return;
+  if (typeof localStorage === "undefined" || saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = undefined;
     try {
       const sorted = [...memory.entries()]
         .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
         .slice(0, MAX_ENTRIES);
-      localStorage.setItem(key, JSON.stringify(Object.fromEntries(sorted)));
+      localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(sorted)));
     } catch { /* storage full */ }
   }, 600);
 }
@@ -215,5 +204,5 @@ export function getCanonicalFastPathByTrack(title: string, artist: string) {
 
 export function clearCanonicalRegistry() {
   memory.clear();
-  try { const key = catalogStorageKey(STORE_KEY); if (key) localStorage.removeItem(key); } catch { /* ignore */ }
+  try { localStorage.removeItem(STORE_KEY); } catch { /* ignore */ }
 }

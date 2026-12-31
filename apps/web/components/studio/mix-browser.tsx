@@ -6,6 +6,9 @@ export function MixBrowser({ children }: { children: ReactNode }) {
   if (page !== "suggestions") return null;
   return (
     <section className="discovery">
+      <header className="discover-head">
+        <h1>Suggestions</h1>
+      </header>
       {children}
     </section>
   );
