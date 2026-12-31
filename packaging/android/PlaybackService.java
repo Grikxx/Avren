@@ -47,6 +47,8 @@ public final class PlaybackService extends Service {
   private static PlayerHost host;
   private static PlaybackService running;
   private static JSONObject latest;
+  private static PlaybackMonitor monitor;
+  private static long commandRevision;
   private static long sampledAt;
   private final Handler main = new Handler(Looper.getMainLooper());
   private MediaSession session;
@@ -59,6 +61,19 @@ public final class PlaybackService extends Service {
   private int artColor = 0xFF1D1528;
   private Icon iconPrev, iconNext, iconPlay, iconPause, iconRew, iconFwd;
   private final Runnable expire = () -> release(host);
+  private final Runnable checkProgress = () -> {
+    if (running != this || host == null) return;
+    if (monitor.expire(SystemClock.elapsedRealtime())) {
+      control("timeout", 0);
+      refresh();
+    } else scheduleCheck();
+  };
+
+  private void scheduleCheck() {
+    main.removeCallbacks(checkProgress);
+    if (monitor.deadline > 0)
+      main.postDelayed(checkProgress, Math.max(0, monitor.deadline - SystemClock.elapsedRealtime()));
+  }
 
   static PlayerHost retained() { return host; }
 
@@ -67,9 +82,8 @@ public final class PlaybackService extends Service {
       release(source);
       return;
     }
-    sampledAt = SystemClock.elapsedRealtime();
     if (host == source) {
-      latest = state;
+      if (!observe(state)) return;
       if (running != null) running.refresh();
       return;
     }
@@ -79,10 +93,21 @@ public final class PlaybackService extends Service {
     try {
       context.startForegroundService(new Intent(context, PlaybackService.class));
       host = source;
-      latest = state;
+      monitor = new PlaybackMonitor();
+      observe(state);
     } catch (IllegalStateException | SecurityException denied) {
       Log.w("Avren", "Cannot start background playback right now", denied);
     }
+  }
+
+  private static boolean observe(JSONObject state) {
+    long now = SystemClock.elapsedRealtime();
+    if (!monitor.observe(state.optString("id"), state.optLong("commandId"),
+        state.optBoolean("playing"), state.optBoolean("buffering"), state.optLong("progress"), now))
+      return false;
+    latest = state;
+    sampledAt = now;
+    return true;
   }
 
   static void release(PlayerHost source) {
@@ -91,6 +116,7 @@ public final class PlaybackService extends Service {
     latest = null;
     if (running != null) {
       running.main.removeCallbacks(running.expire);
+      running.main.removeCallbacks(running.checkProgress);
       running.stopForeground(STOP_FOREGROUND_REMOVE);
       running.stopSelf();
     }
@@ -98,10 +124,9 @@ public final class PlaybackService extends Service {
   }
 
   private void control(String action, long positionMs) {
-    if (host == null) return;
-    if (latest != null && !latest.optBoolean("playing") &&
-        ("play".equals(action) || "toggle".equals(action) ||
-         "next".equals(action) || "previous".equals(action))) {
+    if (host == null || latest == null) return;
+    if (!monitor.active() &&
+        ("play".equals(action) || "next".equals(action) || "previous".equals(action))) {
       // The screen may have been off for minutes. Cover the gap between
       // the media key and the WebView publishing its first playing state.
       // If the renderer never answers, the CPU lease expires on its own.
@@ -110,15 +135,33 @@ public final class PlaybackService extends Service {
       main.postDelayed(expire, PAUSED_TIMEOUT_MS);
       host.player.onResume();
     }
-    host.player.evaluateJavascript(
-        "window.dispatchEvent(new CustomEvent('avren-transport',{detail:{action:" +
-        JSONObject.quote(action) + ",position:" + Math.max(0, positionMs) / 1000.0 + "}}))", null);
+    final long revision = ++commandRevision;
+    final PlayerHost target = host;
+    final PlaybackMonitor pending = monitor;
+    pending.issue(revision, action, SystemClock.elapsedRealtime());
+    // A handled cancelable event returns false. Arm the retry before the
+    // renderer replies, since even the evaluateJavascript callback can be lost.
+    final String script =
+        "window.dispatchEvent(new CustomEvent('avren-transport',{cancelable:true,detail:{action:" +
+        JSONObject.quote(action) + ",commandId:" + revision +
+        ",trackId:" + JSONObject.quote(latest.optString("id")) + ",progress:" + pending.progress +
+        ",position:" + Math.max(0, positionMs) / 1000.0 + "}}))";
+    if ("play".equals(action) || "pause".equals(action)) {
+      refresh();
+      main.postDelayed(() -> {
+        if (running == this && target == host && pending == monitor && pending.retry(revision))
+          target.player.evaluateJavascript(script, null);
+      }, PlaybackMonitor.RETRY_MS);
+    }
+    target.player.evaluateJavascript(script, result -> {
+      if ("false".equals(result)) pending.acknowledge(revision);
+    });
   }
 
   private void seekBy(long deltaMs) {
     if (latest == null) return;
     long cur = (long)(latest.optDouble("position", 0) * 1000);
-    if (latest.optBoolean("playing") && !latest.optBoolean("buffering"))
+    if (monitor.state == PlaybackMonitor.State.PLAYING)
       cur += (long)((SystemClock.elapsedRealtime() - sampledAt) * latest.optDouble("speed", 1));
     long dur = (long)(latest.optDouble("duration", 0) * 1000);
     long target = Math.max(0, dur > 0 ? Math.min(dur, cur + deltaMs) : cur + deltaMs);
@@ -127,7 +170,7 @@ public final class PlaybackService extends Service {
 
   private final BroadcastReceiver noisy = new BroadcastReceiver() {
     @Override public void onReceive(Context c, Intent intent) {
-      if (latest != null && latest.optBoolean("playing")) control("pause", 0);
+      if (latest != null && monitor.active()) control("pause", 0);
     }
   };
 
@@ -240,10 +283,9 @@ public final class PlaybackService extends Service {
         int code = key.getKeyCode();
         if (code != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && code != KeyEvent.KEYCODE_HEADSETHOOK)
           return super.onMediaButtonEvent(intent);
-        // Resolve against the current player state, even if the last paused
-        // notification has not arrived yet. Never toggle again on key-up.
-        if (key.getAction() == KeyEvent.ACTION_DOWN && key.getRepeatCount() == 0)
-          control("toggle", 0);
+        // Resolve once, including pending intent. Never toggle twice on retry.
+        if (key.getAction() == KeyEvent.ACTION_DOWN && key.getRepeatCount() == 0 && host != null)
+          control(monitor.active() ? "pause" : "play", 0);
         return true;
       }
       @Override public void onPlay() { control("play", 0); }
@@ -383,8 +425,10 @@ public final class PlaybackService extends Service {
   }
 
   private void refresh() {
-    boolean playing = latest.optBoolean("playing");
-    boolean waiting = playing && latest.optBoolean("buffering");
+    scheduleCheck();
+    boolean playing = monitor.active();
+    boolean waiting = monitor.state == PlaybackMonitor.State.BUFFERING;
+    boolean error = monitor.state == PlaybackMonitor.State.ERROR;
     String title = latest.optString("title");
     String artist = latest.optString("artist");
     String album = latest.optString("album");
@@ -395,22 +439,25 @@ public final class PlaybackService extends Service {
     }
     Bitmap currentArt = coverUrl.equals(artUrl) ? artBitmap : null;
     Bitmap currentRounded = coverUrl.equals(artUrl) ? roundedArt : null;
-    int status = !playing ? PlaybackState.STATE_PAUSED :
+    int status = error ? PlaybackState.STATE_ERROR : !playing ? PlaybackState.STATE_PAUSED :
         waiting ? PlaybackState.STATE_BUFFERING : PlaybackState.STATE_PLAYING;
     long actions = PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_PLAY |
         PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SEEK_TO |
         PlaybackState.ACTION_REWIND | PlaybackState.ACTION_FAST_FORWARD |
         PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SKIP_TO_NEXT;
-    session.setPlaybackState(new PlaybackState.Builder().setActions(actions)
+    PlaybackState.Builder playback = new PlaybackState.Builder().setActions(actions)
         .setState(status, (long)(latest.optDouble("position", 0) * 1000),
-          playing && !waiting ? (float)latest.optDouble("speed", 1) : 0).build());
+          playing && !waiting ? (float)latest.optDouble("speed", 1) : 0, sampledAt);
+    String retry = "Playback stalled. Press play to retry.";
+    if (error) playback.setErrorMessage(retry);
+    session.setPlaybackState(playback.build());
     // The playback clock renews this lease. A stalled renderer cannot leave
     // the CPU awake forever. Paused controls retain no CPU lease.
     main.removeCallbacks(expire);
     if (playing) wake.acquire(120000);
     else if (wake.isHeld()) wake.release();
     main.postDelayed(expire, playing ? 120000 : PAUSED_TIMEOUT_MS);
-    String display = title + "\n" + artist + "\n" + album + "\n" + duration + "/" + playing + "/" + (currentArt != null ? artUrl : "");
+    String display = title + "\n" + artist + "\n" + album + "\n" + duration + "/" + playing + "/" + error + "/" + (currentArt != null ? artUrl : "");
     if (display.equals(displayed)) return;
     displayed = display;
     MediaMetadata.Builder meta = new MediaMetadata.Builder()
@@ -427,7 +474,7 @@ public final class PlaybackService extends Service {
     Notification.Builder note = new Notification.Builder(this, CHANNEL)
         .setSmallIcon(getResources().getIdentifier("mark", "drawable", getPackageName()))
         .setContentTitle(title)
-        .setContentText(artist)
+        .setContentText(error ? retry : artist)
         .setSubText(album.isEmpty() ? "Avren" : album)
         .setContentIntent(open())
         .setCategory(Notification.CATEGORY_TRANSPORT)
@@ -453,6 +500,7 @@ public final class PlaybackService extends Service {
   @Override public void onDestroy() {
     running = null;
     main.removeCallbacks(expire);
+    main.removeCallbacks(checkProgress);
     unregisterReceiver(noisy);
     if (wake.isHeld()) wake.release();
     session.release();

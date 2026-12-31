@@ -68,7 +68,7 @@ test("artistMesh falls back gracefully to Saavn + Deezer when YouTube fails", as
         name: "The Weeknd",
         coverUrl: "https://cdn-images.dzcdn.net/wk.jpg",
         tracks: [],
-        albums: [{ id: syntheticId("dz", "alb2"), title: "Dawn FM", coverUrl: "https://cdn-images.dzcdn.net/df.jpg", year: "2022", kind: "album" }],
+        albums: [{ id: syntheticId("dz", "alb1"), title: "After Hours", coverUrl: "/art/records.jpg", year: "2020", kind: "album" }, { id: syntheticId("dz", "alb2"), title: "Dawn FM", coverUrl: "https://cdn-images.dzcdn.net/df.jpg", year: "2022", kind: "album" }],
         relatedArtists: [{ id: syntheticId("dz", "rel1"), name: "Bruno Mars", coverUrl: "https://cdn-images.dzcdn.net/bm.jpg", source: "deezer" }],
       }),
     },

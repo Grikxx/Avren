@@ -82,7 +82,7 @@ export function FollowButton({profile,compact=false}:{profile:ArtistProfile;comp
 }
 
 export function Artists({preview=false}:{preview?:boolean}) {
-  const {library,navigate,viewArtist}=useStudio();
+  const {library,navigate,viewArtist,directory}=useStudio();
   const [query,change]=useState("");
   const [sorted,sort]=useState(false);
   const people=useMemo(()=>{
@@ -125,7 +125,7 @@ export function Artists({preview=false}:{preview?:boolean}) {
     <div className={"people"+(preview?" preview":"")}>
       {visible.map(profile=><article key={profile.name}>
         <button onClick={()=>viewArtist(profile.name,profile.id)} title={"View "+profile.name}>
-          <span className="portrait">{profile.coverUrl?<CoverImage url={profile.coverUrl}/>:<UserRound/>}</span>
+          <span className="portrait">{profile.coverUrl?<CoverImage entity={profile.id ? "artist:" + directory.resolve(profile.id) : undefined} url={profile.coverUrl}/>:<UserRound/>}</span>
           <b>{profile.name}</b>
         </button>
         {!preview && <FollowButton profile={profile} compact/>}

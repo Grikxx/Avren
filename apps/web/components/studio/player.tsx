@@ -177,7 +177,7 @@ export function Recovery() {
         {music.problem}
         {!isLocal(track) && browserBridge() && (
           <> For browser playback, open the signed-in desktop app and allow local network access.{" "}
-            <a href="https://github.com/Grikxx/Avren/releases/tag/v1.0.3" target="_blank" rel="noreferrer">Get Avren</a>
+            <a href="https://github.com/Grikxx/Avren/releases/tag/v1.0.4" target="_blank" rel="noreferrer">Get Avren</a>
           </>
         )}
       </span>

@@ -64,7 +64,7 @@ final class PlayerHost {
       PlaybackService.update(context, this, state);
     } catch (org.json.JSONException ignored) {}
   }
-  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://c.saavncdn.com https://c.sop.saavncdn.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net https://is1-ssl.mzstatic.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+  private static final String POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://c.saavncdn.com https://c.sop.saavncdn.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net https://is1-ssl.mzstatic.com; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src " + Hosts.API + "/_next/static/";
   void openPlayer() {
     // Read the entry document directly from the APK. The base origin lets
     // same-origin fetch, EventSource and audio use the API's HttpOnly cookie.
@@ -168,6 +168,8 @@ final class PlayerHost {
             String[] parts = path.split("/");
             return SpotifyLocal.extract(context, parts[3], parts[4]);
           }
+          if(path!=null && path.matches("(?i)/api/(?:artist|playlist|related|discover|search|recommend|brain|lyrics|views|segments|deezer|saavn|meta|match|audio|quality)(?:/.*)?"))
+            return unavailable();
           if(path!=null && (path.startsWith("/api/") || "/hi".equals(path)) && !request.isForMainFrame())
             return null;
           return asset(path);

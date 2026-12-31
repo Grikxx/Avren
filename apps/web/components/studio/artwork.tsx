@@ -1,13 +1,17 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera, Heart, History, RotateCcw } from "lucide-react";
 import { playlistArtwork } from "@/lib/playlist-art";
-import { coverSource, fallbackCover, trackCoverUrl } from "@/lib/cover";
+import { bestImage, coverSource, fallbackCover, offerImage, songImageKey, watchImage } from "@/lib/cover";
+import { getCanonicalCover } from "@/lib/canonical";
 import { isPlaylist, type Playlist, type Track } from "@/lib/catalog";
 
 type Size = 256 | 512 | 1080;
-export function CoverImage({url = "/art/records.jpg", video, className, size = 256}: {
-  url?: string; video?: string; className?: string; size?: Size;
+export function CoverImage({url: candidate = "/art/records.jpg", entity = "", video, className, size = 256}: {
+  url?: string; entity?: string; video?: string; className?: string; size?: Size;
 }) {
+  const subscribe = useCallback((notify: () => void) => watchImage(entity, notify), [entity]);
+  const url = useSyncExternalStore(subscribe, () => bestImage(entity, candidate), () => candidate);
+  useEffect(() => { offerImage(entity, candidate); }, [entity, candidate]);
   const src = coverSource(url, size);
   const resized = src !== url;
   return <img draggable={false} className={className} alt="" src={src} data-video={video}
@@ -22,8 +26,8 @@ export function CoverImage({url = "/art/records.jpg", video, className, size = 2
 }
 
 export function Artwork({track, className, size = 256}:{track:Track;className?:string;size?:Size}) {
-  const canonical = trackCoverUrl(track, size);
-  return <CoverImage url={canonical} className={className} video={track.id} size={size}/>;
+  return <CoverImage entity={songImageKey(track)} url={getCanonicalCover(track)}
+    className={className} video={track.id} size={size}/>;
 }
 
 export function PlaylistArt({ entry, size = 512 }: { entry: Playlist; size?: Size }) {
@@ -39,7 +43,7 @@ export function PlaylistArt({ entry, size = 512 }: { entry: Playlist; size?: Siz
       {entry.cover || artwork ? (
         <CoverImage url={entry.cover || artwork} size={size}/>
       ) : album ? (
-        <Artwork track={album} size={size}/>
+        <CoverImage entity={entry.source ? "release:" + entry.source : undefined} url={getCanonicalCover(album)} video={album.id} size={size}/>
       ) : entry.id === "liked" ? (
         <Heart fill="currentColor" />
       ) : (

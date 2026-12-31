@@ -107,6 +107,9 @@ test("preloading follows shuffle, navigation history, repeat and sleep", async (
 });
 
 test("artist mix uses verified credits when name search misses, and balances collaborators", async t => {
+  // These fixtures exercise the self-hosted loopback resolver.
+  Object.defineProperty(globalThis, "location", { configurable:true, value:{hostname:"localhost"} });
+  t.after(() => { Reflect.deleteProperty(globalThis, "location"); });
   const { buildMix } = await import("../../web/lib/mixes");
   const id = "UC"+"Z".repeat(22);
   const seed = {...song("Echo",1),artists:[{name:"Echo",id},{name:"Lake"}]};
@@ -123,6 +126,9 @@ test("artist mix uses verified credits when name search misses, and balances col
 });
 
 test("style mix uses playlist clues, spreads beyond the lead and removes hidden and duplicate recordings", async t => {
+  // These fixtures exercise the self-hosted loopback resolver.
+  Object.defineProperty(globalThis, "location", { configurable:true, value:{hostname:"localhost"} });
+  t.after(() => { Reflect.deleteProperty(globalThis, "location"); });
   const { buildMix } = await import("../../web/lib/mixes");
   const seed = song("Echo",1);
   const similar = song("Lake",2);

@@ -1,4 +1,6 @@
-import { mediaPath } from "./audio-cache";
+import { mediaPath, loopbackInstallation } from "./music-runtime";
+import { catalogSignal } from "./catalog-session";
+import { musicEndpoint } from "../../api/src/music-routes";
 import type { Track, Library, ReleaseKind } from "./catalog";
 
 export type Member = { id: string; name: string; admin: boolean };
@@ -65,6 +67,14 @@ export async function api<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const quality = path.startsWith("quality/");
+  if (!quality && musicEndpoint.test(path) && !loopbackInstallation()) {
+    const local = catalogSignal(signal);
+    const { deviceMusic } = await import("./device-music");
+    local.throwIfAborted();
+    const result = await deviceMusic(path, body, local);
+    local.throwIfAborted();
+    return result as T;
+  }
   const isLibraryPatch = path === "library" && body !== undefined;
   const cacheableGet =
     body === undefined &&

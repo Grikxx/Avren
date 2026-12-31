@@ -274,6 +274,28 @@ function audioSources(binary: string, id: string, format: unknown, hint?: TrackH
 
 // Follow only validated media redirects. A timeout covers initial headers,
 // not the lifetime of a stream that the listener may pause or seek through.
+// A decoder may reuse earlier bytes. Never hand it a different starting
+// offset, even if the upstream labels the response as successful audio.
+function matchesRange(requested: string | undefined, response: Response) {
+  if (!requested) return response.status === 200;
+  const range = /^bytes=(\d*)-(\d*)$/i.exec(requested);
+  if (!range || (!range[1] && !range[2])) return false;
+  if (response.status === 200) return requested === "bytes=0-";
+  if (response.status !== 206) return false;
+  const span = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get("content-range") ?? "");
+  if (!span) return false;
+  const first = Number(span[1]), last = Number(span[2]);
+  const total = span[3] === "*" ? undefined : Number(span[3]);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last < first ||
+      (total !== undefined && (!Number.isSafeInteger(total) || last >= total))) return false;
+  if (range[1]) {
+    if (first !== Number(range[1]) || (range[2] && last > Number(range[2]))) return false;
+  } else if (total === undefined || first !== Math.max(0, total - Number(range[2])) || last !== total - 1)
+    return false;
+  const size = response.headers.get("content-length");
+  return size === null || Number(size) === last - first + 1;
+}
+
 export async function openAudio(
   source: URL,
   method: string,
@@ -301,7 +323,7 @@ export async function openAudio(
         continue;
       }
       if (
-        response.ok &&
+        response.ok && matchesRange(range, response) &&
         /^audio\/(mp4|webm|mpeg|flac|ogg)\b/i.test(response.headers.get("content-type") ?? "")
       )
         return response;

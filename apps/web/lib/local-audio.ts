@@ -12,6 +12,7 @@ import { nativeSession } from "./android-session";
 import { clientSyntheticId, hasLocalMetaBridge } from "./device-meta";
 import { playbackVideo } from "./device-import";
 import { canonicalKey } from "./canonical";
+import { directVideo, rankSources, sourcesOf } from "./recordings";
 import { equalPowerCurve } from "./taste-brain";
 import type { Track } from "./catalog";
 import type { Playback } from "./use-player";
@@ -59,6 +60,10 @@ class Deck {
   readonly fade: GainNode;
   id = "";
   track?: Track;
+  // The row retains the library ID while the audio request can use a faster copy.
+  private streamTrack?: Track;
+  private remaining: Track[] = [];
+  startedAt = 0;
   // The queue, library and local cache always use id. Only the media
   // requests for a replacement upload use its separate video ID.
   videoId?: string;
@@ -107,7 +112,9 @@ class Deck {
     this.id = "";
     this.videoId = undefined;
     this.videoLookup = undefined;
-    this.track = undefined;
+    this.track = this.streamTrack = undefined;
+    this.remaining = [];
+    this.startedAt = 0;
     this.audio.pause();
     if (this.audio.hasAttribute("src")) {
       this.audio.removeAttribute("src");
@@ -163,19 +170,31 @@ class Deck {
     this.pendingSeek = undefined;
     this.seekTo(target);
   }
+  get mediaId() { return this.videoId ?? this.streamTrack?.id ?? this.id; }
+  tryAnotherSource() {
+    const next = this.remaining.shift();
+    if (!next) return false;
+    this.streamTrack = next;
+    this.videoId = undefined;
+    this.videoLookup = undefined;
+    this.releaseBlob();
+    this.stream(this.format, false, next.id.startsWith("sv_") ? undefined : "saavn");
+    return true;
+  }
   stream(format: string, refresh: boolean, skipSource?: string) {
     if (this.stored) {
       this.abort.abort();
       this.abort = new AbortController();
       this.stored = false;
     }
-    this.skipSource = skipSource;
+    this.skipSource = this.track?.requestedVideo ? directVideo : skipSource;
     this.refreshed = refresh;
-    this.audio.src = audioURL(this.videoId ?? this.id, format, refresh, this.hint());
+    this.startedAt = performance.now();
+    this.audio.src = audioURL(this.mediaId, format, refresh, this.hint());
   }
   lookForVideo() {
     const track = this.track;
-    if (this.videoLookup || !track || !navigator.onLine ||
+    if (this.videoLookup || !track || track.requestedVideo || !navigator.onLine ||
         !(hasLocalMetaBridge() || browserBridge())) return;
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(17000)]);
     // The device metadata bridge can time out independently of playback.
@@ -187,10 +206,10 @@ class Deck {
   }
   hint() {
     return {
-      title: this.track?.title,
-      artist: this.track?.artist,
-      duration: this.track?.duration,
-      skipSource: this.skipSource,
+      title: this.streamTrack?.title ?? this.track?.title,
+      artist: this.streamTrack?.artist ?? this.track?.artist,
+      duration: this.streamTrack?.duration ?? this.track?.duration,
+      skipSource: this.track?.requestedVideo ? directVideo : this.skipSource,
       // The background copy should reuse the resolved source. Do not
       // reintroduce the stale URL or force another lookup for that copy.
       encUrl: this.refreshed ? "" : undefined,
@@ -204,6 +223,7 @@ class Deck {
     cache: boolean,
     forceStream = false,
     fresh = false,
+    starts?: ReadonlyMap<string, number>,
   ) {
     this.reset();
     const token = this.loadId;
@@ -214,11 +234,24 @@ class Deck {
     this.audio.preload = preload ? "auto" : "none";
     this.format = quality === "auto" && !preload ? automatic() : quality;
     try {
-      if (isLocal(t)) {
-        const item = await files(owner, "get", t.id);
+      const choices = rankSources(sourcesOf(t), { starts });
+      const ordered = choices.filter(copy => !isLocal(copy));
+      for (const local of choices.filter(isLocal)) {
+        const item = await files(owner, "get", local.id).catch(() => undefined);
         if (signal.aborted) return;
-        if (!item) throw new Error("Missing file");
+        if (!item) continue;
+        this.cached = true;
+        this.streamTrack = local;
+        this.remaining = ordered;
         this.audio.src = this.url = URL.createObjectURL(item.file);
+        return;
+      }
+      if (!ordered.length) throw new Error("Missing file");
+      // A generic cache entry for this ID may contain a different provider.
+      // An explicit video request must resolve the selected upload itself.
+      if (t.requestedVideo) {
+        this.streamTrack = t;
+        this.stream(this.format, fresh, directVideo);
         return;
       }
       if (t.id.startsWith("lc_")) {
@@ -237,10 +270,11 @@ class Deck {
       }
       const copy = await cachedAudio(
         owner,
-        t.id,
+        ordered[0]!.id,
         quality,
         cache && !preload,
         !navigator.onLine,
+        ordered.slice(1).map(item => item.id),
       ).catch(() => undefined);
       if (signal.aborted) return;
       if (
@@ -248,10 +282,14 @@ class Deck {
         (!forceStream || quality === "auto" || copy.info.quality === quality)
       ) {
         this.cached = true;
+        this.streamTrack = copy.info.track;
+        this.remaining = ordered.filter(item => item.id !== copy.info.track.id);
         this.format = copy.info.quality;
         this.audio.src = this.url = URL.createObjectURL(copy.file);
         return;
       }
+      this.streamTrack = ordered[0];
+      this.remaining = ordered.slice(1);
       if (
         preload &&
         cache &&
@@ -261,11 +299,12 @@ class Deck {
       ) {
         // A single full fetch supplies the warm deck and future replays.
         const { file, rate } = await fetchAudio(
-          t.id,
+          owner,
+          this.mediaId,
           this.format,
           signal,
           true,
-          { title: t.title, artist: t.artist, duration: t.duration },
+          this.hint(),
         );
         if (signal.aborted) return;
         this.cached = true;
@@ -303,7 +342,7 @@ class Deck {
     this.stored = true;
     const quality = this.format;
     const { signal } = this.abort;
-    void fetchAudio(this.videoId ?? track.id, quality, signal, true, this.hint())
+    void fetchAudio(owner, this.mediaId, quality, signal, true, this.hint())
       .then(({ file, rate }) => {
         if (!signal.aborted) {
           this.readyBlob = file;
@@ -375,6 +414,7 @@ export class AudioEngine {
   private active = new Deck(this.context, this.preamp);
   private spare = new Deck(this.context, this.preamp);
   private preparing?: Promise<void>;
+  private starts = new Map<string, number>();
   private lookahead?: AbortController;
   private cancelLookahead() {
     this.lookahead?.abort();
@@ -387,13 +427,17 @@ export class AudioEngine {
   private privateMode = false;
   private upgraded = false;
   privacy(value: boolean) {
-    if (value) this.cancelLookahead();
+    if (value) {
+      this.starts.clear();
+      this.cancelLookahead();
+    }
     if (value && !this.fading) this.spare.reset();
     this.privateMode = value;
   }
   remember(track: Track) {
     if (
       this.sound.cache &&
+      !track.requestedVideo &&
       !this.privateMode &&
       track.id === this.active.id &&
       !isLocal(track)
@@ -414,11 +458,29 @@ export class AudioEngine {
   private watchdog?: number;
   private seekWatchdog?: number;
   private progressCheck?: number;
+  private progressEpoch = 0;
+  private progressCount = 0;
+  private advancedAt = -Infinity;
   private retryTimer?: number;
   private offlineWait?: AbortController;
   private blobRecovery?: AbortController;
   get audio() {
     return this.active.audio;
+  }
+  private canAdvance() {
+    const a = this.audio;
+    return this.wanted && !a.paused && !a.seeking && !a.ended && !a.error &&
+      a.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && this.active.pendingSeek === undefined &&
+      (!this.routed || this.context.state === "running");
+  }
+  // A seek, focus event or resolved play() must never renew the service's
+  // playback lease. Only samples from the advancing decoder increment this.
+  get playbackSample() {
+    return {
+      progress: this.progressCount,
+      advancing: this.canAdvance() && performance.now() - this.advancedAt < 2200,
+      position: this.audio.currentTime,
+    };
   }
   constructor(
     onProgress: (value: number, duration: number) => void,
@@ -460,18 +522,16 @@ export class AudioEngine {
           deck.pendingSeek !== undefined
         )
           return;
-        if (!a.paused) {
-          this.checkProgress();
-          if (this.watchdog !== undefined && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
-            this.waiting(false);
-          if (this.recoveryStep && a.currentTime > this.lastPosition && Date.now() - this.lastRecoveryAt > 3000)
-            this.recoveryStep = 0;
-          this.quiet = deck.measure(this.sound.normalize, this.sound.skip)
-            ? this.quiet + 1
-            : 0;
-          const speed = this.sound.skip && this.quiet >= 2 ? 4 : this.speed;
-          if (a.playbackRate !== speed) a.playbackRate = speed;
-        }
+        if (!this.canAdvance() || a.currentTime <= this.lastPosition + .001) return;
+        this.checkProgress();
+        this.advancing(deck);
+        if (this.recoveryStep && Date.now() - this.lastRecoveryAt > 3000)
+          this.recoveryStep = 0;
+        this.quiet = deck.measure(this.sound.normalize, this.sound.skip)
+          ? this.quiet + 1
+          : 0;
+        const speed = this.sound.skip && this.quiet >= 2 ? 4 : this.speed;
+        if (a.playbackRate !== speed) a.playbackRate = speed;
         this.lastPosition = a.currentTime;
         onProgress(a.currentTime, a.duration);
       };
@@ -481,6 +541,8 @@ export class AudioEngine {
       };
       a.onseeking = () => {
         if (!current() || !this.wanted) return;
+        clearTimeout(this.progressCheck);
+        this.progressCheck = undefined;
         this.waiting(true);
         clearTimeout(this.seekWatchdog);
         // Fast seek-stall rescue: if an HTTP Range seek hangs >2.5s without firing
@@ -495,10 +557,11 @@ export class AudioEngine {
         this.blobRecovery?.abort();
         clearTimeout(this.seekWatchdog);
         this.seekWatchdog = undefined;
-        if (this.wanted && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(false);
+        if (this.wanted) this.lastPosition = a.currentTime;
         // Chromium/WebView can leave the element paused or context suspended after seek.
         if (this.wanted) {
           this.resumeContext();
+          this.checkProgress();
           if (a.paused && !a.ended && !a.error) {
             const token = this.generation;
             void a.play().catch(() => {
@@ -510,8 +573,6 @@ export class AudioEngine {
       a.oncanplay = () => {
         if (!current()) return;
         deck.applyPendingSeek();
-        if (this.wanted && !a.seeking && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)
-          this.waiting(false);
         if (this.wanted && a.paused && !a.ended && !a.error) {
           const token = this.generation;
           void a.play().catch(() => {
@@ -527,12 +588,20 @@ export class AudioEngine {
           this.waiting(true);
       };
       a.onplaying = () => {
-        if (!current()) return;
+        if (!current() || !this.wanted || a.paused) return;
         clearTimeout(this.seekWatchdog);
         this.seekWatchdog = undefined;
         this.cancelRetry();
         this.resumeContext();
-        this.waiting(false);
+        // A WebView can emit playing with a frozen clock on wake. Check
+        // promptly instead of waiting for the next coarse timeupdate.
+        const before = a.currentTime;
+        const source = a.src;
+        const epoch = this.progressEpoch;
+        window.setTimeout(() => {
+          if (epoch === this.progressEpoch && current() && this.canAdvance() &&
+              source === a.src && a.currentTime > before + .001) this.advancing(deck);
+        }, 60);
         this.checkProgress();
       };
       a.onpause = () => {
@@ -547,6 +616,16 @@ export class AudioEngine {
       };
     }
   }
+  private advancing(deck: Deck) {
+    this.progressCount++;
+    this.advancedAt = performance.now();
+    if (deck.startedAt && !deck.cached && !this.privateMode) {
+      if (this.starts.size >= 128) this.starts.delete(this.starts.keys().next().value!);
+      this.starts.set(deck.mediaId, performance.now() - deck.startedAt);
+    }
+    deck.startedAt = 0;
+    if (this.watchdog !== undefined) this.waiting(false);
+  }
   // Some WebViews freeze the playback clock without raising an error, even
   // after play() resolves. Check only a started track and never fight a pause.
   private checkProgress(resuming = false) {
@@ -559,7 +638,7 @@ export class AudioEngine {
       this.progressCheck = undefined;
       if (!this.wanted || this.active !== deck || audio.src !== source ||
           audio.ended || audio.seeking || audio.error || deck.pending) return;
-      if (Math.abs(audio.currentTime - before) < .03 &&
+      if ((audio.currentTime - before < .03 || !this.canAdvance()) &&
           (resuming || !audio.paused || audio.readyState < 2)) {
         this.resumeContext();
         // A background play() can stay pending even with a full buffer.
@@ -579,7 +658,10 @@ export class AudioEngine {
         }
         this.waiting(true);
         if (deck.readyBlob && !deck.cached) this.recover();
-      } else if (!audio.paused) this.checkProgress();
+      } else if (!audio.paused) {
+        if (audio.currentTime > before) this.advancing(deck);
+        this.checkProgress();
+      }
     }, 2200);
   }
   private cancelRetry() {
@@ -589,6 +671,10 @@ export class AudioEngine {
     this.offlineWait = undefined;
   }
   private waiting(value: boolean, timeoutMs?: number) {
+    if (value || !this.wanted) {
+      this.progressEpoch++;
+      this.advancedAt = -Infinity;
+    }
     // Repeated waiting events and container retries share one deadline.
     // Otherwise a server that never sends audio can reset the timer forever.
     if (!value) {
@@ -629,7 +715,7 @@ export class AudioEngine {
       try {
         const format = deck.format === "auto" ? automatic() : deck.format;
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(16000)]);
-        const { file } = await fetchAudio(deck.videoId ?? deck.id, format, signal, true, deck.hint(), true);
+        const { file } = await fetchAudio(this.owner, deck.mediaId, format, signal, true, deck.hint(), true);
         if (ctrl.signal.aborted || token !== this.generation || !this.wanted) return;
         deck.readyBlob = file;
         deck.swapToReadyBlob(this.lastPosition);
@@ -654,9 +740,21 @@ export class AudioEngine {
     this.generation++;
     this.endFade();
     const id = deck.id;
-    const isSynthetic = /^(?:sv|au|dz|lc|ar)_/.test(id);
     const inSong = this.lastPosition > .3;
-    const maxSteps = !isSynthetic || inSong ? 3 : 1;
+    if (!inSong && !this.privateMode && navigator.onLine) {
+      if (this.starts.size >= 128) this.starts.delete(this.starts.keys().next().value!);
+      this.starts.set(deck.mediaId, Infinity);
+    }
+    if (!inSong && navigator.onLine && this.sound.quality !== "flac" && deck.tryAnotherSource()) {
+      this.waiting(true);
+      const token = this.generation;
+      void deck.audio.play().catch(() => {
+        if (this.generation === token && this.wanted && deck.audio.error) this.recover();
+      });
+      return;
+    }
+    const isSynthetic = /^(?:sv|au|dz|lc|ar)_/.test(deck.mediaId);
+    const maxSteps = deck.track?.requestedVideo ? 1 : !isSynthetic || inSong ? 3 : 1;
     // A network transition can fail every immediate retry. Keep the play
     // intent and seek position for one bounded offline window.
     if (inSong && !navigator.onLine && !deck.readyBlob && !id.startsWith("file:") &&
@@ -764,12 +862,19 @@ export class AudioEngine {
       if (token === this.generation && deck.audio.error) this.recover();
     });
   }
+  volume(value: number) {
+    this.active.audio.volume = value;
+    if (this.fading) this.spare.audio.volume = value;
+  }
   private endFade() {
     if (!this.fading) return;
     this.fading = false;
     this.spare.reset();
-    this.active.fade.gain.cancelScheduledValues(0);
-    this.active.fade.gain.value = 1;
+    const gain = this.active.fade.gain;
+    const now = this.context.currentTime;
+    if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now);
+    else gain.cancelScheduledValues(now);
+    gain.linearRampToValueAtTime(1, now + 0.01);
   }
   settings(sound: Sound) {
     if (!this.routed && (!nativeSession() || sound.eq.some(Boolean) || sound.preamp ||
@@ -780,7 +885,12 @@ export class AudioEngine {
       this.routed = true;
       if (this.wanted) this.resumeContext();
     }
-    const boost = sound.headroom ? Math.max(0, ...sound.eq) : 0;
+    // Leave room for positive preamp, overlapping decks and the delayed wet signal.
+    const boost = sound.headroom
+      ? Math.max(0, sound.preamp) + Math.max(0, ...sound.eq) +
+        (sound.echo ? 20 * Math.log10(1.25) : 0) +
+        (sound.crossfade && sound.equalPower ? 10 * Math.log10(2) : 0)
+      : 0;
     this.preamp.gain.setTargetAtTime(
       10 ** ((sound.preamp - boost) / 20),
       this.context.currentTime,
@@ -916,9 +1026,9 @@ export class AudioEngine {
           remaining > Math.max(5, this.sound.crossfade + 7)) return;
       const owner = this.owner;
       const controller = this.lookahead = new AbortController();
-      const queueAhead = [later, third].filter((t): t is Track => !!t && !isLocal(t));
+      const queueAhead = [later, third].filter((t): t is Track => !!t && !isLocal(t) && !t.requestedVideo);
       this.preparing = spare
-        .load(next, owner, quality, true, this.cache)
+        .load(next, owner, quality, true, this.cache, false, false, this.starts)
         .then(() => {
           if (controller.signal.aborted || !queueAhead.length || !this.cache ||
               quality === "saver" || quality === "flac" ||
@@ -929,7 +1039,7 @@ export class AudioEngine {
               if (signal.aborted || this.audio.paused || this.audio.readyState < 3) return;
               try {
                 if (await cachedAudio(owner, song.id, quality, false) || signal.aborted) continue;
-                const { file, rate } = await fetchAudio(song.id, quality, signal, true, {
+                const { file, rate } = await fetchAudio(owner, song.id, quality, signal, true, {
                   title: song.title,
                   artist: song.artist,
                   duration: song.duration,
@@ -972,6 +1082,7 @@ export class AudioEngine {
     if (!state.playing && this.wanted) this.pausedAt = Date.now();
     if (state.playing) this.pausedAt = 0;
     this.wanted = state.playing;
+    if (this.owner !== owner) this.starts.clear();
     this.owner = owner;
     if (state.playing) this.resumeContext();
     if (!state.playing || change.position !== undefined || change.track || force) {
@@ -988,7 +1099,8 @@ export class AudioEngine {
     const staleStream = idle && id === this.active.id && !this.active.cached &&
       !this.active.readyBlob && !isLocal(state.track) && navigator.onLine &&
       this.active.bufferedSeconds() < 1;
-    const changed = force || staleStream || id !== this.active.id || !this.audio.hasAttribute("src");
+    const pinChanged = !!state.track.requestedVideo !== !!this.active.track?.requestedVideo;
+    const changed = force || pinChanged || staleStream || id !== this.active.id || !this.audio.hasAttribute("src");
     if (
       changed ||
       !state.playing ||
@@ -1005,14 +1117,38 @@ export class AudioEngine {
       clearTimeout(this.watchdog);
       this.watchdog = undefined;
       this.waiting(state.playing);
+      const matchesSpare = !!state.track.requestedVideo === !!this.spare.track?.requestedVideo &&
+        (id === this.spare.id || sourcesOf(state.track).some(t => t.id === this.spare.id));
+      if (!force && matchesSpare && this.spare.pending && this.preparing) {
+        // Promote the existing read. A slow preload must not start a second
+        // request for byte zero. Pause and a later selection still supersede it.
+        this.active.reset();
+        if (!state.playing) {
+          this.spare.reset();
+          return;
+        }
+        let timeout: number | undefined;
+        await Promise.race([this.preparing, new Promise<void>(resolve => {
+          timeout = window.setTimeout(resolve, 6000);
+        })]);
+        clearTimeout(timeout);
+        if (task !== this.generation) return;
+        if (this.spare.pending) {
+          this.stop();
+          throw new Error("Timed out preparing this song.");
+        }
+      }
       if (
         !force &&
-        id === this.spare.id &&
+        matchesSpare &&
         !this.spare.pending &&
         this.spare.audio.hasAttribute("src") &&
         !this.spare.audio.error
       ) {
         [this.active, this.spare] = [this.spare, this.active];
+        this.active.id = id;
+        this.active.track = state.track;
+        this.active.startedAt = 0;
         if (this.transition) {
           this.fading = true;
           this.spare.ramp(1, 0, this.transition, this.sound.equalPower);
@@ -1030,13 +1166,13 @@ export class AudioEngine {
           // A restored queue has no live resource. On a cache miss resolve
           // from saved metadata, without a possibly expired provider URL.
           staleStream || (resuming && !change.track && !force),
+          this.starts,
         );
         if (task !== this.generation) return;
       }
     }
     const audio = this.audio;
-    if (this.fading) this.spare.audio.volume = state.volume / 100;
-    audio.volume = state.volume / 100;
+    this.volume(state.volume / 100);
     this.speed = audio.playbackRate = state.speed;
     if (change.position !== undefined || changed) {
       if (!changed) {
@@ -1062,9 +1198,15 @@ export class AudioEngine {
       this.recoveryStep = 0;
       return this.recover();
     }
-    if (!changed && resuming && (idle || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA))
-      this.active.swapToReadyBlob(state.position);
-    if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(true);
+    if (!changed && resuming) {
+      // pause() can stop between timeupdate events. That last fraction of a
+      // second belongs to the old play, not evidence of a successful resume.
+      if (!audio.seeking && this.active.pendingSeek === undefined && audio.readyState >= 1)
+        this.lastPosition = audio.currentTime;
+      if (idle || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+        this.active.swapToReadyBlob(this.lastPosition);
+    }
+    if (resuming || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.waiting(true);
     if (!changed && resuming) this.checkProgress(true);
     try {
       await audio.play();

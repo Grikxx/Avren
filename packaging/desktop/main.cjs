@@ -41,7 +41,7 @@ const types = {
 const policy =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: " +
   art.map((name) => "https://" + name).join(" ") +
-  "; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src 'none'";
+  "; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; worker-src " + local + "/_next/static/";
 app.whenReady().then(async () => {
   const player = session.defaultSession;
   await player.clearStorageData({
@@ -109,6 +109,8 @@ app.whenReady().then(async () => {
           return new Response(null, { status: 503 });
         }
       }
+      if (/^\/api\/(?:artist|playlist|related|discover|search|recommend|brain|lyrics|views|segments|deezer|saavn|meta|match|audio|quality)(?:\/|$)/i.test(url.pathname))
+        return new Response(null, { status: 403 });
       if (url.pathname.startsWith("/api/")) {
         if (
           !["GET", "HEAD", "POST"].includes(request.method) ||

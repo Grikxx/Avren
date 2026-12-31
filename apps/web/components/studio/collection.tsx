@@ -19,9 +19,12 @@ import {
 import {isAlbum, isPlaylist, collectionKind, releaseLabel, trackCount, type PlayOrigin, type ReleaseKind, type Playlist, type Track, lengthLabel } from "@/lib/catalog";
 import { listeningHistory, buildRecentGroups, type RecentItem } from "@/lib/history-groups";
 import { api, message } from "@/lib/api";
-import { getArtistNameHint, getEntityRawId, rememberArtistNameHint } from "@/lib/search-client";
-import { deviceAlbumPage, deviceArtistPage, devicePlaylistPage, hasLocalMetaBridge } from "@/lib/device-meta";
-import { deviceImporter } from "@/lib/device-import";
+import { getArtistNameHint, getEntityRawId, rememberEntityRawId, rememberArtistNameHint } from "@/lib/search-client";
+import type { ArtistPage } from "@/lib/artist-directory";
+import { AllMusic } from "./all-music";
+import { groupSongs, splitVersions } from "@/lib/recordings";
+import { trackCoverUrl } from "@/lib/cover";
+import { hasLocalMetaBridge } from "@/lib/device-meta";
 import { useStudio } from "@/lib/studio";
 import { uniqueTracks } from "@/lib/playback";
 import { playlistCSV } from "@/lib/playlist-data";
@@ -63,7 +66,7 @@ export function Collection({ view }: { view?: string }) {
         entry={{ id: page, name: "Liked Songs", tracks: library.likes }}
       />
     );
-  if (/^(artist|album|ep|single|podcast|playlist)-/.test(page)) return <Release />;
+  if (/^(artist|album|ep|single|podcast|playlist)-/.test(page)) return <Release key={page}/>;
   if(page==="artists") return <Artists/>;
   const albums = page === "albums";
   const section = albums ? "album" : page === "eps" ? "ep" : page === "podcasts" ? "podcast" : null;
@@ -205,15 +208,7 @@ export function Collection({ view }: { view?: string }) {
   );
 }
 
-type Artist = {
-  name: string;
-  coverUrl?: string;
-  description?: string;
-  tracks: Track[];
-  albums: { title: string; id: string; coverUrl: string; year?: string; kind?: ReleaseKind }[];
-  relatedArtists?: { id: string; name: string; coverUrl: string; source?: string }[];
-  degraded?: boolean;
-};
+type Artist = ArtistPage;
 function Releases({ releases }: {releases: Artist["albums"]}) {
   const {navigate}=useStudio();
   const [filter, setFilter] = useState<ReleaseKind | "all">("all");
@@ -229,8 +224,8 @@ function Releases({ releases }: {releases: Artist["albums"]}) {
       {kinds.map(k=><button key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{releaseLabel[k]}s</button>)}
     </div>}
     <div className="release-grid">
-      {visible.map(t => <button key={t.id} title={t.title} onClick={()=>{rememberArtistNameHint(t.id, t.title); navigate((t.kind??"album")+"-"+t.id);}}>
-        <span className="release-art"><CoverImage url={t.coverUrl} size={512}/><i><ChevronRight/></i></span>
+      {visible.map(t => <button key={t.id} title={t.title} onClick={()=>{if (t.providerId) rememberEntityRawId(t.id,t.providerId); rememberArtistNameHint(t.id, t.title); navigate((t.kind??"album")+"-"+t.id);}}>
+        <span className="release-art"><CoverImage entity={"release:" + t.id} url={t.coverUrl} size={512}/><i><ChevronRight/></i></span>
         <b dir="auto">{t.title}</b>
         <small>{t.year && t.year+" · "}{releaseLabel[t.kind ?? "album"]}</small>
       </button>)}
@@ -238,112 +233,102 @@ function Releases({ releases }: {releases: Artist["albums"]}) {
   </section>
 }
 function Release() {
-  const { page, music, navigate, library, update, notify, revision } = useStudio();
+  const { page, music, navigate, library, update, notify, revision, directory, viewArtist, incognito } = useStudio();
   const [artist, setArtist] = useState<Artist>();
   const [album, setAlbum] = useState<Playlist>();
   const [error, fail] = useState("");
-  const source = page.slice(page.indexOf("-") + 1);
+  const allMusic = page.startsWith("artist-all-");
+  const source = page.slice(allMusic ? "artist-all-".length : page.indexOf("-") + 1);
+  const followed = library.artistProfiles?.find(a => a.id && directory.resolve(a.id) === directory.resolve(source));
+  const savedAlbum = library.playlists.find(p => p.source === source);
   useEffect(() => {
-    setArtist(undefined);
+    const savedArtist = page.startsWith("artist-") ? directory.get(source) : undefined;
+    setArtist(savedArtist);
+    if (savedArtist && (directory.fresh(source) || !navigator.onLine)) return;
     setAlbum(undefined);
     fail("");
     const request = new AbortController();
     const isArtist = page.startsWith("artist-");
     const isPlaylistPage = page.startsWith("playlist-");
     const pageKind = page.startsWith("ep-") ? "ep" : page.startsWith("single-") ? "single" : page.startsWith("podcast-") ? "podcast" : isPlaylistPage ? "playlist" : "album";
-    const nameHint =
-      getArtistNameHint(source) ??
-      (isArtist ? library.artistProfiles?.find((a) => a.id === source)?.name : undefined);
-    const rawId = getEntityRawId(source);
+    const detail = !isArtist ? directory.release(source) : undefined;
+    const nameHint = detail?.title ?? getArtistNameHint(source) ?? followed?.name;
+    const rawId = detail?.providerId ?? getEntityRawId(source);
+    if (!navigator.onLine && isArtist && nameHint) {
+      const songs = [...library.likes, ...library.history, ...library.playlists.flatMap(p => p.tracks)]
+        .filter(t => directory.credited(source, nameHint, t));
+      const albums = library.playlists.flatMap(p =>
+        p.kind && p.source && p.tracks.some(t => directory.credited(source, nameHint, t))
+          ? [{ id: p.source, title: p.name, kind: p.kind, coverUrl: p.cover || p.tracks[0]?.coverUrl || "" }] : []);
+      setArtist({ name: nameHint, coverUrl: followed?.coverUrl, tracks: groupSongs(songs), albums, partial: true });
+      return;
+    }
+    const cached = !isArtist && !isPlaylistPage ? directory.getRelease(source) : undefined;
+    if (cached && detail) {
+      setAlbum({ id: source, source, name: detail.title, kind: detail.kind, tracks: cached });
+      return;
+    }
+    if (!navigator.onLine) {
+      if (savedAlbum) setAlbum(savedAlbum);
+      else fail("Connect to load this catalog.");
+      return;
+    }
     const pending = isArtist
       ? (async () => {
-          if (hasLocalMetaBridge()) {
-            const local = await deviceArtistPage(source, nameHint, rawId, request.signal).catch(() => undefined);
-            if (local) {
-              local.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
-              local.albums?.forEach((a) => rememberArtistNameHint(a.id, a.title));
-              setArtist(local);
-              if (local.albums.length) return;
-              // Playback singers often have only composer-led soundtracks in JioSaavn topAlbums.
-              const remote = await api<Artist>(
-                "artist",
-                { id: source, ...(nameHint ? { name: nameHint } : {}), ...(rawId ? { providerId: rawId } : {}) },
-                request.signal,
-              ).catch(() => undefined);
-              if (remote && !request.signal.aborted && remote.albums.length) {
-                remote.albums.forEach((a) => rememberArtistNameHint(a.id, a.title));
-                remote.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
-                setArtist((prev) => prev ? {
-                  ...prev,
-                  albums: remote.albums,
-                  relatedArtists: prev.relatedArtists?.length ? prev.relatedArtists : remote.relatedArtists,
-                } : remote);
-              }
-              return;
-            }
-          }
-          const data = await api<Artist>(
-            "artist",
-            { id: source, ...(nameHint ? { name: nameHint } : {}), ...(rawId ? { providerId: rawId } : {}) },
-            request.signal,
+          const publish = (page: Artist) => {
+            if (request.signal.aborted) return;
+            if (rawId) directory.providerAlias(source, rawId);
+            const result = directory.remember(source, page);
+            rememberArtistNameHint(source, result.name);
+            result.relatedArtists?.forEach(r => {
+              rememberArtistNameHint(r.id, r.name);
+              if (r.providerId) rememberEntityRawId(r.id, r.providerId);
+            });
+            result.albums.forEach(a => {
+              rememberArtistNameHint(a.id, a.title);
+              if (a.providerId) rememberEntityRawId(a.id, a.providerId);
+            });
+            setArtist(result);
+          };
+          const profile = await api<Artist>(
+            "artist", { id: source, name: nameHint, providerId: rawId }, request.signal,
           );
-          data.relatedArtists?.forEach((r) => rememberArtistNameHint(r.id, r.name));
-          data.albums?.forEach((a) => rememberArtistNameHint(a.id, a.title));
-          setArtist(data);
+          if (request.signal.aborted) return;
+          publish(profile);
+          const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+          if (hasLocalMetaBridge() && navigator.onLine && !saveData && !incognito) {
+            const { enrichProfile } = await import("@/lib/device-music");
+            if (!request.signal.aborted) await enrichProfile(source, profile, request.signal, publish);
+          }
         })()
       : (async () => {
-          if (hasLocalMetaBridge()) {
-            if (source.startsWith("sv_")) {
-              const local = isPlaylistPage
-                ? await devicePlaylistPage(source, nameHint, rawId, request.signal).catch(() => undefined)
-                : await deviceAlbumPage(source, nameHint, rawId, request.signal).catch(() => undefined);
-              if (local) {
-                setAlbum(local);
-                return;
-              }
-            } else {
-              // Read MPRE/PL/OLAK/Spotify releases directly on-device ($0 Render bandwidth, avoids datacenter blocks).
-              const direct = await deviceImporter(request.signal).read(source).catch(() => undefined);
-              const tracks = direct?.credits.flatMap((c) => (c.song ? [c.song] : [])) ?? [];
-              if (direct && tracks.length) {
-                setAlbum({
-                  id: source,
-                  name: direct.name,
-                  source,
-                  ...(direct.kind ? { kind: direct.kind } : {}),
-                  tracks,
-                });
-                return;
-              }
-              if (!isPlaylistPage && source.startsWith("MPRE") && nameHint) {
-                const local = await deviceAlbumPage(source, nameHint, undefined, request.signal).catch(() => undefined);
-                if (local) {
-                  setAlbum(local);
-                  return;
-                }
-              }
-            }
-          }
           const data = await api<Playlist>(
             "playlist",
             {
               source,
               ...(nameHint ? { name: nameHint } : {}),
               ...(rawId ? { providerId: rawId } : {}),
-              ...(source.startsWith("sv_") || source.startsWith("MPRE") ? { kind: pageKind } : {}),
+              ...(/^(sv_|dz_|MPRE)/.test(source) ? { kind: pageKind } : {}),
             },
             request.signal,
           );
+          if (request.signal.aborted) return;
+          if (!isPlaylistPage && detail) directory.saveRelease(source, data.tracks);
           setAlbum(data);
         })();
     pending.catch((e) => {
       if (!request.signal.aborted) fail(message(e));
     });
     return () => request.abort();
-  }, [source, page, library.artistProfiles, revision]);
+  }, [source, page, library, followed, savedAlbum, revision, directory, incognito]);
+  const { main: list, versions } = useMemo(() => {
+    if (artist) return splitVersions(artist.tracks, "");
+    const rows = album?.tracks ?? [];
+    return /^(album|ep|single)-/.test(page) ? splitVersions(groupSongs(rows), "") : { main: rows, versions: [] };
+  }, [artist, album, page]);
   const release = artist || album;
   if (!release) return <p role="status">{error || "Loading music…"}</p>;
-  const list = release.tracks;
+  if (artist && allMusic) return <AllMusic artist={artist} id={directory.resolve(source)}/>;
   const isPlaylistPage = page.startsWith("playlist-");
   const kind: ReleaseKind = page.startsWith("ep-") ? "ep" : page.startsWith("podcast-") ? "podcast" : page.startsWith("single-") ? "single" : album?.kind ?? "album";
   const type = isPlaylistPage ? "Playlist" : releaseLabel[kind];
@@ -354,7 +339,7 @@ function Release() {
         id: saved ? saved.id : page,
         name: saved ? saved.name : release.name,
         kind: saved ? collectionKind(saved) : isPlaylistPage ? "playlist" : kind,
-        coverUrl: list[0]?.coverUrl,
+        coverUrl: album?.cover || (list[0] && trackCoverUrl(list[0])),
         source,
       }
     : undefined;
@@ -365,7 +350,7 @@ function Release() {
       await update({
         ...library,
         playlists: [
-          { name: release!.name, source, id, tracks: list, ...(isPlaylistPage ? {} : { kind }) },
+          { name: release!.name, source, id, tracks: album?.tracks ?? list, ...(isPlaylistPage ? {} : { kind }) },
           ...library.playlists,
         ],
       })
@@ -377,7 +362,8 @@ function Release() {
   return (
     <>
       <div className={"collection-head"+(artist?" artist-head":"")}>
-        {(artist?.coverUrl || list[0]) && <CoverImage url={artist?.coverUrl || list[0]!.coverUrl} size={1080}/>}
+        <CoverImage entity={artist ? "artist:" + directory.resolve(source) : "release:" + source}
+          url={artist ? artist.coverUrl || followed?.coverUrl : album?.cover || directory.release(source)?.coverUrl || list[0]?.coverUrl} size={1080}/>
         <div>
           <small>{artist ? "Artist" : list[0] && <>{type} · {kind==="podcast" ? list[0].artist : <ArtistLinks track={list[0]} />}</>}</small>
           <h1>{release.name}</h1>
@@ -390,9 +376,12 @@ function Release() {
                 <Play /> Play all
               </button>
             )}
+            {artist && <button className="secondary" onClick={() => navigate("artist-all-" + directory.resolve(source))}>
+              <ListMusic/> All music
+            </button>}
             {artist && <StationButton artist={{name:artist.name,id:/^UC[\w-]{22}$/.test(source)?source:undefined}} songs={list}/>}
             {artist ? (
-              <FollowButton profile={{name:artist.name,id:/^UC[\w-]{22}$/.test(source)?source:undefined,coverUrl:artist.coverUrl || list[0]?.coverUrl}}/>
+              <FollowButton profile={{name:artist.name,id:directory.resolve(source),coverUrl:artist.coverUrl}}/>
             ) : saved ? (
               <button className="secondary" onClick={() => navigate(saved.id)}>
                 View saved {noun}
@@ -408,7 +397,7 @@ function Release() {
                 kind: artist ? "artist" : kind,
                 title: release.name,
                 tracks: list,
-                source,
+                source: artist ? directory.resolve(source) : source,
               }}
             />
             {!!list.length && (
@@ -425,14 +414,15 @@ function Release() {
           <p>{artist.description}</p>
         </details>
       )}
-      {artist && (
-        <div className="section-title">
-          <h2>Songs</h2>
-        </div>
-      )}
+
       {!artist && kind==="podcast" && <div className="section-title"><h2>Episodes</h2><span>{list.length}</span></div>}
-      <SongList list={list} origin={origin} />
       {!!artist?.albums.length && <Releases releases={artist.albums}/>}
+      {artist && !!list.length && <div className="section-title"><h2>Songs</h2><span>{list.length}</span></div>}
+      <SongList list={list} origin={origin} />
+      {!!versions.length && <details className="song-versions">
+        <summary>Other versions ({versions.length})</summary>
+        <SongList list={versions}/>
+      </details>}
       {!!artist?.relatedArtists?.length && (
         <section className="discography">
           <div className="section-title"><h2>Fans also like</h2><span>{artist.relatedArtists.length}</span></div>
@@ -441,9 +431,9 @@ function Release() {
               <button
                 key={rel.id}
                 className="h-card artist"
-                onClick={() => { rememberArtistNameHint(rel.id, rel.name); navigate("artist-" + rel.id); }}
+                onClick={() => viewArtist(rel.name, rel.id)}
               >
-                <span className="h-art"><CoverImage url={rel.coverUrl} size={512}/></span>
+                <span className="h-art"><CoverImage entity={"artist:" + directory.resolve(rel.id)} url={rel.coverUrl} size={512}/></span>
                 <b dir="auto">{rel.name}</b>
                 <small>Artist</small>
               </button>

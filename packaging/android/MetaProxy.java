@@ -29,13 +29,17 @@ final class MetaProxy {
       target = "https://api.audius.co/v1/tracks/search?" + q;
     } else if (path.matches("/__avren/meta/track/[a-zA-Z0-9]{22}")) {
       target = "https://open.spotify.com/embed/track/" + path.substring(path.lastIndexOf('/') + 1);
-    } else if (path.matches("/__avren/meta/youtube/(browse|search)")) {
+    } else if (path.matches("/__avren/meta/youtube/info/[a-zA-Z0-9_-]{11}")) {
+      target = "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D" + path.substring(path.lastIndexOf('/') + 1);
+    } else if (path.matches("/__avren/meta/segments/[a-zA-Z0-9_-]{11}")) {
+      target = "https://sponsor.ajay.app/api/skipSegments?videoID=" + path.substring(path.lastIndexOf('/') + 1) + "&categories=%5B%22music_offtopic%22%5D";
+    } else if (path.matches("/__avren/meta/youtube/(browse|search|next)")) {
       body = Uri.parse("https://localhost/?" + q).getQueryParameter("body");
       if (body == null || body.length() > 16000) return json(400, "Bad Request", "{}");
       target = "https://www.youtube.com/youtubei/v1/" + path.substring(path.lastIndexOf('/') + 1) + "?prettyPrint=false";
     } else if (path.startsWith("/__avren/meta/deezer/")) {
       String sub = path.substring("/__avren/meta/deezer/".length());
-      if (sub.matches("(?:search|search/artist|search/album|artist/[0-9]+(?:/top|/albums|/related)?)")) {
+      if (sub.matches("(?:search|search/artist|search/album|album/[0-9]+(?:/tracks)?|artist/[0-9]+(?:/top|/albums|/related)?)")) {
         target = "https://api.deezer.com/" + sub + (q.isEmpty() ? "" : "?" + q);
       }
     }

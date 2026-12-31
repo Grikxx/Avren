@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ArtistCredit, Library, Listen, PlayOrigin, Track } from "./catalog";
-import { buildMix, extendStation, recording, stationCandidates, type MixRequest } from "./mixes";
+import { buildMix, nearby, extendStation, stationCandidates, type MixRequest } from "./mixes";
 import { readRecord, writeRecord } from "./storage";
 import { trackCoverUrl } from "./cover";
 import {
@@ -26,7 +26,8 @@ import {
   defaults,
   type Sound,
 } from "./local-audio";
-import { automatic, type AudioInfo } from "./audio-cache";
+import { automatic, copies, type AudioInfo } from "./audio-cache";
+import { directVideo, groupSongs, sourcesOf, reattachSources, withoutExcluded } from "./recordings";
 import { portableTrack } from "./library-sync";
 import { api, ApiError, message, playbackCommand, transientError, type Device, type Jam } from "./api";
 import { liveEvents } from "./live-events";
@@ -141,11 +142,17 @@ type Options = {
   receive: (event: string, data: unknown) => void;
 };
 
-const QUARANTINE_KEY = "avren-fail-quarantine";
-const QUARANTINE_MS = 24 * 60 * 60_000;
-export function readQuarantine(): Record<string, number> {
+function mutedArtists(owner: string) {
   try {
-    const raw = JSON.parse(localStorage.getItem(QUARANTINE_KEY) || "{}") as Record<string, number>;
+    const names: string[] = JSON.parse(localStorage.getItem("avren-muted-artists-" + owner) ?? "[]");
+    return new Set(names.map(name => name.trim().toLowerCase()));
+  } catch { return new Set<string>(); }
+}
+
+const QUARANTINE_MS = 2 * 60_000;
+export function readQuarantine(owner: string): Record<string, number> {
+  try {
+    const raw = JSON.parse(localStorage.getItem("avren-fail-quarantine-" + owner) || "{}") as Record<string, number>;
     const now = Date.now();
     const out: Record<string, number> = {};
     for (const [k, v] of Object.entries(raw)) {
@@ -156,13 +163,17 @@ export function readQuarantine(): Record<string, number> {
     return {};
   }
 }
-function quarantineTrack(id: string) {
+function quarantineTrack(owner: string, id: string, clear = false) {
   if (!id || id.startsWith("file:")) return;
   try {
-    const map = readQuarantine();
-    map[id] = Date.now() + QUARANTINE_MS;
+    const map = readQuarantine(owner);
+    if (clear) {
+      if (!map[id]) return;
+      delete map[id];
+    } else map[id] = Date.now() + QUARANTINE_MS;
     const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 100);
-    localStorage.setItem(QUARANTINE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem("avren-fail-quarantine-" + owner, JSON.stringify(Object.fromEntries(entries)));
+    window.dispatchEvent(new Event("avren-quarantine"));
   } catch { /* ignore */ }
 }
 
@@ -225,6 +236,7 @@ export function usePlayer({
   const remote = !!live.active && device !== live.active;
   const lastReport = useRef(0);
   const lastSession = useRef(0);
+  const transportId = useRef(0);
   const sending = useRef(Promise.resolve());
   const guestCommands = useRef(Promise.resolve());
   const [problem, setProblem] = useState("");
@@ -297,7 +309,7 @@ export function usePlayer({
         !navigator.onLine
       )
         return;
-      const id = track.id;
+      const id = sourcesOf(track)[0]!.id;
       warmTimer.current = setTimeout(() => {
         const now = Date.now();
         for (const [song, time] of warmed.current)
@@ -314,6 +326,7 @@ export function usePlayer({
           return;
         }
         const params = new URLSearchParams({ warm: "1" });
+        if (track.requestedVideo) params.set("skipSource", directVideo);
         if (track.title) params.set("title", track.title.slice(0, 200));
         if (track.artist) params.set("artist", track.artist.slice(0, 120));
         if (track.duration > 0) params.set("duration", String(Math.round(track.duration)));
@@ -332,7 +345,7 @@ export function usePlayer({
   const upcoming = useRef<ReturnType<typeof upcomingTracks>>({});
   useEffect(() => {
     const id = track.id;
-    if (!ready || !id || /^(sv|au|dz|ar|lc)_/.test(id) || isLocal(track) || !sound.skipScript || remote || !navigator.onLine) {
+    if (incognito || !ready || !id || /^(sv|au|dz|ar|lc)_/.test(id) || isLocal(track) || !sound.skipScript || remote || !navigator.onLine) {
       segmentsRef.current = { id: "", items: [], skipped: new Set() };
       return;
     }
@@ -359,7 +372,7 @@ export function usePlayer({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [track, ready, sound.skipScript, remote]);
+  }, [track, ready, sound.skipScript, remote, incognito]);
   useEffect(() => {
     const s = current.current;
     upcoming.current = !remote && sound.preload ? upcomingTracks(s) : {};
@@ -575,6 +588,7 @@ export function usePlayer({
     setBuffering(busy);
     const state = current.current;
     if (state.track.id && state.playing && !!state.buffering !== busy) {
+      if (!busy && !incognito) quarantineTrack(fileOwner, state.track.id, true);
       commit({ ...state, buffering: busy });
       const host = hostClock.current;
       if (!busy && guest() && host && host.state.track.id === state.track.id) {
@@ -641,7 +655,7 @@ export function usePlayer({
       current.current = next;
       render(next);
       save(next, false);
-      if (engine.current) engine.current.audio.volume = value / 100;
+      engine.current?.volume(value / 100);
       if (
         !isLocal(next.track) &&
         !isRemote() &&
@@ -669,7 +683,7 @@ export function usePlayer({
     }
     next.buffering =
       next.playing &&
-      (before.track.id !== next.track.id ||
+      (!before.playing || before.track.id !== next.track.id ||
         !engine.current?.audio.hasAttribute("src") ||
         !!before.buffering);
     if (change.playing || change.track) setProblem("");
@@ -763,6 +777,10 @@ export function usePlayer({
     cancelMix();
     let items = uniqueTracks(list);
     if (!items.some((i) => i.id === t.id)) items = [t, ...items];
+    if (isSuggestion || context) {
+      items = groupSongs(items, {}, [t]);
+      t = items.find(item => item.id === t.id) ?? t;
+    }
     apply({
       origin: queueOrigin(origin ?? (list === state.queue ? state.origin : null)),
       station: context?.mode === "station" ? context.artist : list === state.queue ? state.station : null,
@@ -823,15 +841,22 @@ export function usePlayer({
   function toggle() {
     apply({ playing: !current.current.playing });
   }
-  function step(dir: number, ended = false) {
+  function step(dir: number, ended = false, failed = false) {
     const s = current.current;
     if (!s.track.id) return findMusic();
     // The player that owns the queue also owns its navigation history.
     if (isRemote() || guest())
       return send({ type: "control", change: { step: dir } }, guest() ? "jam" : "control");
     let song = adjacent(s, dir, ended);
+    if (failed) {
+      const order = playOrder(s);
+      const currentIndex = order.findIndex(item => item.id === s.track.id);
+      const unavailable: Record<string, number> = incognito ? {} : readQuarantine(fileOwner);
+      song = s.sleep === -1 ? undefined : [...order.slice(currentIndex + 1), ...order.slice(0, currentIndex)]
+        .find(item => !unavailable[item.id] && item.id !== s.track.id);
+    }
     let nextOrder: string[] | undefined;
-    if (song && dir > 0 && s.shuffle && !s.trail?.future.length && song.id !== s.track.id &&
+    if (!failed && song && dir > 0 && s.shuffle && !s.trail?.future.length && song.id !== s.track.id &&
         s.queue.length > 1 && s.order?.at(-1) === s.track.id) {
       nextOrder = shuffled(s.queue, undefined, recent);
       if (nextOrder[0] === s.track.id)
@@ -847,9 +872,9 @@ export function usePlayer({
       !isLocal(s.track) &&
       !incognito
     ) {
-      if (ended) flushTime("completed");
+      if (!failed && ended) flushTime("completed");
       else if (
-        dir > 0 &&
+        !failed && dir > 0 &&
         s.playing &&
         s.position > 0 &&
         s.position < Math.min(30, s.track.duration * 0.45) &&
@@ -918,31 +943,12 @@ export function usePlayer({
   }
   // Accumulate playback time locally. A seek changes position immediately,
   // but cannot contribute more than the wall time between audio samples.
-  const lastBrainTrack = useRef("");
   function flushTime(feedback?: Listen["feedback"]) {
     const s = current.current;
     const seconds = elapsed.current;
     elapsed.current = 0;
     if (s.counted && !incognito && !isRemote() && !isLocal(s.track) && (seconds || feedback)) {
       remember(s.track, { seconds, feedback });
-      if (feedback && userId && navigator.onLine) {
-        const fromId = lastBrainTrack.current && lastBrainTrack.current !== s.track.id ? lastBrainTrack.current : undefined;
-        const deviceKind = /Android/.test(navigator.userAgent)
-          ? "android"
-          : navigator.userAgent.includes("AvrenLocal/")
-            ? "desktop"
-            : "web";
-        void api("brain/feedback", {
-          artist: s.track.artist,
-          fromId,
-          toId: s.track.id,
-          device: deviceKind,
-          feedback,
-          seconds,
-          duration: s.track.duration,
-        }).catch(() => {});
-        if (feedback === "completed") lastBrainTrack.current = s.track.id;
-      }
     }
   }
   function sample(value: number, duration: number) {
@@ -1008,9 +1014,9 @@ export function usePlayer({
       if (elapsed.current >= 60) flushTime();
     }
     measuredAt.current = now;
-    if (old.playing && now - lastSession.current > 30000 && nativeSession()) {
+    if (old.playing && now - lastSession.current > 1500 && nativeSession()) {
       lastSession.current = now;
-      publishSession(next);
+      publishSession(next, transportId.current, engine.current?.playbackSample);
     }
     commit(
       next,
@@ -1034,12 +1040,12 @@ export function usePlayer({
     const failing = current.current.track;
     const isRecQueue = !!(current.current.suggestions || current.current.station || current.current.mix);
     if (!needsGesture && isRecQueue && !isLocal(failing) && sound.quality !== "flac" && current.current.queue.length > 1) {
-      quarantineTrack(failing.id);
-      if (autoSkipStreak.current < 3) {
+      if (!incognito && navigator.onLine) quarantineTrack(fileOwner, failing.id);
+      if (autoSkipStreak.current < 2) {
         autoSkipStreak.current += 1;
         setProblem("");
         notify(`Skipped unavailable track "${failing.title.slice(0, 32)}"`);
-        callbacks.current.step(1, true);
+        callbacks.current.step(1, true, true);
         return;
       }
     }
@@ -1057,12 +1063,20 @@ export function usePlayer({
     if (!nativeSession()) return;
     const sendState = () => {
       lastSession.current = performance.now();
-      publishSession(ready && !remote ? current.current : null);
+      publishSession(ready && !remote ? current.current : null, transportId.current, engine.current?.playbackSample);
     };
     sendState();
     const control = (event: Event) => {
       if (isRemote() || !ready || !current.current.track.id) return;
-      const { action, position } = (event as CustomEvent).detail;
+      const { action, position, commandId, trackId, progress } = (event as CustomEvent).detail ?? {};
+      if (trackId !== undefined && trackId !== current.current.track.id) return;
+      if (commandId !== undefined) {
+        if (!Number.isSafeInteger(commandId) || commandId < 1) return;
+        if (commandId <= transportId.current) {
+          event.preventDefault();
+          return;
+        }
+      }
       const commands = callbacks.current;
       if (action === "next") commands.step(1);
       else if (action === "previous") commands.step(-1);
@@ -1071,6 +1085,21 @@ export function usePlayer({
         commands.apply({ playing: action === "play" });
       else if (action === "seek" && Number.isFinite(position))
         commands.apply({ position: Math.min(current.current.track.duration, Math.max(0, position)) });
+      else if (action === "timeout" && commandId !== undefined) {
+        // Never stop a newer play or forward an engine failure to a Jam host.
+        if (current.current.playing && engine.current?.playbackSample.progress === progress) {
+          commands.execute({ playing: false });
+          setProblem("Playback stalled. Press play to retry.");
+        }
+      }
+      else return;
+      // Acknowledge delivery to the Android notification service. The
+      // session remains buffering until the engine observes playback.
+      event.preventDefault();
+      if (commandId !== undefined) {
+        transportId.current = commandId;
+        sendState();
+      }
     };
     window.addEventListener("avren-transport", control);
     window.addEventListener("focus", sendState);
@@ -1121,7 +1150,7 @@ export function usePlayer({
   }, [track, remote]);
   useEffect(() => {
     if (!track.id || remote || !navigator.mediaSession) return;
-    navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+    navigator.mediaSession.playbackState = playing && !buffering ? "playing" : "paused";
     const position = current.current.position;
     if (track.duration > 0 && position <= track.duration)
       navigator.mediaSession.setPositionState?.({
@@ -1186,26 +1215,20 @@ export function usePlayer({
         if (controller.signal.aborted || !s.playing || s.queue !== queue ||
             s.track.id !== track.id || !s.station || isRemote() || callbacks.current.guest()) return;
         refillAt.current = Date.now() + 15000;
-        const next = extendStation(station, order, track.id, pool, callbacks.current.library);
+        const allowed = withoutExcluded(groupSongs(pool), [], mutedArtists(fileOwner));
+        const next = extendStation(station, order, track.id, allowed, callbacks.current.library);
         if (next) callbacks.current.commit({
           ...s, queue: next, order: s.shuffle ? next.map(t => t.id) : [],
           trail: playTrail(s, {queue: next}),
         });
       } else if (mix && !isLocal(order[index]!)) {
-        const related = await api<Track[]>("related", { id: order[index]!.id }, signal).catch(() => []);
+        const related = await nearby(order[index]!, signal);
         const s = current.current;
         if (controller.signal.aborted || !s.playing || s.queue !== queue ||
             s.track.id !== track.id || !s.mix || isRemote() || callbacks.current.guest()) return;
         refillAt.current = Date.now() + 15000;
-        const seen = new Set(order.map(t => t.id));
-        const recordings = new Set(order.map(recording));
-        const additions = related.filter(t => {
-          const key = recording(t);
-          if (seen.has(t.id) || recordings.has(key)) return false;
-          seen.add(t.id);
-          recordings.add(key);
-          return true;
-        }).slice(0, 12);
+        const additions = withoutExcluded(groupSongs(related),
+          [...order, ...(callbacks.current.library.hidden ?? [])], mutedArtists(fileOwner)).slice(0, 12);
         if (!additions.length) return;
         const retained = order.slice(Math.max(0, index - 24));
         const next = [...retained, ...additions];
@@ -1216,7 +1239,7 @@ export function usePlayer({
       }
     }, Math.max(0, refillAt.current - Date.now()));
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [state.station, state.mix, playing, remote, listener, state.order, state.shuffle, state.trail, track.id, queue]);
+  }, [state.station, state.mix, playing, remote, listener, state.order, state.shuffle, state.trail, track.id, queue, fileOwner]);
   useEffect(() => {
     if (!ready) return;
     owner.current = fileOwner;
@@ -1256,6 +1279,14 @@ export function usePlayer({
           JSON.stringify({ ...stored, ...progress, queue: stored.queue }),
           local,
         );
+        if (saved && !cancelled && !local.length) {
+          const available = await copies(fileOwner).catch(() => []);
+          const library = callbacks.current.library;
+          reattachSources(saved.queue, [
+            ...available.map(entry => entry.track), ...library.likes, ...library.history,
+            ...library.playlists.flatMap(p => p.tracks),
+          ]);
+        }
         if (saved && !cancelled && !isRemote() && current.current === initial) {
           current.current = saved;
           clock.set(saved.position);

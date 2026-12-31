@@ -764,7 +764,7 @@ test("audio follows trusted redirects with the requested range and rejects mixed
         return Response.redirect("https://two.googlevideo.com/audio");
       return new Response("1234567890", {
         status: 206,
-        headers: { "Content-Type": "audio/mp4" },
+        headers: { "Content-Type": "audio/mp4", "Content-Range": "bytes 10-19/100" },
       });
     },
     "Avren-Fixture",

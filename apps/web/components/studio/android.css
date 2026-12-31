@@ -21,7 +21,7 @@
 .android main {overflow-x:hidden;overscroll-behavior:none;scrollbar-width:none}
 .avren.android .page {max-width:880px;padding-bottom:14px;animation:none;contain:layout style}
 .android .page:not([data-view=home],[data-view=search]) {padding-top:2px}
-.android .page h2:not(.mix-copy h2) {font-size:21px;letter-spacing:-.045em}
+.android .page h2:not(.radio-copy h2) {font-size:21px;letter-spacing:-.045em}
 .android button {touch-action:manipulation}
 .android :is(input,textarea,.bubble,.lyric-lines) {user-select:text;-webkit-user-select:text}
 .android.motion :is(.phone-bar,.phone-controls,.phone-actions,.phone-mini,.phone-swipe,.phone-quick,.phone-shelf,.phone-tabs) button {
@@ -362,20 +362,10 @@
 .android .mood-tile:nth-child(4n+2) svg,.android .mood-tile:nth-child(4n+3) svg {transform:rotate(-12deg)}
 .android.motion .mood-tile svg {transition:transform .35s var(--spring)}
 .android.motion .mood-tile:active svg {transform:scale(1.2)}
-.android .discover-head {gap:14px;margin-bottom:18px}
-.android .mix-feature {grid-template-columns:minmax(0,1fr)}
+
 .android .mix-style {min-width:44px;height:44px}
-.android .mix-actions button {min-height:40px;min-width:40px}
-.android .mix-stage {border-radius:var(--corner,24px);min-height:215px}
-.android .mix-stage:before {display:none}
-.android .mix-sleeves {perspective:none;top:16%;right:10%;width:min(25%,134px)}
-.android .mix-copy {width:100%;padding:21px 5%}
-.android .mix-copy h2 {max-width:62%;font-size:clamp(28px,8cqw,44px)}
-.android .mix-copy h2.long {font-size:23px}
-.android .mix-copy p {max-width:59%;min-height:3em}
-.android .mix-actions {margin-top:24px;gap:6px}
-.android .mix-actions button:first-child {padding-inline:12px}
-.android .search-heading h1,.android .library-top h1,.android .discover-head h1,.android .stats-header h1 {font-size:29px;letter-spacing:-.055em}
+
+.android .search-heading h1,.android .library-top h1,.android .stats-header h1 {font-size:29px;letter-spacing:-.055em}
 .android .search-heading {margin:4px 0 13px}
 .android .library-top {flex-wrap:wrap;gap:12px;margin-bottom:18px}
 .android .library-top .primary {padding:0 13px;font-size:13px;min-height:42px}
@@ -456,7 +446,6 @@
 .android.signin input,.android.signin .primary {border-radius:16px;min-height:52px}
 .android.signin .primary {margin:0}
 .android.signin .text-btn {min-height:42px}
-
 
 /* Motion stays local to the control, cover or viewport that changed. */
 @keyframes phone-expand {from {transform:translate3d(0,100%,0)} to {transform:translate3d(0,0,0)}}
@@ -546,8 +535,6 @@
   .mini-open small {font-size:11.5px}
   .android .library-top h1 {font-size:24px}
   .android .library-shortcuts button {font-size:11px;padding:12px 8px}
-  .android .mix-actions {gap:3px}
-  .android .mix-actions button:first-child {padding-inline:9px}
-  .android .mix-actions button:not(:first-child) {width:38px;min-width:38px}
+
   .phone-bar {gap:0}
 }

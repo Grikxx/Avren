@@ -24,6 +24,7 @@ import {
   videoId,
 } from "./db";
 import { spotify, matchSongs } from "./spotify";
+import { musicEndpoint } from "./music-routes";
 import { lyrics } from "./lyrics";
 import { qualities, streamAudio } from "./audio";
 import { getKnownSaavnId } from "./device-audio";
@@ -59,7 +60,7 @@ import {
   category,
 } from "./youtube";
 import { searchMesh, syntheticId } from "./search-mesh";
-import { artistMesh, getAlbumHint } from "./artist-mesh";
+import { artistMesh, deezerAlbum, getAlbumHint } from "./artist-mesh";
 import { searchSuggestions as hyperSuggest, unifiedSearch } from "./hypersearch";
 import { generateNovaRecFeed } from "./novarec";
 
@@ -80,7 +81,7 @@ if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.head("/hi", (_req, res) => res.status(204).end());
 app.get("/hi", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Avren-Version", "1.0.3");
+  res.setHeader("X-Avren-Version", "1.0.4");
   res.json({ ok: true });
 });
 app.use(
@@ -418,6 +419,13 @@ api.post(
       .json((await account(id, expires)).body);
   },
 );
+// Never start provider work or store recommendation feedback on the
+// hosted service, including for older clients.
+if (process.env.AVREN_API_ONLY === "1") {
+  api.use(musicEndpoint, (_req, res) => {
+    res.status(404).json({ error: "Music requests run on your device. Update Avren to continue." });
+  });
+}
 // Everything except the session bootstrap and sign-in requires a valid account.
 // Authenticate before parsing large libraries or starting provider processes.
 api.use(async (req, res, next) => {
@@ -726,6 +734,8 @@ api.post("/playlist", limit(12), async (req, res) => {
   res.once("close", () => controller.abort());
   if (source.startsWith("spotify:"))
     return res.json(await spotify(source, controller.signal));
+  if (source.startsWith("dz_"))
+    return res.json(await deezerAlbum(source, body.providerId, controller.signal));
   if (source.startsWith("sv_")) {
     const hint = getAlbumHint(source);
     const preferPlaylist = body.kind === "playlist" || hint?.kind === "playlist";

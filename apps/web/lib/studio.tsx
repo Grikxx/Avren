@@ -40,6 +40,10 @@ import { usePlayer } from "./use-player";
 import { Preloads } from "./preload";
 import { fallbackCover } from "./cover";
 import { rememberArtistNameHint } from "./search-client";
+import { setCatalogSession } from "./catalog-session";
+import { ArtistDirectory, artistKey } from "./artist-directory";
+import { cleanArtistName } from "./canonical";
+import { findSaavnArtistId, hasLocalMetaBridge, clientSyntheticId, rememberEntityRawId } from "./device-meta";
 
 export const themes = ["Midnight", "Ember", "Iris", "Ocean", "Forest", "Paper"] as const;
 type Theme = (typeof themes)[number];
@@ -76,6 +80,8 @@ function useStudioState(start: string) {
   const [ready, setReady] = useState(false);
   const [incognito, pauseHistory] = useState(false);
   function setIncognito(value: boolean) {
+    setCatalogSession(owner, value);
+    cache([]);
     pauseHistory(value);
     localStorage.setItem("avren-private-" + owner, String(value));
   }
@@ -182,6 +188,8 @@ function useStudioState(start: string) {
   const content = useRef<HTMLElement>(null);
   const { user, library } = account;
   const owner = user?.id || offlineOwner;
+  const directory = useMemo(() => new ArtistDirectory(owner || "", incognito), [owner, incognito]);
+  useEffect(() => { if (revision) directory.invalidate(); }, [revision, directory]);
   const [preloads] = useState(() => new Preloads());
   useEffect(() => () => preloads.dispose(), [owner, incognito, revision, preloads]);
   const unlocked = ready && !!owner;
@@ -269,7 +277,9 @@ function useStudioState(start: string) {
     setSharing(null);
     setShareItem(null);
     const id = data.user?.id || cached;
-    pauseHistory(localStorage.getItem("avren-private-" + id) === "true");
+    const privateMode = localStorage.getItem("avren-private-" + id) === "true";
+    setCatalogSession(id, privateMode);
+    pauseHistory(privateMode);
     try {
       const items = JSON.parse(
         localStorage.getItem("avren-search-" + id) || "[]",
@@ -635,27 +645,38 @@ function useStudioState(start: string) {
   useEffect(() => {
     setFindingArtist("");
     return () => artistRequest.current?.abort();
-  }, [page, panel, owner]);
-  async function viewArtist(name: string, id?: string) {
+  }, [page, panel, owner, incognito]);
+  async function viewArtist(name: string, id?: string): Promise<void> {
     artistRequest.current?.abort();
     setFindingArtist("");
     if (id) {
-      if (name) rememberArtistNameHint(id, name);
-      return navigate("artist-" + id);
+      const primary = directory.resolve(id);
+      if (name) rememberArtistNameHint(primary, cleanArtistName(name));
+      return navigate("artist-" + primary);
     }
 
-    const query = name.replace(/(?:\s*-\s*Topic|VEVO)$/i, "").trim();
-    if (query) {
-      const collator = new Intl.Collator(undefined, { sensitivity: "accent" });
-      const matches = (value: string) => collator.compare(value.trim(), query) === 0;
-      const known = library.artistProfiles?.find((p) => p.id && matches(p.name));
-      if (known) return navigate("artist-" + known.id);
-      for (const list of [library.history, library.likes, ...library.playlists.map((p) => p.tracks)]) {
+    const query = cleanArtistName(name);
+    if (query && !directory.ambiguous(query)) {
+      const matches = (value: string) => artistKey(value) === artistKey(query);
+      const candidates = new Set<string>();
+      const known = directory.byName(query);
+      if (known) candidates.add(known);
+      for (const profile of library.artistProfiles ?? []) {
+        if (profile.id && matches(profile.name)) candidates.add(directory.resolve(profile.id));
+      }
+      for (const list of [library.history, library.likes, ...library.playlists.map(p => p.tracks)]) {
         for (const song of list) {
           if (!song.artistId && !song.artists) continue;
-          const credit = songArtists(song).find((a) => a.id && matches(a.name));
-          if (credit) return navigate("artist-" + credit.id);
+          for (const credit of songArtists(song)) {
+            if (credit.id && matches(credit.name)) candidates.add(directory.resolve(credit.id));
+          }
         }
+      }
+      if (candidates.size === 1) return viewArtist(query, [...candidates][0]!);
+      if (candidates.size > 1) {
+        setQuery(query);
+        setCategory("artist");
+        return navigate("search");
       }
       // Legacy imports can have only a display name. Never guess between
       // multiple profiles or substitute the first search result.
@@ -663,6 +684,15 @@ function useStudioState(start: string) {
         const request = new AbortController();
         artistRequest.current = request;
         setFindingArtist(name);
+        if (hasLocalMetaBridge()) {
+          const raw = await findSaavnArtistId(query, request.signal).catch(() => undefined);
+          if (request.signal.aborted) return;
+          if (raw) {
+            const local = clientSyntheticId("sv", raw);
+            rememberEntityRawId(local, raw);
+            return viewArtist(query, local);
+          }
+        }
         const rows = await api<{ id: string; title: string }[]>(
           "search", { query, kind: "artist" }, request.signal,
         ).catch(() => []);
@@ -670,8 +700,7 @@ function useStudioState(start: string) {
         setFindingArtist("");
         const exact = rows.filter((r) => /^(?:UC[\w-]{22}|(?:sv|au|dz)_[\w-]{8})$/.test(r.id) && matches(r.title));
         if (exact.length === 1) {
-          rememberArtistNameHint(exact[0]!.id, exact[0]!.title);
-          return navigate("artist-" + exact[0]!.id);
+          return viewArtist(exact[0]!.title, exact[0]!.id);
         }
       }
     }
@@ -879,7 +908,7 @@ function useStudioState(start: string) {
     !incognito && !/^(sv|au|dz|ar|lc)_/.test(subject.id) && /^[\w-]{11}$/.test(subject.id) &&
     (panel === "options" || music.state.playing || music.expanded) ? subject.id : "";
   useEffect(() => {
-    if (!viewId || views.has(viewId) || !navigator.onLine) return;
+    if (hasLocalMetaBridge() || !viewId || views.has(viewId) || !navigator.onLine) return;
     const request = new AbortController();
     const timer = setTimeout(() => {
       void api<{ views?: number }>("views/" + viewId, undefined, request.signal)
@@ -955,7 +984,7 @@ function useStudioState(start: string) {
     library,
     update,
     like,
-    follow, following, viewArtist, findingArtist, category, setCategory, likedIds, arrows, go,
+    follow, following, directory, viewArtist, findingArtist, category, setCategory, likedIds, arrows, go,
     removeOne,removeLabel,undoRemove:undo?.owner===owner ? undoRemove : undefined,
     music,
     downloads,

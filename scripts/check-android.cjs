@@ -1,6 +1,7 @@
 // Exercise the Android-only shell against the exported bundle using real
 // Chromium touch events, a controlled account, and local test streams.
 const assert = require("node:assert/strict");
+const { musicEndpoint } = require("../apps/api/dist/music-routes.js");
 const { chromium } = require("playwright-core");
 const { createServer } = require("node:http");
 const { once } = require("node:events");
@@ -60,7 +61,7 @@ async function run() {
     viewport:{width:390,height:815},isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile AvrenLocal/2 AvrenPlayback/1",
   });
-  const log = [], problems = [], edits = [], lyricLookups = [];
+  const log = [], problems = [], edits = [], lyricLookups = [], sessions = [];
   const button = (name) => page.getByRole("button",{name,exact:true});
   const mini = page.locator(".phone-mini");
   const transport = (action,position) => page.evaluate(detail =>
@@ -69,19 +70,74 @@ async function run() {
     const index = await page.evaluate(()=>window.decks.findIndex(a=>!a.paused));
     await transport("pause");
     await mini.getByRole("button",{name:"Play",exact:true}).waitFor();
+    const sent = sessions.length;
     const before = await page.evaluate(index => {
       const audio = window.decks[index];
       // A retained WebView can leave play() pending without firing any event.
-      audio.play = function() { delete this.play; return new Promise(()=>{}); };
+      audio.play = () => new Promise(()=>{});
+      setTimeout(() => { delete audio.play; },500);
       const now = Date.now;
       Date.now = () => now() + 5 * 60000;
       try {
-        window.dispatchEvent(new CustomEvent("avren-transport",{detail:{action:"play"}}));
+        const missed = window.dispatchEvent(new CustomEvent("avren-transport",{cancelable:true,detail:{action:"play"}}));
+        if (missed) throw new Error("No acknowledgement for notification Play");
+        audio.dispatchEvent(new Event("canplay"));
+        audio.dispatchEvent(new Event("playing"));
       } finally { Date.now = now; }
       return audio.currentTime;
     }, index);
+    await page.waitForTimeout(250);
+    const wake = sessions.slice(sent).filter(s=>s.playing);
+    assert(wake.length && wake.every(s=>s.buffering),"A stalled decoder must stay buffering after Play");
     await page.waitForFunction(at=>window.decks.some(a=>!a.paused && !a.seeking &&
       a.currentTime>at+.3),before);
+  }
+  async function frozenResume() {
+    const index = await page.evaluate(()=>window.decks.findIndex(a=>!a.paused));
+    const issue = (action,commandId,progress,trackId=songs[1].id) => page.evaluate(detail =>
+      !window.dispatchEvent(new CustomEvent("avren-transport",{cancelable:true,detail})),
+      {action,commandId,trackId,progress});
+    assert(await issue("pause",1));
+    await mini.getByRole("button",{name:"Play",exact:true}).waitFor();
+    await page.waitForTimeout(100);
+    const paused = sessions.findLast(s=>s.commandId===1);
+    assert(paused && !paused.playing && paused.progress>0);
+    assert(!await issue("play",2,0,songs[0].id),"Reject a stale track");
+    await page.evaluate(index=>{
+      const a = window.decks[index];
+      window.playCalls = 0;
+      // A WebView can resolve play() and fire events with no clock movement.
+      a.play = async () => {
+        window.playCalls++;
+        Object.defineProperty(a,"paused",{configurable:true,value:false});
+        for (const event of ["playing","timeupdate","timeupdate"]) a.dispatchEvent(new Event(event));
+      };
+    },index);
+    assert(await issue("play",2));
+    assert(await issue("play",2));
+    await page.waitForTimeout(350);
+    assert.equal(await page.evaluate(()=>window.playCalls),1,"Duplicate Play receipt");
+    const stalled = sessions.filter(s=>s.commandId===2);
+    assert(stalled.length && stalled.every(s=>s.playing && s.buffering && s.progress===paused.progress),
+      "A frozen clock cannot confirm a start");
+    assert(await issue("timeout",3,paused.progress));
+    await page.evaluate(index=>{
+      const a = window.decks[index];
+      delete a.paused;
+      delete a.play;
+      a.dispatchEvent(new Event("timeupdate"));
+    },index);
+    assert(await issue("play",2));
+    await mini.getByRole("button",{name:"Play",exact:true}).waitFor();
+    assert(await page.evaluate(()=>window.decks.every(a=>a.paused)),"Ignore delayed Play after timeout");
+    const before = await page.evaluate(i=>window.decks[i].currentTime,index);
+    const confirmation = page.waitForRequest(request=>{
+      if (!request.url().endsWith("/__avren/session")) return false;
+      const s = JSON.parse(decodeURIComponent(request.headers()["x-avren-session"]));
+      return s.commandId===4 && s.playing && !s.buffering && s.progress>paused.progress;
+    });
+    assert(await issue("play",4));
+    await Promise.all([confirmation, page.waitForFunction(at=>window.decks.some(a=>!a.paused && a.currentTime>at+.4),before)]);
   }
   const shot = async name => {
     if (process.env.AVREN_SCREENSHOTS) {
@@ -127,20 +183,14 @@ async function run() {
       }
       return r.fulfill({json:Object.assign(library,data)});
     }
-    if (path==="lyrics") return r.fulfill({json:[{trackName:data.title,artistName:data.artist,duration:180,
-      text:"[00:00.00] First line\n[00:06.00] Second line",synced:true}]});
-    if (path==="views/"+songs[0].id) return r.fulfill({json:{views:23455678}});
-    if (path==="search/all") return r.fulfill({json:{
-      query:data.query, songs, topResult:songs[0], albums:[], eps:[], artists:[],
-      playlists:[], podcasts:[], sources:[], suggestions:[], degraded:false,
-    }});
-    if (path==="search/suggest") return r.fulfill({json:{suggestions:[]}});
-    if (path==="related" || path==="search") return r.fulfill({json:songs});
+    if (musicEndpoint.test(path)) problems.push("Hosted music call " + path);
     return r.fulfill({json:{}});
   });
   await page.route("**/__avren/**", r => {
     const url = new URL(r.request().url());
     log.push(url.pathname);
+    if (url.pathname==="/__avren/session")
+      sessions.push(JSON.parse(decodeURIComponent(r.request().headers()["x-avren-session"])));
     if (["/__avren/session","/__avren/bars"].includes(url.pathname)) return r.fulfill({body:""});
     if (url.pathname==="/__avren/meta/lyrics") {
       const trackName=url.searchParams.get("track_name");
@@ -149,13 +199,139 @@ async function run() {
       return r.fulfill({json:[{id:1,trackName,artistName:"Tame Impala",duration:180,
         syncedLyrics:"[00:00.00] Preloaded line\n[00:06.00] Second line"}]});
     }
+    if (url.pathname.startsWith("/__avren/meta/")) {
+      const params = url.searchParams;
+      if (params.get("__call") === "search.getResults" && params.get("q") === "album")
+        return r.fulfill({json:{results:songs.map(t=>({id:t.id, title:t.title, primary_artists:t.artist, duration:t.duration}))}});
+      return r.fulfill({status:503,json:{}});
+    }
     if (url.pathname.includes("/quality/")) return r.fulfill({json:{rates:{},flac:false}});
     const start = Number(r.request().headers().range?.match(/bytes=(\d+)/)?.[1]||0);
     return r.fulfill({status:206,contentType:"audio/wav",
       headers:{"Accept-Ranges":"bytes","Content-Range":"bytes "+start+"-"+(tone.length-1)+"/"+tone.length},
       body:tone.subarray(start)});
   });
+  async function earlyNext() {
+    library.history = ["First tone","Second tone"].map((title,i)=>({
+      ...songs[i],title,artist:"Test ensemble",id:"NextTest00"+i,
+    }));
+    library.listens = [];
+    await page.evaluate(()=>localStorage.setItem("avren-sound",JSON.stringify({cache:true,preload:true})));
+    const paths = [];
+    let release;
+    const held = new Promise(resolve=>{release=resolve;});
+    const route = "**/__avren/audio/NextTest001**";
+    await page.route(route,async r=>{
+      paths.push(r.request().resourceType());
+      await held;
+      await r.fallback();
+    });
+    try {
+      await page.reload();
+      await button("Home").tap();
+      const started = page.waitForRequest(route);
+      await button("Play First tone").first().tap();
+      await started;
+      await transport("next");
+      await visible("Second tone");
+      await page.waitForTimeout(850);
+      release();
+      await page.waitForFunction(()=>window.decks.some(a=>a.src.startsWith("blob:") && !a.paused && a.currentTime>.3));
+      assert.deepEqual(paths,["fetch"],"Early Next must reuse the pending preload");
+      await transport("pause");
+    } finally {
+      release();
+      await page.unroute(route);
+    }
+    console.log("Next reused one pending media read after a delayed response.");
+  }
+  async function artistScreens() {
+    const name = "North Shore Ensemble with a Very Long Artist Name";
+    let releaseLookups = 0;
+    let unblock;
+    const albums = new Promise(resolve => { unblock = resolve; });
+    const artist = {id:"345",title:name,type:"artist",image:"https://c.saavncdn.com/artist-150x150.jpg"};
+    const track = {id:"xyz123",title:"Sunrise",primary_artists:name,primary_artists_id:artist.id,duration:175};
+    const apiBefore = log.length;
+    await page.route("https://c.saavncdn.com/**", r => r.fulfill({
+      path:resolve(root,"art/short.jpg"), contentType:"image/jpeg",
+    }));
+    await page.route("**/__avren/meta/**", async r => {
+      const query = new URL(r.request().url()).searchParams;
+      const call = query.get("__call");
+      if (call === "autocomplete.get") return r.fulfill({json:{topquery:{data:[artist]}}});
+      if (call === "search.getResults") return r.fulfill({json:{results:[track]}});
+      if (call === "search.getAlbumResults") await albums;
+      if (call === "artist.getArtistPageDetails") {
+        assert.equal(query.get("artistId"),artist.id);
+        return r.fulfill({json:{artistId:artist.id,name,image:artist.image,topSongs:[track],topAlbums:[
+          {id:"9000",title:"The First Release",primary_artists_id:artist.id,numSongs:5,image:artist.image},
+        ]}});
+      }
+      if (call === "content.getAlbumDetails") {
+        releaseLookups++;
+        return r.fulfill({json:{songs:[track, {...track, id:"xyz124",title:"Sunset"}]}});
+      }
+      return r.fulfill({json:{}});
+    });
+    await page.evaluate(owner => {
+      localStorage.setItem("avren-private-"+owner, "true");
+      localStorage.setItem("avren-theme","Paper");
+    },owner);
+    await page.reload();
+    await button("Search").tap();
+    await page.getByLabel("Search music").fill("North Shore");
+    const result = page.locator(".phone-lookup .top-result-art.artist");
+    await result.waitFor({timeout:3000});
+    // Fast metadata must be usable before the slow album query finishes.
+    await result.tap();
+    unblock();
+    const main = page.locator("main");
+    await main.getByRole("heading",{name,exact:true}).waitFor();
+    const profile = page.url();
+    assert.match(profile, /#artist-sv_/);
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:width===390?815:644});
+      await main.locator(".artist-head img").first().evaluate(img => img.decode());
+      assert.match(await main.locator(".artist-head img").first().getAttribute("src"), /500x500/);
+      await shot("artist"+width);
+      await button("All music").tap();
+      const list = main.locator(".artist-music");
+      await list.getByText("2 songs",{exact:true}).waitFor();
+      assert(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert(await page.evaluate(() => window.decks.every(a => a.paused)));
+      await shot("all-music"+width);
+      await list.getByLabel("Search artist music").fill("Sunset");
+      await list.getByText("1 song",{exact:true}).waitFor();
+      await list.locator(".artist-links button").tap();
+      await main.getByRole("heading",{name,exact:true}).waitFor();
+      assert.equal(page.url(),profile);
+    }
+    assert.equal(releaseLookups,1);
+    assert(!log.slice(apiBefore).some(path=>["artist","playlist","search/all"].includes(path)));
+    assert(!await page.evaluate(() => Object.entries(localStorage).some(([k,v]) =>
+      /avren-(hs|raw-ids|canon|artist-hints)/.test(k) && /north shore|xyz123|9000/i.test(k+v))));
+    console.log("Android private search, progressive results and artist pages passed at 320 and 390 px.");
+  }
   try {
+    if (process.argv.includes("--preload")) {
+      await page.goto(local);
+      await earlyNext();
+      assert.deepEqual(problems,[]);
+      return;
+    }
+    if (process.argv.includes("--pipeline")) {
+      await require("./check-pipeline.cjs")(browser, local, tone);
+      return;
+    }
+    if (process.argv.includes("--artists")) {
+      await page.goto(local);
+      await button("Search").waitFor();
+      await artistScreens();
+      assert.deepEqual(problems,[]);
+      return;
+    }
+    await require("./check-pipeline.cjs")(browser, local, tone);
     await require("./check-youtube.cjs")(browser, local, tone);
     await page.goto(local);
     await button("Play Borderline").first().waitFor();
@@ -233,6 +409,7 @@ async function run() {
     const localRequests = () => log.filter(s=>s==="/__avren/audio/"+songs[1].id).length;
     const beforeResume = localRequests();
     await resumeAfterIdle();
+    await frozenResume();
     assert.equal(await page.evaluate(()=>window.decks.find(a=>!a.paused).src),localURL);
     assert.equal(localRequests(), beforeResume);
     // A dropped stream while temporarily offline resumes on reconnect.
@@ -301,6 +478,19 @@ async function run() {
     await list.getByText("Borderline",{exact:true}).waitFor();
     await button("Discover").tap();
     await shot("discover");
+    const original = await mini.locator("b").first().textContent();
+    const variants = new Set();
+    for (const name of ["Gym","Morning","Afternoon","Night","Happy","Sad","Calm"]) {
+      await button(name).tap();
+      await page.getByRole("heading",{name:name+" mix",exact:true}).waitFor();
+      await page.locator(".discovery .song-list .labels b").first().waitFor();
+      assert.equal(await button(name).getAttribute("aria-pressed"),"true");
+      assert.equal(await mini.locator("b").first().textContent(),original);
+      variants.add((await page.locator(".discovery .song-list .labels b").allTextContents()).join("|"));
+      if (name==="Gym") await shot("gym");
+    }
+    assert.equal(variants.size,7,"Local-only moods must have distinct picks");
+    await button("For you").tap();
     const lookups=log.filter(s=>s==="related").length;
     const picks = await page.locator(".discovery .song-list .labels b").allTextContents();
     assert(picks.length > 0);
@@ -514,12 +704,12 @@ async function run() {
     const cold = { ...songs[0], id: "uncached001", title: "Test Track", artist: "Fixture", source: "youtube" };
     library.history = [cold];
     library.listens = [];
-    await page.evaluate(() => {
+    await page.evaluate(owner => {
       localStorage.setItem("avren-sound", JSON.stringify({cache:false, preload:false}));
-      localStorage.setItem("avren-canon-v4", JSON.stringify({
+      localStorage.setItem("avren-canon-v4-" + owner, JSON.stringify({
         "test track|fixture":{encUrl:"outdatedmetadata0000", updatedAt:Date.now()},
       }));
-    });
+    }, owner);
     const attempts = [];
     let phase = "fallback";
     await page.route("**/__avren/audio/"+cold.id+"**", r => {
@@ -559,6 +749,9 @@ async function run() {
       params.get("artist")===cold.artist && params.has("refresh") && !params.has("enc")));
     assert.equal(await page.locator(".recovery").count(),0);
     assert(!log.some(path=>path.startsWith("audio/")), "Playback stays on the device");
+    await transport("pause");
+    await earlyNext();
+    await artistScreens();
     assert.deepEqual(problems,[]);
     console.log("Android navigation, cache, lyrics, sync, on-device fallback, idle resume and uncached restore passed.");
   } catch(e) {

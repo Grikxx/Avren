@@ -1,3 +1,4 @@
+import { groupSongs, sourcesOf } from "./recordings";
 // Avren Taste Brain — pure TS hybrid ranker & DSP transition planner:
 //   - Reciprocal Rank Fusion (RRF)
 //   - Marsaglia-Tsang Gamma / Beta Thompson Sampling bandit
@@ -39,12 +40,18 @@ export function reciprocalRankFusion(
   lists: { tracks: Track[]; weight?: number; label?: string }[],
   k = 60,
 ): { track: Track; score: number; sources: string[] }[] {
+  const byId = new Map<string, Track>();
+  for (const group of groupSongs(lists.flatMap(list => list.tracks))) {
+    for (const copy of sourcesOf(group)) byId.set(copy.id, group);
+  }
   const fused = new Map<string, { track: Track; score: number; sources: Set<string> }>();
   for (const list of lists) {
     const w = list.weight ?? 1;
     const seen = new Set<string>();
-    list.tracks.forEach((track, rank) => {
-      const key = normalized(mainArtist(track.artist)) + "/" + (normalized(track.title) || track.id);
+    list.tracks.forEach(row => {
+      const track = byId.get(row.id) ?? row;
+      const key = track.id;
+      const rank = seen.size;
       if (seen.has(key)) return;
       seen.add(key);
       const contrib = w / (k + rank + 1);
@@ -133,10 +140,11 @@ export function mmrSelect<T extends { track: Track; score: number }>(
   const maxScore = Math.max(...candidates.map((c) => Math.abs(c.score)), 1e-6);
   const remaining = [...candidates];
   const selected: T[] = [];
+  const artists = new Map(candidates.map(({ track }) => [track, normalized(mainArtist(track.artist))]));
 
   const similarity = (a: Track, b: Track) => {
-    const artistA = normalized(mainArtist(a.artist));
-    const artistB = normalized(mainArtist(b.artist));
+    const artistA = artists.get(a);
+    const artistB = artists.get(b);
     if (artistA && artistA === artistB) return 1;
     const ma = metaMap?.get(a.id);
     const mb = metaMap?.get(b.id);
@@ -163,7 +171,7 @@ export function mmrSelect<T extends { track: Track; score: number }>(
       // Hard extra nudge against immediate back-to-back same artist
       const prev = selected.at(-1)?.track;
       const repeatPenalty =
-        prev && normalized(mainArtist(prev.artist)) === normalized(mainArtist(item.track.artist)) ? 0.5 : 0;
+        prev && artists.get(prev) === artists.get(item.track) ? 0.5 : 0;
       const val = lambda * rel - (1 - lambda) * maxSim - repeatPenalty;
       if (val > bestVal) {
         bestVal = val;

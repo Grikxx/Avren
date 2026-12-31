@@ -1,6 +1,9 @@
-import { hasLocalMetaBridge } from "./device-meta";
+import { devicePath, nativeBridge } from "./music-runtime";
+import { ownsRelease } from "../../api/src/artist-catalog";
+import type { ArtistPage } from "./artist-directory";
+import type { UnifiedRow } from "./search-client";
 import { cleanArtistName, leadArtistNorm, matchesEdition, normalizeText } from "./canonical";
-import origins from "./origins.json";
+
 import type { Track, Playlist } from "./catalog";
 import type { Credit } from "./playlist-data";
 
@@ -17,14 +20,14 @@ export type ImportSource = {
 export async function deviceRequest(path: string, signal: AbortSignal, timeout = 6000) {
   // Never route a missing bridge through /api. The web player can use the
   // signed-in desktop companion on loopback just like device playback.
-  const base = hasLocalMetaBridge() ? "" : origins.bridge;
-  const response = await fetch(base + "/__avren/" + path, {
+  const response = await fetch(devicePath(path), {
+    redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     credentials: "omit",
     cache: "no-store",
   }).catch(error => {
     signal.throwIfAborted();
-    if (base) throw new Error("Open Avren desktop on this computer and sign in to import playlists, or use the Android app.");
+    if (!nativeBridge()) throw new Error("Open Avren desktop and sign in on this computer to load music.");
     throw error;
   });
   if (!response.ok) {
@@ -61,11 +64,18 @@ function musicTrack(item: MusicItem, artist = "") {
     (first && "endpoint" in first ? first.endpoint?.payload?.videoId : undefined) ||
     item.endpoint?.payload?.videoId ||
     overlay?.endpoint?.payload?.videoId;
-  const names = (item.artists?.length ? item.artists : item.authors)?.map(a => a.name).join(", ");
+  const credits = (item.artists?.length ? item.artists : item.authors)?.map(a => ({
+    name: a.name, id: a.channel_id && /^UC[\w-]{22}$/.test(a.channel_id) ? a.channel_id : undefined,
+  }));
+  const names = credits?.map(a => a.name).join(", ");
   const song = track(typeof id === "string" ? id : "", item.title || item.flex_columns[0]?.title.text || "",
     names || item.author?.name || artist || item.flex_columns[1]?.title.text || "", item.duration?.seconds);
   const cover = item.thumbnails?.find(t => t.width === t.height && /^https:\/\/lh3\.googleusercontent\.com\/[\w.~%=&?+/-]+$/.test(t.url));
   if (cover) song.coverUrl = cover.url;
+  if (credits?.length) {
+    song.artists = credits;
+    song.artistId = credits[0]?.id;
+  }
   if (item.album?.name) song.album = item.album.name.slice(0, 200);
   if (/^MPRE[\w-]{6,86}$/.test(item.album?.id || "")) song.albumId = item.album?.id;
   return song;
@@ -78,12 +88,108 @@ async function youtube(signal: AbortSignal) {
     retrieve_player: false, generate_session_locally: true, retrieve_innertube_config: false,
     fetch: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      const method = url.pathname.match(/\/youtubei\/v1\/(browse|search)$/)?.[1];
+      const method = url.pathname.match(/\/youtubei\/v1\/(browse|search|next)$/)?.[1];
       if (!method || typeof init?.body !== "string") throw new Error("Unsupported YouTube metadata request.");
       return deviceRequest("meta/youtube/" + method + "?body=" + encodeURIComponent(init.body), signal, 15000);
     },
   });
   return { yt, YTNodes };
+}
+
+function art(url?: string) {
+  return url && /^https:\/\/(?:lh3\.googleusercontent\.com|yt3\.googleusercontent\.com|yt3\.ggpht\.com|i\.ytimg\.com)\//.test(url)
+    ? url : "/art/records.jpg";
+}
+function releaseKind(label = "") {
+  return /^EP\b/i.test(label) ? "ep" : /^Single\b/i.test(label) ? "single" : "album";
+}
+
+export async function deviceChannel(id: string, signal: AbortSignal): Promise<ArtistPage> {
+  if (!/^UC[\w-]{22}$/.test(id)) throw new Error("Invalid artist ID.");
+  const { yt, YTNodes } = await youtube(signal);
+  const result = await yt.music.getArtist(id);
+  const header = result.header;
+  const name = header?.title?.text;
+  if (!name) throw new Error("Artist unavailable on this device.");
+  const tracks: Track[] = [];
+  const albums: ArtistPage["albums"] = [];
+  for (const section of result.sections) {
+    const label = ("header" in section ? section.header?.title.text : section.title.text) ?? "";
+    for (const item of section.contents) {
+      if (item instanceof YTNodes.MusicResponsiveListItem) {
+        const song = musicTrack(item, name);
+        if (!song.artists && song.artist === name) song.artistId = id;
+        if (/^[\w-]{11}$/.test(song.id) && song.title) tracks.push(song);
+      } else if (item instanceof YTNodes.MusicTwoRowItem && item.id?.startsWith("MPRE") && item.title.text) {
+        if (/appears? on|featured on|features|collaborations|compilations/i.test(label)) continue;
+        const owner = item.artists?.[0];
+        if (owner ? !ownsRelease(id, name, { id: owner.channel_id, name: owner.name })
+          : !/^(?:albums?|singles?|eps?|releases?|latest release)\b/i.test(label)) continue;
+        albums.push({ id: item.id, title: item.title.text, kind: releaseKind(item.subtitle.text),
+          coverUrl: art(item.thumbnail.at(-1)?.url), year: item.year });
+      }
+    }
+  }
+  const images = header && "thumbnail" in header
+    ? Array.isArray(header.thumbnail) ? header.thumbnail : header.thumbnail?.contents : undefined;
+  return { name, tracks, albums, coverUrl: art(images?.at(-1)?.url),
+    aliases: [id], partial: true, description: header && "description" in header ? header.description?.text?.slice(0, 600) : undefined };
+}
+
+export async function deviceCategory(query: string, kind: string, signal: AbortSignal): Promise<UnifiedRow[]> {
+  if (kind === "song") return deviceImporter(signal).songs(query);
+  const { yt, YTNodes } = await youtube(signal);
+  const type = kind === "artist" || kind === "playlist" ? kind : "album";
+  const result = kind === "podcast" ? await yt.music.search(query) : await yt.music.search(query, { type });
+  const page = kind === "podcast" && result.filters.includes("Podcasts") ? await result.applyFilter("Podcasts") : result;
+  const rows: UnifiedRow[] = [];
+  for (const shelf of page.contents ?? []) {
+    for (const item of shelf.contents ?? []) {
+      if (!(item instanceof YTNodes.MusicResponsiveListItem) || !item.id) continue;
+      const title = item.title || item.name;
+      if (!title) continue;
+      const id = kind === "playlist" ? item.id.replace(/^VL/, "") : item.id;
+      const release = releaseKind(item.flex_columns[1]?.title.text);
+      if (kind === "podcast" ? !/^MPSPPL[\w-]{6,84}$/.test(id)
+        : type === "artist" ? !/^UC[\w-]{22}$/.test(id)
+        : type === "playlist" ? !/^[\w-]{10,90}$/.test(id)
+        : !id.startsWith("MPRE") || (kind === "ep") !== (release === "ep")) continue;
+      rows.push({ id, title, artist: item.artists?.map(a => a.name).join(", ") || item.author?.name || "YouTube Music",
+        kind: kind === "podcast" ? "podcast" : type === "album" ? release : type,
+        duration: 0, coverUrl: art(item.thumbnails.at(-1)?.url), year: item.year, source: "youtube" });
+    }
+  }
+  return rows;
+}
+
+export async function deviceRelated(id: string, signal: AbortSignal) {
+  const { yt, YTNodes } = await youtube(signal);
+  const page = await yt.music.getUpNext(id);
+  const seen = new Set([id]);
+  const songs: Track[] = [];
+  for (const item of page.contents) {
+    if (!(item instanceof YTNodes.PlaylistPanelVideo) || !/^[\w-]{11}$/.test(item.video_id) ||
+        seen.has(item.video_id) || !item.title.text || !item.duration?.seconds || item.duration.seconds > 1200) continue;
+    const artist = item.artists?.map(a => a.name).join(", ") || item.author;
+    if (!artist) continue;
+    const song = track(item.video_id, item.title.text, artist, item.duration.seconds);
+    song.artists = item.artists?.map(a => ({ name: a.name, id: a.channel_id }));
+    song.artistId = song.artists?.[0]?.id;
+    song.album = item.album?.name;
+    song.albumId = item.album?.id;
+    songs.push(song);
+    seen.add(song.id);
+  }
+  return songs;
+}
+
+export async function deviceVideoLyrics(id: string, signal: AbortSignal) {
+  const { yt } = await youtube(signal);
+  const shelf = await yt.music.getLyrics(id);
+  const text = shelf?.description?.text?.trim();
+  if (!text || text.length > 40000) throw new Error("No lyrics available for this recording.");
+  const credit = shelf?.footer?.text?.replace(/^Source:\s*/i, "").slice(0, 100);
+  return { text, source: credit ? "YouTube Music · " + credit : "YouTube Music" };
 }
 
 // A Music listing can outlive the recording it points to. Only consider

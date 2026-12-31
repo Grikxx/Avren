@@ -109,7 +109,7 @@ const music = z.object({
   title: z.string().trim().min(1).max(200),
   source: z
     .string()
-    .regex(/^(?:(?:MPRE|MPSPPL)[\w-]{6,86}|UC[\w-]{22}|spotify:album:[A-Za-z0-9]{22})$/)
+    .regex(/^(?:(?:MPRE|MPSPPL)[\w-]{6,86}|UC[\w-]{22}|(?:sv|dz|au)_[\w-]{8}|spotify:album:[A-Za-z0-9]{22})$/)
     .optional(),
   cover: playlistCover.optional(),
   tracks: z.array(track).min(1),

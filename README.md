@@ -2,29 +2,30 @@
 
 A cross-platform music player for Android, Windows, Linux, and the web.
 
-[Download v1.0.3](https://github.com/Grikxx/Avren/releases/tag/v1.0.3) · [Open the web player](https://playavren.vercel.app)
+[Download v1.0.4](https://github.com/Grikxx/Avren/releases/tag/v1.0.4) · [Open the web player](https://playavren.vercel.app)
 
-Create an account or sign in on each device. The native apps fetch music directly and sync your library with the Avren server. For browser streaming, keep the signed-in desktop app open on the same computer and allow local network access.
+Create an account or sign in on each device. Android and desktop handle music searches, recommendations, metadata and playback on the device. The Avren server handles accounts, library sync, social features, device controls and Jam. For catalog access and streaming in the hosted web player, keep the signed-in desktop app open on the same computer and allow local network access. Update older apps to v1.0.4 to use the new music routes.
 
 ## Downloads
 
-Get the latest release artifacts from [GitHub Releases](https://github.com/Grikxx/Avren/releases/tag/v1.0.3):
+Get the latest release artifacts from [GitHub Releases](https://github.com/Grikxx/Avren/releases/tag/v1.0.4):
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Android (API 26+) | `Avren-1.0.3.apk` | Signed with Avren's release signing key |
-| Windows (x64) | `Avren-1.0.3-x64.exe` | Portable executable |
-| Linux (x86-64) | `Avren-1.0.3-x86_64.AppImage` | Make executable (`chmod +x`) and run |
+| Android (API 26+) | `Avren-1.0.4.apk` | Signed with Avren's release signing key |
+| Windows (x64) | `Avren-1.0.4-x64.exe` | Portable executable |
+| Linux (x86-64) | `Avren-1.0.4-x86_64.AppImage` | Make executable (`chmod +x`) and run |
 | Web | [playavren.vercel.app](https://playavren.vercel.app) | Streams via the local signed-in desktop app |
 
 Verify downloads against the `SHA256SUMS` file attached to the release.
 
-> **Android signing note:** `Avren-1.0.3.apk` uses Avren's release signing key. Earlier local test builds signed with a different key require a matching tester update to keep local data. Back up local files before changing signing channels.
+> **Android signing note:** `Avren-1.0.4.apk` uses Avren's release signing key. Earlier local test builds signed with a different key require a matching tester update to keep local data. Back up local files before changing signing channels.
 
 ## Features
 
 - **Resilient playback** — Android uses the platform media renderer by default (with audio effects available in Sound settings), supports headset resume after pause, recovers from interrupted streams at the last playback position, and reuses completed local copies.
-- **Discovery & library** — Browse Home and Suggestions, search songs/artists/albums/links (`Ctrl+K`), manage Liked Songs, followed artists, albums, EPs, podcasts, downloads, and playlists (with import and pinning).
+- **Discovery** — Explore 28 mood, activity and time-of-day mixes in Suggestions. Reopening a mix preserves the song order for the day. Refresh it for a new selection without changing the current queue.
+- **Search and library** — Search songs, artists, albums and links (`Ctrl+K`). Browse an artist’s releases in All music, filter songs, and play or shuffle the list. Keep likes, followed artists, albums, EPs, podcasts, downloads and playlists together.
 - **Smarter shuffle & history** — Shuffle offers **Fewer repeats** and **Standard**. Recently Played groups playlists, and History shows the songs played from each playlist alongside a separate **Timeline**.
 - **Avren Recap** — Choose a date range in Listening Stats and open Recap to see your listening time, top song, top artist and busiest hour. The last slide can play your top five songs.
 - **Lyrics** — With preloading enabled in Sound settings, Android and desktop can look up the current title and artist directly through LRCLIB. The device caches matches and skips background lyrics requests in private listening and data saver modes. Other lookups wait until you open Lyrics.

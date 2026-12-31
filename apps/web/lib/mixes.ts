@@ -1,3 +1,4 @@
+import { groupSongs, withoutExcluded } from "./recordings";
 import { api } from "./api";
 import { tracks, type ArtistCredit, type Library, type Track } from "./catalog";
 import { cleanCredits, mainArtist, normalized, songArtists } from "./credits";
@@ -38,7 +39,8 @@ export function recording(t: Track) {
 // continue down that artist's list, keeping the other credits' turns intact.
 export function interleave(artists: ArtistCredit[], pool: Track[], exclude: Track[] = []) {
   const used = new Set(exclude.flatMap(t => [t.id, recording(t)]));
-  const groups = artists.map(a => pool.filter(t => matchesArtist(t, a)).reverse());
+  const recordings = groupSongs(pool);
+  const groups = artists.map(a => recordings.filter(t => matchesArtist(t, a)).reverse());
   const result: Track[] = [];
   while (groups.some(group => group.length)) {
     for (const group of groups) {
@@ -108,6 +110,8 @@ async function saavnArtistSongs(name: string, signal: AbortSignal): Promise<Trac
       id: clientSyntheticId("sv", item.id),
       title: item.title,
       artist: item.artist,
+      artists: item.artists,
+      artistId: item.artists?.[0]?.id,
       album: item.album,
       duration: item.duration,
       coverUrl: item.coverUrl,
@@ -136,8 +140,8 @@ async function artistSongs(artist: ArtistCredit, signal: AbortSignal) {
   ]);
   return [...matchedLocal, ...page?.tracks ?? [], ...hits].filter(t => matchesArtist(t, artist));
 }
-const nearby = (id: string, signal: AbortSignal) =>
-  api<Track[]>("related", {id}, signal).catch(() => []);
+export const nearby = ({ id, title, artist }: Track, signal: AbortSignal) =>
+  api<Track[]>("related", hasLocalMetaBridge() ? { id, title, artist } : { id }, signal).catch(() => []);
 
 export async function buildMix(request: MixRequest, library: Library, candidates: Track[], signal: AbortSignal) {
   const profile = taste(library);
@@ -147,8 +151,8 @@ export async function buildMix(request: MixRequest, library: Library, candidates
     const { seed } = request;
     const localClues = library.playlists.filter(p => p.tracks.some(t => t.id === seed.id)).map(p => p.name);
     const [related, shelves] = await Promise.all([
-      nearby(seed.id, AbortSignal.any([signal, AbortSignal.timeout(5500)])),
-      api<CollectionPick[]>("discover", { id: seed.id },
+      nearby(seed, AbortSignal.any([signal, AbortSignal.timeout(5500)])),
+      hasLocalMetaBridge() ? [] : api<CollectionPick[]>("discover", { id: seed.id },
         AbortSignal.any([signal, AbortSignal.timeout(2900)])).catch(() => []),
     ]);
     const clues = [...localClues, ...shelves.filter(s => s.kind === "playlist").map(s => s.title)];
@@ -171,7 +175,7 @@ export async function buildMix(request: MixRequest, library: Library, candidates
     const query = [style.moods[0], style.genres[0]].filter(Boolean).join(" ");
     const extra = diverse.size >= 4 ? [] : query
       ? await searchSongs(query + " songs", signal)
-      : similar && related.length > 1 ? await nearby(similar.id, signal) : [];
+      : similar && related.length > 1 ? await nearby(similar, signal) : [];
     const ranked = recommend(library, local, {
       profile, rotation, related: [{ seed: seed.id, songs: related },
         { seed: seed.id, songs: extra, indirect: true }],
@@ -191,7 +195,7 @@ export async function buildMix(request: MixRequest, library: Library, candidates
   const seed = station ? undefined : request.seed;
   const catalog = station ? request.songs ?? [] : [];
   const related = seed && results.some(group => !group.some(t => recording(t) !== recording(seed)))
-    ? await nearby(seed.id, signal) : [];
+    ? await nearby(seed, signal) : [];
   const pool = [...results.flat(), ...related, ...catalog, ...fallback];
   const eligible = pool.filter(t => artists.some(a => matchesArtist(t, a)));
   const ranked = recommend(library, eligible, { profile, rotation });
@@ -211,14 +215,14 @@ export async function stationCandidates(artist: ArtistCredit, current: Track, si
     const list = await api<{tracks: Track[]}>("playlist", {source: album.id}, signal).catch(() => null);
     return [...page.tracks, ...list?.tracks ?? []];
   };
-  const [related, songs] = await Promise.all([nearby(current.id, signal), releases().catch(() => [])]);
+  const [related, songs] = await Promise.all([nearby(current, signal), releases().catch(() => [])]);
   return [...related, ...songs];
 }
 
 export function extendStation(artist: ArtistCredit, order: Track[], current: string, pool: Track[], library: Library) {
   const index = order.findIndex(t => t.id === current);
   if (index < 0 || index < order.length - 4) return;
-  const eligible = pool.filter(t => matchesArtist(t, artist));
+  const eligible = withoutExcluded(groupSongs(pool), [...(library.hidden ?? []), ...order]).filter(t => matchesArtist(t, artist));
   const ranked = recommend(library, eligible, {rotation: Math.floor(Math.random() * 1e6)});
   const retained = order.slice(Math.max(0, index - 24));
   const more = interleave([artist], ranked, retained).slice(0, 14);

@@ -67,7 +67,8 @@ export async function generateNovaRecFeed(req: NovaRecRequest): Promise<NovaRecR
   const bucket = contextBucket(Date.now(), req.device);
   const seedKey = req.seeds.slice(0, 4).map((s) => s.id).join(",");
   const artistKey = req.seedArtists.slice(0, 4).map((a) => canonicalQueryKey(a)).join(",");
-  const cacheKey = `v4:u:${req.userId}:m:${req.mode}:b:${bucket}:s:${seedKey}:a:${artistKey}`;
+  const cacheKey = JSON.stringify([req.userId, req.mode, bucket, seedKey, artistKey, req.preferredTags,
+    req.energy, novelty, limit, req.mutedArtists, req.excludeIds]);
   const cached = feedCache.get(cacheKey);
   if (cached && !cached.stale) return cached.value;
 
@@ -143,6 +144,7 @@ export async function generateNovaRecFeed(req: NovaRecRequest): Promise<NovaRecR
       const isSeedArtist = seedArtistNorms.has(aNorm);
       const channels = [...c.channels];
       let score = 0.5 + (channels.length >= 2 ? 0.5 * (channels.length - 1) : 0);
+      if (req.mode === "style" && channels.includes("mood")) score += 1.5;
       score += banditBoost(brainRes.bandits, "artist:" + aNorm, bucket, novelty);
       if (req.mode === "discovery_station") score += isSeedArtist ? -0.4 : 0.35;
       else if (req.mode === "deep_cuts") {

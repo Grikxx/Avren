@@ -194,12 +194,13 @@ export async function unifiedSearch(
     // Artists (with popularity/topquery boost so "The Local Train" ALWAYS beats playlists!)
     const artistMap = new Map<string, SearchRow & { _s: number }>();
     const addArtist = (rawId: string, name: string, coverUrl: string, isTop: boolean) => {
-      const k = cleanText(name);
+      const k = rawId;
       if (!k || artistMap.has(k)) return;
       const sid = syntheticId("sv", rawId);
       rememberArtistHint(sid, { provider: "saavn", rawId, name });
       artistMap.set(k, {
         id: sid,
+        providerId: rawId,
         title: name,
         artist: "Artist",
         coverUrl: upgradeSaavnArt(coverUrl),
@@ -217,6 +218,7 @@ export async function unifiedSearch(
       rememberAlbumHint(sid, { provider: "saavn", rawId: a.id, title: a.title });
       return {
         id: sid,
+        providerId: a.id,
         title: a.title,
         artist: a.subtitle || "Album",
         coverUrl: upgradeSaavnArt(a.coverUrl),
